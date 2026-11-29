@@ -8,7 +8,6 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System;
-using System.IO;
 using System.Linq;
 
 namespace Neo.Compiler.CSharp.UnitTests
@@ -37,41 +36,33 @@ namespace Neo.Compiler.CSharp.UnitTests
         [TestMethod]
         public void Test_OptimizedPermissionsKeepDeclarationsAndLiveTokens()
         {
-            string path = Path.Combine(Path.GetTempPath(), $"optimizer-permissions-{Guid.NewGuid():N}.cs");
-            File.WriteAllText(path, Source);
-            try
-            {
-                var basic = Compile(path, CompilationOptions.OptimizationType.Basic);
-                var optimized = Compile(path, CompilationOptions.OptimizationType.All);
+            var basic = Compile(Source, CompilationOptions.OptimizationType.Basic);
+            var optimized = Compile(Source, CompilationOptions.OptimizationType.All);
 
-                Assert.IsTrue(basic.nef.Tokens.Any(token => token.Method == "dead"));
-                StringAssert.Contains(basic.manifest.ToJson()["permissions"]!.ToString(false), "dead");
-                Assert.IsFalse(optimized.nef.Tokens.Any(token => token.Method == "dead"));
-                Assert.IsTrue(optimized.nef.Tokens.Any(token => token.Method == "live"));
+            Assert.IsTrue(basic.nef.Tokens.Any(token => token.Method == "dead"));
+            StringAssert.Contains(basic.manifest.ToJson()["permissions"]!.ToString(false), "dead");
+            Assert.IsFalse(optimized.nef.Tokens.Any(token => token.Method == "dead"));
+            Assert.IsTrue(optimized.nef.Tokens.Any(token => token.Method == "live"));
 
-                string permissions = optimized.manifest.ToJson()["permissions"]!.ToString(false);
-                StringAssert.Contains(permissions, "live");
-                StringAssert.Contains(permissions, "declared");
-                Assert.IsFalse(permissions.Contains("dead"));
+            string permissions = optimized.manifest.ToJson()["permissions"]!.ToString(false);
+            StringAssert.Contains(permissions, "live");
+            StringAssert.Contains(permissions, "declared");
+            Assert.IsFalse(permissions.Contains("dead"));
 
-                File.WriteAllText(path, Source.Replace("public class PermissionContract",
-                    "[ContractPermission(\"0xb6ae1662a8228ed73e372b0d0ea11716445a4281\", \"dead\")] public class PermissionContract"));
-                var withDeclaration = Compile(path, CompilationOptions.OptimizationType.All);
-                Assert.IsFalse(withDeclaration.nef.Tokens.Any(token => token.Method == "dead"));
-                StringAssert.Contains(withDeclaration.manifest.ToJson()["permissions"]!.ToString(false), "dead");
-            }
-            finally
-            {
-                File.Delete(path);
-            }
+            string declaredSource = Source.Replace("public class PermissionContract",
+                "[ContractPermission(\"0xb6ae1662a8228ed73e372b0d0ea11716445a4281\", \"dead\")] public class PermissionContract");
+            var withDeclaration = Compile(declaredSource, CompilationOptions.OptimizationType.All);
+            Assert.IsFalse(withDeclaration.nef.Tokens.Any(token => token.Method == "dead"));
+            StringAssert.Contains(withDeclaration.manifest.ToJson()["permissions"]!.ToString(false), "dead");
         }
 
         private static (Neo.SmartContract.NefFile nef, Neo.SmartContract.Manifest.ContractManifest manifest) Compile(
-            string path, CompilationOptions.OptimizationType optimization)
+            string source, CompilationOptions.OptimizationType optimization)
         {
-            var context = new CompilationEngine(new CompilationOptions { Optimize = optimization })
-                .CompileSources(path).Single();
-            Assert.IsTrue(context.Success);
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = optimization;
+            var context = TestHelper.CompileSingleContract(source, options);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
             var (nef, manifest, _) = context.CreateResults();
             return (nef, manifest);
         }
