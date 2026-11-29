@@ -51,6 +51,7 @@ namespace Neo.Compiler
         private readonly System.Collections.Generic.List<AbiMethod> _methodsExported = new();
         private readonly System.Collections.Generic.List<AbiEvent> _eventsExported = new();
         private readonly PermissionBuilder _permissions = new();
+        private readonly System.Collections.Generic.List<(string Contract, string[] Methods)> _declaredPermissions = new();
         private readonly HashSet<string> _trusts = new();
         private readonly JObject _manifestExtra = new();
         // We can not reuse these converted methods as the offsets are determined while converting
@@ -326,6 +327,16 @@ namespace Neo.Compiler
                 {
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
                     (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: Options.Optimize);
+                    // Only permissions inferred from CALLT tokens should follow the optimized script.
+                    // Permissions declared by the contract remain in effect independently of its calls.
+                    PermissionBuilder permissions = new();
+                    foreach (var (contract, methods) in _declaredPermissions)
+                        permissions.Add(contract, methods);
+                    foreach (MethodToken token in nef.Tokens)
+                        permissions.Add(token.Hash.ToString(), token.Method);
+                    JObject manifestJson = manifest.ToJson();
+                    manifestJson["permissions"] = permissions.ToJson();
+                    manifest.Permissions = ContractManifest.Parse(manifestJson.ToString(false)).Permissions;
 #pragma warning restore CS8600 // Converting null literal or possible null value to non-nullable type.
                 }
                 catch (Exception ex)
@@ -665,6 +676,7 @@ namespace Neo.Compiler
                                 ? [Method.Any]
                                 : attribute.ConstructorArguments[1].Values.Select(p => (string)p.Value!).ToArray();
                             ValidateContractPermission(symbol, contract, methods);
+                            _declaredPermissions.Add((contract, methods));
                             _permissions.Add(contract, methods);
                             break;
                         case nameof(ContractTrustAttribute):
@@ -1053,3 +1065,4 @@ namespace Neo.Compiler
         internal UInt160? GetContractHash() => Script.ToScriptHash();
     }
 }
+
