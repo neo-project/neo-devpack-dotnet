@@ -148,6 +148,10 @@ This command will compile your contract and generate the following files in the 
 - `YourContract.nef`: The compiled bytecode file that is deployed to the blockchain
 - `YourContract.manifest.json`: Contract manifest containing metadata and ABI information
 
+The generated manifest has an empty `groups` array. If your contract belongs to a
+group, follow the [contract group deployment steps](docs/ContractGroups.md) before
+deploying it.
+
 #### Compilation Options
 
 You can customize the compilation process with various options:
