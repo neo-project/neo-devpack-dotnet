@@ -265,6 +265,9 @@ namespace Neo.Compiler
             JObject json = new()
             {
                 ["name"] = ContractName,
+                // Group signatures require the deployment contract hash, which depends on
+                // the transaction sender and is not known during compilation. The deployer
+                // adds signed groups to the manifest after compilation.
                 ["groups"] = new JArray(),
                 ["features"] = new JObject(),
                 ["supportedstandards"] = _supportedStandards.OrderBy(p => p).Select(p => (JString)p!).ToArray(),
