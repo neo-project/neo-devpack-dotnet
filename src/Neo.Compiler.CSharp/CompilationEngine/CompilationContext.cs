@@ -1065,4 +1065,3 @@ namespace Neo.Compiler
         internal UInt160? GetContractHash() => Script.ToScriptHash();
     }
 }
-
