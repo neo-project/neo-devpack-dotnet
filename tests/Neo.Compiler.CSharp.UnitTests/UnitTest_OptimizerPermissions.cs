@@ -77,4 +77,3 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
     }
 }
-
