@@ -149,6 +149,11 @@ public static class Program
             return 0;
         }
 
+        if (options.AnalyzerProbe)
+        {
+            return AnalyzerProbe.Run(options.Seed, options.Iterations, options.OutputDirectory);
+        }
+
         Console.WriteLine("Neo compiler fuzzing & differential analysis harness");
         Console.WriteLine($"  seed       : {options.Seed}");
         Console.WriteLine($"  iterations : {options.Iterations}");
@@ -277,7 +282,11 @@ public static class Program
             $"refcache={runner.CachedReferenceCount,3}  mem={Environment.WorkingSet / 1048576.0,6:F0}MB");
     }
 
-    private static int WriteFindings(IReadOnlyList<FuzzFinding> findings, string? outputDirectory)
+    /// <summary>
+    /// Prints the findings grouped by outcome and writes the reproducer files, returning the
+    /// process exit code. Shared by the fuzz loop and the probes that collect findings.
+    /// </summary>
+    internal static int WriteFindings(IReadOnlyList<FuzzFinding> findings, string? outputDirectory)
     {
         if (findings.Count == 0)
         {
@@ -495,6 +504,9 @@ public sealed record FuzzOptions
     /// <summary>Whether to print the StorageMap disassembly.</summary>
     public bool StorageMapDisassembly { get; init; }
 
+    /// <summary>Whether to run the analyzer fuzz target instead of the fuzz loop.</summary>
+    public bool AnalyzerProbe { get; init; }
+
     /// <summary>Usage text.</summary>
     public static string HelpText =>
         """
@@ -509,6 +521,10 @@ public sealed record FuzzOptions
           --timeout <sec>     Wall-clock budget in seconds
           --iteration-timeout <sec>  End-to-end budget per iteration (default 30)
           --output <dir>      Directory for the findings report and reproducers
+          --analyzer-probe    Fuzz the analyzer suite instead of the compiler: generated,
+                              mutated and incomplete sources must not crash an analyzer,
+                              must give deterministic diagnostics and every diagnostic must
+                              be well formed (uses --seed, --iterations and --output)
           --help              Show this help
 
         Exit codes:
@@ -553,6 +569,7 @@ public sealed record FuzzOptions
         bool controlFlowProbe = false;
         bool familyCoverageProbe = false;
         bool storageMapDisassembly = false;
+        bool analyzerProbe = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -642,6 +659,9 @@ public sealed record FuzzOptions
                 case "--storage-map-disasm":
                     storageMapDisassembly = true;
                     break;
+                case "--analyzer-probe":
+                    analyzerProbe = true;
+                    break;
                 case "--help":
                 case "-h":
                     help = true;
@@ -680,6 +700,7 @@ public sealed record FuzzOptions
             OperatorOverloadProbe = operatorOverloadProbe,
             ControlFlowProbe = controlFlowProbe,
             FamilyCoverageProbe = familyCoverageProbe,
+            AnalyzerProbe = analyzerProbe,
         };
     }
 }
