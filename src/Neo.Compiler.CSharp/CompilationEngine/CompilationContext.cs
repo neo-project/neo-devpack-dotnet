@@ -42,7 +42,9 @@ namespace Neo.Compiler
         private readonly INamedTypeSymbol? _frameworkSafeAttribute;
         private readonly INamedTypeSymbol? _frameworkInitialValueAttribute;
         private readonly Dictionary<INamedTypeSymbol, ContractParameterType> _frameworkInitialValueTypes = new(SymbolEqualityComparer.Default);
-        private readonly INamedTypeSymbol? _frameworkContractPermissionAttribute;
+        // Manifest attributes contribute permissions, trusts, standards and metadata to the manifest,
+        // so they are only honoured when their symbol comes from the trusted framework reference.
+        private readonly Dictionary<string, INamedTypeSymbol> _frameworkManifestAttributes = new(StringComparer.Ordinal);
         private readonly System.Collections.Generic.List<INamedTypeSymbol>? _nonDependencies;
         internal CompilationOptions Options => _engine.Options;
         private string? _displayName, _className;
@@ -111,7 +113,6 @@ namespace Neo.Compiler
             _engine = engine;
             _targetContract = targetContract;
             _frameworkSafeAttribute = ResolveFrameworkType(engine, typeof(SafeAttribute).FullName!);
-            _frameworkContractPermissionAttribute = ResolveFrameworkType(engine, typeof(ContractPermissionAttribute).FullName!);
             _frameworkInitialValueAttribute = ResolveFrameworkType(engine, typeof(InitialValueAttribute).FullName!);
             RegisterInitialValueType(typeof(IntegerAttribute), ContractParameterType.Integer);
             RegisterInitialValueType(typeof(Hash160Attribute), ContractParameterType.Hash160);
@@ -180,6 +181,41 @@ namespace Neo.Compiler
 
             return (engine.Compilation.GetAssemblyOrModuleSymbol(engine.FrameworkReference) as IAssemblySymbol)?
                 .GetTypeByMetadataName(metadataName);
+        }
+
+        /// <summary>
+        /// Determines whether <paramref name="attribute"/> is declared by the trusted framework as
+        /// <paramref name="frameworkAttribute"/>, or derives from it (e.g. the ManifestExtra subclasses).
+        /// </summary>
+        private bool IsFrameworkManifestAttribute(AttributeData attribute, Type frameworkAttribute)
+        {
+            string metadataName = frameworkAttribute.FullName!;
+            if (!_frameworkManifestAttributes.TryGetValue(metadataName, out INamedTypeSymbol? frameworkSymbol))
+            {
+                frameworkSymbol = ResolveFrameworkType(_engine, metadataName);
+                if (frameworkSymbol is not null) _frameworkManifestAttributes[metadataName] = frameworkSymbol;
+            }
+            if (frameworkSymbol is null) return false;
+
+            for (INamedTypeSymbol? type = attribute.AttributeClass; type is not null && type.SpecialType != SpecialType.System_Object; type = type.BaseType)
+                if (SymbolEqualityComparer.Default.Equals(type, frameworkSymbol)) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Fails when a manifest attribute resolves to a lookalike declared in an assembly that is
+        /// named like the framework but is not the trusted framework reference; such an attribute
+        /// would otherwise be ignored silently. Must be called after <see cref="IsFrameworkManifestAttribute"/>.
+        /// </summary>
+        private void ThrowIfAlternateFramework(INamedTypeSymbol symbol, AttributeData attribute, Type frameworkAttribute)
+        {
+            IAssemblySymbol? assembly = attribute.AttributeClass?.ContainingAssembly;
+            if (_frameworkManifestAttributes.ContainsKey(frameworkAttribute.FullName!) || _engine.Compilation is null || assembly is null) return;
+            if (!string.Equals(assembly.Name, CompilationEngine.FrameworkAssemblyName, StringComparison.OrdinalIgnoreCase)) return;
+            if (SymbolEqualityComparer.Default.Equals(assembly, _engine.Compilation.Assembly)) return;
+
+            throw new CompilationException(symbol, DiagnosticId.InvalidArgument,
+                $"Cannot resolve {frameworkAttribute.Name} from a trusted framework reference. Pass the trusted Neo framework reference explicitly to CompilationEngine.Compile or use CompileProject with the Neo framework dependency.");
         }
 
         private void RemoveEmptyInitialize()
@@ -623,6 +659,11 @@ namespace Neo.Compiler
                 {
                     if (attribute.AttributeClass!.IsSubclassOf(nameof(ManifestExtraAttribute)))
                     {
+                        if (!IsFrameworkManifestAttribute(attribute, typeof(ManifestExtraAttribute)))
+                        {
+                            ThrowIfAlternateFramework(symbol, attribute, typeof(ManifestExtraAttribute));
+                            continue;
+                        }
                         _manifestExtra[ManifestExtraAttribute.AttributeType[attribute.AttributeClass!.Name]] = (string)attribute.ConstructorArguments[0].Value!;
 
                         // ContractSourceCodeAttribute also needs to set the Source property
@@ -634,7 +675,23 @@ namespace Neo.Compiler
                         continue;
                     }
 
-                    switch (attribute.AttributeClass!.Name)
+                    // DisplayNameAttribute is a BCL type that only sets the manifest name; the attributes
+                    // below reach the trusted framework and may widen what the contract is allowed to do.
+                    Type? frameworkAttribute = attribute.AttributeClass!.Name switch
+                    {
+                        nameof(ManifestExtraAttribute) => typeof(ManifestExtraAttribute),
+                        nameof(ContractPermissionAttribute) => typeof(ContractPermissionAttribute),
+                        nameof(ContractTrustAttribute) => typeof(ContractTrustAttribute),
+                        nameof(SupportedStandardsAttribute) => typeof(SupportedStandardsAttribute),
+                        _ => null
+                    };
+                    if (frameworkAttribute is not null && !IsFrameworkManifestAttribute(attribute, frameworkAttribute))
+                    {
+                        ThrowIfAlternateFramework(symbol, attribute, frameworkAttribute);
+                        continue;
+                    }
+
+                    switch (attribute.AttributeClass.Name)
                     {
                         case nameof(DisplayNameAttribute):
                             string displayName = (string)attribute.ConstructorArguments[0].Value!;
@@ -646,20 +703,6 @@ namespace Neo.Compiler
                             _manifestExtra[(string)attribute.ConstructorArguments[0].Value!] = (string)attribute.ConstructorArguments[1].Value!;
                             break;
                         case nameof(ContractPermissionAttribute):
-                            if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, _frameworkContractPermissionAttribute))
-                            {
-                                var assembly = attribute.AttributeClass.ContainingAssembly;
-                                if (_frameworkContractPermissionAttribute is null &&
-                                    !SymbolEqualityComparer.Default.Equals(assembly, model.Compilation.Assembly) &&
-                                    string.Equals(assembly.Name, CompilationEngine.FrameworkAssemblyName, StringComparison.OrdinalIgnoreCase) &&
-                                    SymbolEqualityComparer.Default.Equals(attribute.AttributeClass,
-                                        assembly.GetTypeByMetadataName(typeof(ContractPermissionAttribute).FullName!)))
-                                {
-                                    throw new CompilationException(symbol, DiagnosticId.InvalidArgument,
-                                        "Cannot resolve ContractPermissionAttribute from a trusted framework reference. Pass the trusted Neo framework reference explicitly to CompilationEngine.Compile or use CompileProject with the Neo framework dependency.");
-                                }
-                                break;
-                            }
                             string contract = (string)attribute.ConstructorArguments[0].Value!;
                             string[] methods = attribute.ConstructorArguments.Length == 1
                                 ? [Method.Any]
@@ -690,7 +733,8 @@ namespace Neo.Compiler
 
                 foreach (var attribute in symbol.AllInterfaces
                     .SelectMany(i => i.GetAttributes())
-                    .Where(a => a.AttributeClass?.Name == nameof(SupportedStandardsAttribute)))
+                    .Where(a => a.AttributeClass?.Name == nameof(SupportedStandardsAttribute)
+                        && IsFrameworkManifestAttribute(a, typeof(SupportedStandardsAttribute))))
                 {
                     _supportedStandards.UnionWith(
                         attribute.ConstructorArguments[0].Values
