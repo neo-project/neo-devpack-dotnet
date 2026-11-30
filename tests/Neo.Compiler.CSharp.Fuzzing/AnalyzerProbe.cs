@@ -325,35 +325,35 @@ public static class AnalyzerProbe
                 // The user stopped typing somewhere in the last 70% of the file.
                 return source[..(int)(source.Length * (0.3 + random.NextDouble() * 0.7))];
             case 1:
-            {
-                string[] lines = source.Split(LineBreaks);
-                lines[random.Next(lines.Length)] = string.Empty;
-                return string.Join('\n', lines);
-            }
-            case 2:
-            {
-                var candidates = new List<int>();
-                for (int index = 0; index < source.Length; index++)
                 {
-                    if (StructuralTokens.Contains(source[index]))
-                    {
-                        candidates.Add(index);
-                    }
+                    string[] lines = source.Split(LineBreaks);
+                    lines[random.Next(lines.Length)] = string.Empty;
+                    return string.Join('\n', lines);
                 }
-                return candidates.Count == 0 ? source : source.Remove(candidates[random.Next(candidates.Count)], 1);
-            }
+            case 2:
+                {
+                    var candidates = new List<int>();
+                    for (int index = 0; index < source.Length; index++)
+                    {
+                        if (StructuralTokens.Contains(source[index]))
+                        {
+                            candidates.Add(index);
+                        }
+                    }
+                    return candidates.Count == 0 ? source : source.Remove(candidates[random.Next(candidates.Count)], 1);
+                }
             case 3:
-            {
-                int last = source.LastIndexOf('}');
-                return last < 0 ? source : source.Remove(last, 1);
-            }
+                {
+                    int last = source.LastIndexOf('}');
+                    return last < 0 ? source : source.Remove(last, 1);
+                }
             default:
-            {
-                string[] lines = source.Split(LineBreaks);
-                int line = random.Next(lines.Length);
-                lines[line] = lines[line] + Environment.NewLine + lines[line];
-                return string.Join('\n', lines);
-            }
+                {
+                    string[] lines = source.Split(LineBreaks);
+                    int line = random.Next(lines.Length);
+                    lines[line] = lines[line] + Environment.NewLine + lines[line];
+                    return string.Join('\n', lines);
+                }
         }
     }
 
