@@ -890,6 +890,22 @@ dotnet tool install --global Neo.Compiler.CSharp
 nccs MyContract.csproj --security-analysis
 ```
 
+The analysis works on the compiled script, not on the source, and includes a token
+callback authorization check: every `onNEP17Payment` and `onNEP11Payment` method that
+can reach a storage write without passing a `Runtime.CallingScriptHash` check first
+is reported. The check follows the calls made by the callback, so a write performed by
+a helper method counts as a write of the callback, and it is decided per write with
+dominator analysis (exception handlers included) rather than by the mere presence of a
+check. In practice:
+
+- a `throw`, `return` or `ExecutionEngine.Assert` that depends on the calling script
+  hash protects the writes that come after it, also when the hash is kept in a local
+  variable or the write happens inside a helper method or a loop;
+- a write performed before the check, in a branch the check does not dominate, or in a
+  `catch`/`finally` block that can run without the check is still reported;
+- a comparison that does not stop execution on a mismatch (logging only, for example)
+  is not a check.
+
 #### 3. Security Diagnostic Configuration
 
 Use the package's shipped `Security` category when security diagnostics must
