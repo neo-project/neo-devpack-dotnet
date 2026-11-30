@@ -113,6 +113,8 @@ internal partial class MethodConvert
                 return;
             }
 
+            RejectUnsupportedValueTypeMember(model, symbol, evaluatedInstanceExpression);
+
             if (captureInstance)
                 AccessSlot(OpCode.LDLOC, _preEvaluatedInstanceSlot!.Value);
 
@@ -192,6 +194,8 @@ internal partial class MethodConvert
                 EmitOutStaticFieldSync(symbol.Parameters);
                 return;
             }
+
+            RejectUnsupportedValueTypeMember(model, symbol, instanceExpression);
 
             var (convert, methodCallingConvention) = GetMethodConvertAndCallingConvention(model, symbol, instanceExpression);
 
@@ -304,6 +308,25 @@ internal partial class MethodConvert
     {
         return TryProcessSystemMethods(model, symbol, instanceExpression, arguments) ||
                TryProcessInlineMethods(model, symbol, instanceExpression, arguments);
+    }
+
+    private void RejectUnsupportedValueTypeMember(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression)
+    {
+        if (symbol.IsStatic || symbol.Name is not ("Equals" or "GetHashCode")
+            || (!symbol.ContainingType.DeclaringSyntaxReferences.IsEmpty
+                && symbol.ContainingType is not INamedTypeSymbol { IsTupleType: true }))
+            return;
+
+        ITypeSymbol? receiverType = instanceExpression is null
+            ? Symbol.ContainingType
+            : model.GetTypeInfo(instanceExpression).Type;
+        if (receiverType?.IsValueType == true)
+        {
+            string message = $"Unsupported value type method: {symbol}";
+            throw instanceExpression is null
+                ? new CompilationException(Symbol, DiagnosticId.ExternMethod, message)
+                : new CompilationException(instanceExpression, DiagnosticId.ExternMethod, message);
+        }
     }
 
     private void PushOutStaticFieldSyncScope()
@@ -924,3 +947,4 @@ internal partial class MethodConvert
         Jump(OpCode.PUSHA, convert._startTarget);
     }
 }
+
