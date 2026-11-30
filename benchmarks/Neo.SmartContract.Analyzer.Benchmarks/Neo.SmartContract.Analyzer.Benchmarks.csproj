@@ -15,5 +15,11 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Neo.SmartContract.Analyzer/Neo.SmartContract.Analyzer.csproj" />
+    <ProjectReference Include="../../src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The benchmark contracts are shared with the compiler benchmarks. -->
+    <Compile Include="../Neo.Compiler.CSharp.Benchmarks/Contracts/ContractSources.cs" Link="ContractSources.cs" />
   </ItemGroup>
 </Project>
