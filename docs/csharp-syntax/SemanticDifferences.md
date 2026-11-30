@@ -147,4 +147,3 @@ A value type boxed into `object` is stored as the VM stack item, not as a .NET b
 ## Class-library members
 
 Only members of class-library types that have a compiler lowering are supported. Any other member fails with `NC1002`: methods and properties report `Unknown method`, constructors of types that cannot be built inside a contract (`new Guid()`, `new DateTime()`, `new string(char[])`) report `Unknown constructor`, and static fields of such types (`Guid.Empty`, `TimeSpan.Zero`) report `Unknown field`. See [#2357](https://github.com/neo-project/neo-devpack-dotnet/pull/2357).
-
