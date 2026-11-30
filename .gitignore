@@ -45,6 +45,9 @@ dlldata.c
 project.lock.json
 artifacts/
 
+# BenchmarkDotNet results (benchmarks/)
+BenchmarkDotNet.Artifacts/
+
 *_i.c
 *_p.c
 *_i.h
