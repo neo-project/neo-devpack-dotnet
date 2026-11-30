@@ -2,6 +2,15 @@
 
 This page records intentional or currently accepted behavior differences between Neo C# contract compilation and standard .NET semantics.
 
+## Value type equality and hash codes
+
+The compiler reports `NC1002` for `Equals` and `GetHashCode` calls on structs,
+tuples, and enums when the call would use an unsupported inherited or tuple
+implementation. These calls cannot be lowered to the .NET implementation in
+NeoVM. Compare the relevant fields explicitly, or use a method implemented by
+the contract's own value type. Supported numeric equality handlers are
+unaffected.
+
 ## Exception handling
 
 NeoVM exceptions carry a thrown value without a .NET exception type. A contract
