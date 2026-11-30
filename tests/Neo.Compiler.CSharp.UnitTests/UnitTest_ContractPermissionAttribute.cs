@@ -24,6 +24,25 @@ namespace External
         public ContractPermissionAttribute(string contract, params string[] methods) { }
     }
 
+    public class ContractTrustAttribute : System.Attribute
+    {
+        public ContractTrustAttribute(string contractOrGroup) { }
+    }
+
+    public class SupportedStandardsAttribute : System.Attribute
+    {
+        public SupportedStandardsAttribute(params string[] supportedStandards) { }
+    }
+
+    public class ManifestExtraAttribute : System.Attribute
+    {
+        public ManifestExtraAttribute(string key, string value) { }
+    }
+
+    public class ContractAuthorAttribute : ManifestExtraAttribute
+    {
+        public ContractAuthorAttribute(string author) : base(""Author"", author) { }
+    }
 }
 ";
 
@@ -277,6 +296,63 @@ public class Contract : SmartContract
     }
 
     [TestMethod]
+    public void ExternalManifestAttributes_AreIgnored()
+    {
+        const string source = $$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+
+            {{ExternalAttribute}}
+
+            [External.ContractTrust("{{Hash2}}")]
+            [External.SupportedStandards("spoofed-standard")]
+            [External.ManifestExtra("spoofed-key", "spoofed-value")]
+            [External.ContractAuthor("spoofed-author")]
+            [ContractTrust("{{Hash1}}")]
+            [SupportedStandards("expected-standard")]
+            public class Contract : SmartContract
+            {
+                public static int Get() => 7;
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+        var manifest = context.CreateManifest();
+
+        Assert.AreEqual(0, manifest.Trusts.Count(p => p.IsWildcard));
+        var trust = manifest.Trusts.Single(p => !p.IsWildcard);
+        Assert.AreEqual(UInt160.Parse(Hash1), trust.Hash);
+        CollectionAssert.AreEqual(new[] { "expected-standard" }, manifest.SupportedStandards);
+        Assert.AreEqual(0, manifest.Extra?.Count ?? 0);
+    }
+
+    [TestMethod]
+    public void LookalikeTrustFromFrameworkNamedAssembly_FailsCompilation()
+    {
+        const string source = $$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+
+            [ContractTrust("{{Hash1}}")]
+            public class Contract : SmartContract
+            {
+                public static int Get() => 7;
+            }
+            """;
+
+        var platformReferences = CreatePlatformReferences();
+        var framework = CreateFrameworkFixture("Neo.SmartContract.Framework", platformReferences,
+            "public sealed class ContractTrustAttribute(string contractOrGroup) : System.Attribute { }");
+        var context = CompileWithReferences(source, [.. platformReferences, framework]);
+
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Severity == DiagnosticSeverity.Error &&
+            d.GetMessage().Contains("Cannot resolve ContractTrustAttribute from a trusted framework reference", StringComparison.Ordinal)),
+            string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
     public void SameMetadataNameInAnotherAssembly_IsIgnored()
     {
         const string source = $$"""
@@ -293,7 +369,9 @@ public class Contract : SmartContract
             """;
 
         var platformReferences = CreatePlatformReferences();
-        var external = CreateFrameworkFixture("ExternalPermissions", platformReferences, "external");
+        var external = CreateFrameworkFixture("ExternalPermissions", platformReferences,
+            "public sealed class ContractPermissionAttribute(string contract, params string[] methods) : System.Attribute { }",
+            "external");
         var framework = MetadataReference.CreateFromFile(
             typeof(scfx::Neo.SmartContract.Framework.Attributes.ContractPermissionAttribute).Assembly.Location);
         var context = CompileWithReferences(source, [.. platformReferences, external, framework]);
@@ -321,7 +399,8 @@ public class Contract : SmartContract
             """;
 
         var platformReferences = CreatePlatformReferences();
-        var framework = CreateFrameworkFixture("Neo.SmartContract.Framework", platformReferences);
+        var framework = CreateFrameworkFixture("Neo.SmartContract.Framework", platformReferences,
+            "public sealed class ContractPermissionAttribute(string contract, params string[] methods) : System.Attribute { }");
         var context = CompileWithReferences(source, [.. platformReferences, framework], useExplicitReference ? framework : null);
 
         if (useExplicitReference)
@@ -357,10 +436,10 @@ public class Contract : SmartContract
         }
     }
 
-    private static MetadataReference CreateFrameworkFixture(string assemblyName, MetadataReference[] references, params string[] aliases)
+    private static MetadataReference CreateFrameworkFixture(string assemblyName, MetadataReference[] references, string attributes, params string[] aliases)
     {
         var compilation = CSharpCompilation.Create(assemblyName,
-            [CSharpSyntaxTree.ParseText("""
+            [CSharpSyntaxTree.ParseText($$"""
                 namespace Neo.SmartContract.Framework
                 {
                     public abstract class SmartContract
@@ -372,7 +451,7 @@ public class Contract : SmartContract
 
                 namespace Neo.SmartContract.Framework.Attributes
                 {
-                    public sealed class ContractPermissionAttribute(string contract, params string[] methods) : System.Attribute { }
+                    {{attributes}}
                 }
                 """)], references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
