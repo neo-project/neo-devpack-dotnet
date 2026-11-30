@@ -56,10 +56,13 @@ namespace Neo.SmartContract.Analyzer
         private void AnalyzeUsingDirective(SyntaxNodeAnalysisContext context)
         {
             var usingDirective = (UsingDirectiveSyntax)context.Node;
-            var symbol = context.SemanticModel.GetSymbolInfo(usingDirective.Name!, context.CancellationToken).Symbol;
+            // Name is null when an alias targets a type that is not a name (`using Buffer = System.Byte[];`,
+            // pointer or tuple types); NamespaceOrType holds the target of every directive.
+            var target = usingDirective.NamespaceOrType;
+            var symbol = context.SemanticModel.GetSymbolInfo(target, context.CancellationToken).Symbol;
             if (!IsSystemLinqSymbol(symbol)) return;
 
-            var diagnostic = Diagnostic.Create(Rule, usingDirective.GetLocation(), usingDirective.Name);
+            var diagnostic = Diagnostic.Create(Rule, usingDirective.GetLocation(), target);
             context.ReportDiagnostic(diagnostic);
         }
 

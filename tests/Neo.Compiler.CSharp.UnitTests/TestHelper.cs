@@ -19,7 +19,7 @@ namespace Neo.Compiler.CSharp.UnitTests;
 
 public static class TestHelper
 {
-    private static readonly Lazy<(MetadataReference Framework, MetadataReference[] All)> CompilerReferences = new(CreateCompilerReferences);
+    internal static readonly Lazy<(MetadataReference Framework, MetadataReference[] All)> CompilerReferences = new(CreateCompilerReferences);
 
     public static CompilationOptions CreateDefaultOptions()
     {
