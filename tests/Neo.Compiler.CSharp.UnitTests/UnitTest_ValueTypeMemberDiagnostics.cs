@@ -72,4 +72,3 @@ public class Contract : SmartContract
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
     }
 }
-
