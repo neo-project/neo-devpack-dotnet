@@ -237,6 +237,12 @@ The `Neo.SmartContract.Analyzer` package (added in [Step 2](#step-2-add-neo-fram
 
 Many diagnostics ship with code fixes, so your IDE can apply the correction for you. For the full rule catalog, see the [analyzer README](../src/Neo.SmartContract.Analyzer/README.md).
 
+The compiler additionally ships a script-level analysis that runs after compilation and
+is not tied to the IDE. With `--security-analysis`, `nccs` reports NEP-17/NEP-11 payment
+callbacks (`onNEP17Payment`, `onNEP11Payment`) that can write storage without validating
+`Runtime.CallingScriptHash` first, following the helper methods the callback calls and
+the exception handlers around the write. See the [security guide](security-guide.md#2-compiler-security-analysis) for what counts as a valid check.
+
 ## Understanding Contract Basics
 
 ### Key Concepts
