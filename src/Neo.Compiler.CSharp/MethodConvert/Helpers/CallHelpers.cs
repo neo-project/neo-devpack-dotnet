@@ -947,4 +947,3 @@ internal partial class MethodConvert
         Jump(OpCode.PUSHA, convert._startTarget);
     }
 }
-
