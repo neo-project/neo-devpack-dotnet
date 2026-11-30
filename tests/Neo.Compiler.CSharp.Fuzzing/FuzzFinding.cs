@@ -47,6 +47,18 @@ public enum FuzzOutcome
     NonDeterministic,
 
     /// <summary>
+    /// An analyzer threw an exception on the fuzzed source (surfaced by Roslyn as an AD*
+    /// diagnostic). The IDE keeps running, but the analyzer is dead for the whole file. This is a defect.
+    /// </summary>
+    AnalyzerCrash,
+
+    /// <summary>
+    /// An analyzer reported a diagnostic that cannot be mapped to the source: a foreign id, no
+    /// location, a span outside the file, an empty message or the same diagnostic twice.
+    /// </summary>
+    InvalidDiagnostic,
+
+    /// <summary>
     /// A single iteration took longer than the per-iteration budget. The input itself is
     /// not necessarily wrong — it may simply contain a very long loop — but a fuzzer that
     /// stalls on one input cannot make progress, so the input is reported with a
