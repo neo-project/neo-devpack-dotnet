@@ -294,6 +294,23 @@ public void TestGasConsumption()
 }
 ```
 
+7. **Fuzz Testing**: Run a test once per generated input (amounts, accounts, strings) with a seeded, replayable generator:
+
+```csharp
+// 30 rows with a random amount in [0, 1000000]; a failing row shows its value in the test name
+[FuzzAmount(count: 30, seed: 0x5EED, Min = "0", Max = "1000000")]
+public void Transfer_RandomAmount_MovesTheAmountOrNothing(BigInteger amount)
+{
+    Engine.SetTransactionSigners(Contract.Minter!); // minting requires the token's minter
+    Contract.Mint(TestEngine.AliceAccount, 500_000);
+    Engine.SetTransactionSigners(TestEngine.AliceAccount);
+    bool? result = Contract.Transfer(TestEngine.AliceAccount, TestEngine.BobAccount, amount);
+    Assert.AreEqual(amount <= 500_000, result);
+}
+```
+
+See [docs/testing/fuzz-testing.md](docs/testing/fuzz-testing.md) for the attributes, the NEP-17 `Transfer`/`Mint`/`Burn` examples and the best-practices guide.
+
 #### Setting Up the Test Project
 
 1. Create a new test project for your contract
