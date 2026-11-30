@@ -119,6 +119,54 @@ namespace Neo.SmartContract.Framework.Linq
         }
 
         [TestMethod]
+        public async Task UsingAliasToSystemLinqNamespace_ShouldReportDiagnosticAtUsing()
+        {
+            var test = """
+                       {|#0:using Linq = System.Linq;|}
+
+                       class TestClass
+                       {
+                           public int[] Run(int[] values) => Linq.Enumerable.{|#1:ToArray|}(values);
+                       }
+                       """;
+
+            var expected = new[]
+            {
+                VerifyCS.Diagnostic(LinqUsageAnalyzer.DiagnosticId)
+                    .WithLocation(0)
+                    .WithArguments("System.Linq"),
+                VerifyCS.Diagnostic(LinqUsageAnalyzer.DiagnosticId)
+                    .WithLocation(1)
+                    .WithArguments("System.Linq.Enumerable.ToArray<int>(System.Collections.Generic.IEnumerable<int>)"),
+            };
+
+            await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        }
+
+        [TestMethod]
+        [DataRow("using Buffer = System.Byte[];")]
+        [DataRow("using Grid = System.Byte[,];")]
+        [DataRow("using Pair = (int, int);")]
+        [DataRow("using Buffer = (System.Byte[], System.Int32);")]
+        [DataRow("using unsafe Ptr = System.Byte*;")]
+        public async Task UsingAliasToTypeThatIsNotAName_ShouldNotReportDiagnostic(string directive)
+        {
+            // Regression for a crash found by the analyzer fuzz target (`neofuzz --analyzer-probe`):
+            // when an alias targets an array, tuple or pointer type, UsingDirectiveSyntax.Name is null,
+            // and resolving it threw ArgumentNullException. Roslyn surfaces that as an AD0001
+            // "analyzer threw an exception" diagnostic and disables the analyzer for the rest of the file.
+            var test = directive + """
+
+                       class TestClass
+                       {
+                           public int Size() => 0;
+                       }
+                       """;
+
+            await VerifyCS.VerifyAnalyzerAsync(test);
+        }
+
+        [TestMethod]
         public async Task UserDefinedEnumerableType_ShouldNotReportDiagnostic()
         {
             var test = """
