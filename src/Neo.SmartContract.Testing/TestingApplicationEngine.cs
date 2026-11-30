@@ -304,7 +304,6 @@ namespace Neo.SmartContract.Testing
                 Engine.Trace(VerboseLevel.Detailed, returning ? TraceEventKind.Return : TraceEventKind.Call, depth,
                     $"depth={depth} script={CurrentScriptHash}");
                 _traceContext = CurrentContext;
-                _traceLastGas = null;
             }
 
             if (Engine.Verbose < VerboseLevel.Trace) return;
@@ -315,7 +314,8 @@ namespace Neo.SmartContract.Testing
             for (var i = 0; i < formattedCount; i++) stack[i] = TestEngine.FormatStackItem(Peek(i));
             var suffix = stackCount > formattedCount ? ", ..." : string.Empty;
 
-            // Gas consumed so far and gas consumed since the previous traced instruction.
+            // Gas consumed so far and gas consumed since the previous traced
+            // instruction, continuing across CALL/RETURN context switches.
             var gas = FeeConsumed;
             var delta = _traceLastGas is { } last ? gas - last : 0;
             _traceLastGas = gas;

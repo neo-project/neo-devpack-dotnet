@@ -19,7 +19,7 @@ namespace Neo.SmartContract.Testing
     /// </summary>
     public enum TraceEventKind
     {
-        /// <summary>An execution started (<see cref="TestEngine.Execute(Script, int, Action{ApplicationEngine}?)"/>).</summary>
+        /// <summary>An execution started (<see cref="TestEngine.Execute(VM.Script, int, Action{ApplicationEngine}?)"/>).</summary>
         ExecutionStart,
 
         /// <summary>An execution ended with <see cref="VM.VMState.HALT"/>.</summary>

@@ -15,8 +15,10 @@ using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Testing.Exceptions;
 using Neo.VM;
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 
 namespace Neo.SmartContract.Testing.UnitTests
 {
@@ -48,6 +50,21 @@ namespace Neo.SmartContract.Testing.UnitTests
             + (colors ? ExecutionTraceFormatter.ColorOf(kind) : string.Empty)
             + ExecutionTraceFormatter.NameOf(kind).PadRight(ExecutionTraceFormatter.EventWidth)
             + (colors ? ExecutionTraceFormatter.ResetColor : string.Empty);
+
+        /// <summary>
+        /// True when the line starts with the given fixed-width event name.
+        /// </summary>
+        private static bool StartsWithEvent(string line, TraceEventKind kind) =>
+            line.TrimStart().StartsWith(ExecutionTraceFormatter.NameOf(kind).PadRight(ExecutionTraceFormatter.EventWidth), StringComparison.Ordinal);
+
+        /// <summary>
+        /// Parses the number of an aligned trace column such as "gas=       226".
+        /// </summary>
+        private static BigInteger FieldOf(string line, string name)
+        {
+            var start = line.IndexOf(name, StringComparison.Ordinal) + name.Length;
+            return BigInteger.Parse(line[start..].Split(' ', StringSplitOptions.RemoveEmptyEntries)[0], CultureInfo.InvariantCulture);
+        }
 
         [TestMethod]
         public void NoneIsSilentAndBasicTracesResultsLogsAndEvents()
@@ -125,6 +142,46 @@ namespace Neo.SmartContract.Testing.UnitTests
             StringAssert.Contains(trace, "stack=[2, 1]");
             StringAssert.Contains(trace, StartOf(TraceEventKind.Call, 1) + "depth=1 script=");
             StringAssert.Contains(trace, StartOf(TraceEventKind.ExecutionEnd, 0) + "state=HALT");
+        }
+
+        [TestMethod]
+        public void InstructionGasDeltaContinuesAcrossContractCalls()
+        {
+            TestEngine engine = new(true);
+            var contract = DeployStorageContract(engine);
+            using var output = new StringWriter();
+            engine.TraceOutput = output;
+            engine.Verbose = VerboseLevel.Trace;
+
+            using var script = new ScriptBuilder();
+            script.EmitDynamicCall(contract.Hash, "readWrite");
+            engine.Execute(script.ToArray());
+
+            // FeeConsumed keeps growing across CALL/RETURN, so the first traced
+            // instruction of every context must report the gas consumed since the
+            // previous traced instruction instead of a reset zero delta.
+            var lastGas = default(BigInteger?);
+            var nonZeroDeltaAfterSwitch = false;
+            var afterSwitch = false;
+            foreach (var line in output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (StartsWithEvent(line, TraceEventKind.Call) || StartsWithEvent(line, TraceEventKind.Return))
+                {
+                    afterSwitch = true;
+                }
+                else if (StartsWithEvent(line, TraceEventKind.Instruction))
+                {
+                    var gas = FieldOf(line, "gas=");
+                    var delta = FieldOf(line, "delta=");
+                    var expected = lastGas is { } previous ? gas - previous : 0;
+                    Assert.AreEqual(expected, delta, line);
+                    if (afterSwitch && delta != 0) nonZeroDeltaAfterSwitch = true;
+                    afterSwitch = false;
+                    lastGas = gas;
+                }
+            }
+
+            Assert.IsTrue(nonZeroDeltaAfterSwitch, "The first instruction after a CALL/RETURN reported a zero delta.");
         }
 
         [TestMethod]
