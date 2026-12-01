@@ -54,6 +54,47 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
+        public void Fusion_RewritesFixedDepthInstructionSpecializations()
+        {
+            (byte[] Immediate, OpCode Operation, OpCode? Expected, int ItemCount)[] cases =
+            [
+                ([(byte)OpCode.PUSH0], OpCode.PICK, OpCode.DUP, 1),
+                ([(byte)OpCode.PUSH1], OpCode.PICK, OpCode.OVER, 2),
+                ([(byte)OpCode.PUSHINT8, 0x00], OpCode.PICK, OpCode.DUP, 1),
+            ];
+
+            foreach (var (immediate, operation, expected, itemCount) in cases)
+            {
+                byte[] prefix = Enumerable.Range(1, itemCount).Select(static value => (byte)((int)OpCode.PUSH0 + value)).ToArray();
+                byte[] original = [.. prefix, .. immediate, (byte)operation, (byte)OpCode.RET];
+                byte[] expectedScript = expected is OpCode expectedOpCode
+                    ? [.. prefix, (byte)expectedOpCode, (byte)OpCode.RET]
+                    : [.. prefix, (byte)OpCode.RET];
+                byte[] optimized = Apply(original);
+                CollectionAssert.AreEqual(expectedScript, optimized, operation.ToString());
+                Assert.IsLessThan(original.Length, optimized.Length);
+                AssertSameBehavior(original, optimized);
+            }
+        }
+
+        [TestMethod]
+        public void ImmediateFusion_DoesNotRewriteWhenOperationIsJumpTarget()
+        {
+            byte[] script =
+            [
+                (byte)OpCode.PUSH9,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.JMP, 0x04,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.PICK,
+                (byte)OpCode.RET
+            ];
+            NefFile rewritten = Peephole.Rewrite(CreateNefFile(script), CreateManifest(), PeepholeRule.StackOpFusion);
+            CollectionAssert.AreEqual(script, rewritten.Script.AsMemory().ToArray());
+        }
+
+        [TestMethod]
         [DataRow(OpCode.SWAP, OpCode.DROP, OpCode.NIP, 2)]
         [DataRow(OpCode.TUCK, OpCode.DROP, OpCode.SWAP, 2)]
         [DataRow(OpCode.SWAP, OpCode.OVER, OpCode.TUCK, 2)]

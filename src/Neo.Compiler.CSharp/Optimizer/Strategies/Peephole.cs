@@ -117,10 +117,12 @@ namespace Neo.Optimizer
                 // SWAP, OVER     -> TUCK, NOP
                 // SWAP, ROT      -> REVERSE3, NOP
                 // ROT, REVERSE3  -> SWAP, NOP  // If the compiler has a special bug, these two sequences aren't strictly equal.
+                // PUSHn, PICK -> fixed-depth stack op or NOP
                 if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.StackOpFusion)
-                    && GetStackOpFusionReplacement(opcodes[index], opcodes[index + 1]) is OpCode fusedOpcode)
+                    && TryGetStackOpFusionReplacement(current, opcodes[index + 1], out OpCode? fusedOpcode))
                 {
-                    SetOpcode(index, fusedOpcode);
+                    SetOpcode(index, fusedOpcode ?? OpCode.NOP);
+                    NopRemainder(output, addresses[index], current.Size - 1);
                     SetOpcode(index + 1, OpCode.NOP);
                     index++;
                     continue;
@@ -275,21 +277,62 @@ namespace Neo.Optimizer
             _ => null
         };
 
-        private static OpCode? GetStackOpFusionReplacement(OpCode first, OpCode second) => (first, second) switch
+        private static bool TryGetStackOpFusionReplacement(Instruction first, OpCode second, out OpCode? replacement)
         {
-            (OpCode.SWAP, OpCode.DROP) => OpCode.NIP,
-            (OpCode.TUCK, OpCode.DROP) => OpCode.SWAP,
-            (OpCode.SWAP, OpCode.OVER) => OpCode.TUCK,
-            (OpCode.SWAP, OpCode.ROT) => OpCode.REVERSE3,
-            // (OpCode.ROT, OpCode.REVERSE3) => OpCode.SWAP, // If the compiler has a special bug, these two sequences aren't strictly equal.
-            _ => null
-        };
+            replacement = (first.OpCode, second) switch
+            {
+                (OpCode.SWAP, OpCode.DROP) => OpCode.NIP,
+                (OpCode.TUCK, OpCode.DROP) => OpCode.SWAP,
+                (OpCode.SWAP, OpCode.OVER) => OpCode.TUCK,
+                (OpCode.SWAP, OpCode.ROT) => OpCode.REVERSE3,
+                // (OpCode.ROT, OpCode.REVERSE3) => OpCode.SWAP, // If the compiler has a special bug, these two sequences aren't strictly equal.
+                _ => null
+            };
+            if (replacement is not null) return true;
+
+            if (!TryGetIntegerPushValue(first, out BigInteger value) || value < 0 || value > 4) return false;
+
+            int immediate = (int)value;
+            switch (second)
+            {
+                case OpCode.PICK:
+                    replacement = immediate switch
+                    {
+                        0 => OpCode.DUP,
+                        1 => OpCode.OVER,
+                        _ => null
+                    };
+                    return replacement is not null;
+                default:
+                    return false;
+            }
+        }
+
+        private static bool TryGetIntegerPushValue(Instruction instruction, out BigInteger value)
+        {
+            if (instruction.OpCode == OpCode.PUSHM1)
+            {
+                value = -1;
+                return true;
+            }
+            if (instruction.OpCode is >= OpCode.PUSH0 and <= OpCode.PUSH16)
+            {
+                value = (int)instruction.OpCode - (int)OpCode.PUSH0;
+                return true;
+            }
+            if (pushInt.Contains(instruction.OpCode))
+            {
+                value = new BigInteger(instruction.Operand.Span);
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
 
         private static bool IsIntegerPush(Instruction instruction, int value)
         {
-            if (instruction.OpCode is OpCode.PUSH0 or OpCode.PUSH1)
-                return value == (instruction.OpCode == OpCode.PUSH1 ? 1 : 0);
-            return pushInt.Contains(instruction.OpCode) && new BigInteger(instruction.Operand.Span) == value;
+            return TryGetIntegerPushValue(instruction, out BigInteger actual) && actual == value;
         }
 
         private static bool IsDupDropMiddle(OpCode opcode)
