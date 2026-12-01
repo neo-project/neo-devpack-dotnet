@@ -691,7 +691,7 @@ internal partial class MethodConvert
     /// Like the two-argument overload, an out-of-range startIndex must surface as a
     /// catchable <see cref="ArgumentOutOfRangeException"/> rather than the native
     /// SUBSTR engine fault. The guard checks 0 &lt;= startIndex &lt;= size before
-    /// computing the remaining length and lowering to SUBSTR.
+    /// computing the remaining length and lowering to RIGHT.
     /// </remarks>
     private static void HandleStringSubStringToEnd(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
@@ -702,35 +702,26 @@ internal partial class MethodConvert
         if (arguments is not null)
             methodConvert.PrepareArgumentsForMethod(model, symbol, arguments);
 
-        byte startSlot = methodConvert.AddAnonymousVariable();
-        byte sourceSlot = methodConvert.AddAnonymousVariable();
-        byte sizeSlot = methodConvert.AddAnonymousVariable();
-        methodConvert.AccessSlot(OpCode.STLOC, startSlot);        // [source]
-        methodConvert.AccessSlot(OpCode.STLOC, sourceSlot);       // []
-        methodConvert.AccessSlot(OpCode.LDLOC, sourceSlot);
-        methodConvert.Size();
-        methodConvert.AccessSlot(OpCode.STLOC, sizeSlot);
-
-        JumpTarget startOk = new();
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
-        methodConvert.Push(0);
-        methodConvert.JumpIfGreaterOrEqual(startOk);
-        EmitSubstringThrow(methodConvert, "startIndex");
-        startOk.Instruction = methodConvert.Nop();
-
+        JumpTarget invalidRange = new();
         JumpTarget rangeOk = new();
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, sizeSlot);
-        methodConvert.JumpIfLessOrEqual(rangeOk);
+        methodConvert.Dup();                                      // [source, startIndex, startIndex]
+        methodConvert.Push(0);                                    // [source, startIndex, startIndex, 0]
+        methodConvert.JumpIfLess(invalidRange);                   // [source, startIndex]
+        methodConvert.Over();                                     // [source, startIndex, source]
+        methodConvert.Size();                                     // [source, startIndex, size]
+        methodConvert.Over();                                     // [source, startIndex, size, startIndex]
+        methodConvert.Over();                                     // [source, startIndex, size, startIndex, size]
+        methodConvert.JumpIfLessOrEqual(rangeOk);                 // [source, startIndex, size]
+
+        methodConvert.Drop();  // Drop the size
+        invalidRange.Instruction = methodConvert.Nop();
+        methodConvert.Drop(2); // Drop 'source' and 'startIndex'
         EmitSubstringThrow(methodConvert, "startIndex");
         rangeOk.Instruction = methodConvert.Nop();
 
-        methodConvert.AccessSlot(OpCode.LDLOC, sourceSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, sizeSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
-        methodConvert.Sub();
-        methodConvert.SubStr();
+        methodConvert.Swap();                                     // [source, size, startIndex]
+        methodConvert.Sub();                                      // [source, size - startIndex]
+        methodConvert.Right(null);
         methodConvert.ChangeType(StackItemType.ByteString);        // Convert to ByteString
     }
 
