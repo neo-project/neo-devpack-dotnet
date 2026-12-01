@@ -13,6 +13,7 @@ using System;
 using System.Numerics;
 using Neo.SmartContract.Framework.Attributes;
 using Neo.SmartContract.Framework.Native;
+
 namespace Neo.SmartContract.Framework;
 
 public static class ByteStringExtension
@@ -117,9 +118,7 @@ public static class ByteStringExtension
     /// <returns>True if starts with</returns>
     public static bool StartsWith(this ByteString byteString, ByteString toFind)
     {
-        BigInteger toLength = toFind.Length;
-        if (toLength > byteString.Length) return false;
-        return byteString.Take(toLength) == toFind;
+        return ((string)byteString).StartsWith((string)toFind);
     }
 
     /// <summary>
@@ -130,9 +129,7 @@ public static class ByteStringExtension
     /// <returns>True if ends with</returns>
     public static bool EndsWith(this ByteString byteString, ByteString toFind)
     {
-        var toLength = toFind.Length;
-        if (toLength > byteString.Length) return false;
-        return byteString.Last(toLength) == toFind;
+        return ((string)byteString).EndsWith((string)toFind);
     }
 
     /// <summary>
