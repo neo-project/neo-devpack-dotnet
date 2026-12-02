@@ -15,45 +15,6 @@ using System.Text;
 namespace Neo.SmartContract.Testing
 {
     /// <summary>
-    /// Kinds of lines written by the execution tracer of <see cref="TestEngine"/>.
-    /// </summary>
-    public enum TraceEventKind
-    {
-        /// <summary>An execution started (<see cref="TestEngine.Execute(VM.Script, int, Action{ApplicationEngine}?)"/>).</summary>
-        ExecutionStart,
-
-        /// <summary>An execution ended with <see cref="VM.VMState.HALT"/>.</summary>
-        ExecutionEnd,
-
-        /// <summary>An execution ended with a state other than <see cref="VM.VMState.HALT"/>.</summary>
-        ExecutionFault,
-
-        /// <summary>The executing context changed to another contract.</summary>
-        Call,
-
-        /// <summary>The executing context returned to a previously traced contract.</summary>
-        Return,
-
-        /// <summary>A single instruction is about to execute.</summary>
-        Instruction,
-
-        /// <summary>A storage read syscall is about to execute.</summary>
-        StorageRead,
-
-        /// <summary>A storage write syscall is about to execute.</summary>
-        StorageWrite,
-
-        /// <summary>A storage delete syscall is about to execute.</summary>
-        StorageDelete,
-
-        /// <summary>A contract emitted a log.</summary>
-        Log,
-
-        /// <summary>A contract emitted a notification.</summary>
-        Event,
-    }
-
-    /// <summary>
     /// Formats execution trace lines: the event name in a fixed-width column, details
     /// aligned behind it and indentation by call depth, so that the output of nested
     /// contract calls can be read as a tree. Optionally the event names are wrapped in
@@ -124,8 +85,9 @@ namespace Neo.SmartContract.Testing
         /// <param name="colors">Whether to wrap the event name in ANSI colors.</param>
         public static string Format(TraceEventKind kind, int depth, string detail, bool colors = false)
         {
-            var builder = new StringBuilder(Indent(depth).Length + EventWidth + detail.Length + 16);
-            builder.Append(Indent(depth));
+            var indent = Indent(depth);
+            var builder = new StringBuilder(indent.Length + EventWidth + detail.Length + 16);
+            builder.Append(indent);
             if (colors)
             {
                 builder.Append(ColorOf(kind));

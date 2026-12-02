@@ -445,9 +445,12 @@ namespace Neo.SmartContract.Testing
 
         internal void ApplicationEngineNotify(object? sender, NotifyEventArgs e)
         {
-            var depth = sender is ApplicationEngine applicationEngine ? applicationEngine.InvocationStack.Count : 0;
-            Trace(VerboseLevel.Basic, TraceEventKind.Event, depth,
-                $"script={e.ScriptHash} name={e.EventName} state=[{string.Join(", ", e.State.Select(FormatStackItem))}]");
+            if (Verbose >= VerboseLevel.Basic)
+            {
+                var depth = sender is ApplicationEngine applicationEngine ? applicationEngine.InvocationStack.Count : 0;
+                Trace(VerboseLevel.Basic, TraceEventKind.Event, depth,
+                    $"script={e.ScriptHash} name={e.EventName} state=[{string.Join(", ", e.State.Select(FormatStackItem))}]");
+            }
             OnRuntimeNotify?.Invoke(e.ScriptHash, e.EventName, e.State);
 
             if (_contracts.TryGetValue(e.ScriptHash, out var contracts))
@@ -461,8 +464,11 @@ namespace Neo.SmartContract.Testing
 
         internal void ApplicationEngineLog(object? sender, LogEventArgs e)
         {
-            var depth = sender is ApplicationEngine applicationEngine ? applicationEngine.InvocationStack.Count : 0;
-            Trace(VerboseLevel.Basic, TraceEventKind.Log, depth, $"script={e.ScriptHash} message={e.Message}");
+            if (Verbose >= VerboseLevel.Basic)
+            {
+                var depth = sender is ApplicationEngine applicationEngine ? applicationEngine.InvocationStack.Count : 0;
+                Trace(VerboseLevel.Basic, TraceEventKind.Log, depth, $"script={e.ScriptHash} message={e.Message}");
+            }
             OnRuntimeLog?.Invoke(e.ScriptHash, e.Message);
 
             if (_contracts.TryGetValue(e.ScriptHash, out var contracts))
@@ -794,20 +800,23 @@ namespace Neo.SmartContract.Testing
 
             // Execute
 
-            Trace(VerboseLevel.Basic, TraceEventKind.ExecutionStart, 0, $"script={engine.CurrentScriptHash}");
+            if (Verbose >= VerboseLevel.Basic)
+                Trace(VerboseLevel.Basic, TraceEventKind.ExecutionStart, 0, $"script={engine.CurrentScriptHash}");
             if (ResetFeeConsumed) FeeConsumed.Reset();
             beforeExecute?.Invoke(engine);
             var executionResult = engine.Execute();
 
             if (executionResult == VMState.HALT)
             {
-                Trace(VerboseLevel.Basic, TraceEventKind.ExecutionEnd, 0,
-                    $"state={executionResult} gas={engine.FeeConsumed} results={engine.ResultStack.Count}");
+                if (Verbose >= VerboseLevel.Basic)
+                    Trace(VerboseLevel.Basic, TraceEventKind.ExecutionEnd, 0,
+                        $"state={executionResult} gas={engine.FeeConsumed} results={engine.ResultStack.Count}");
             }
             else
             {
-                Trace(VerboseLevel.Basic, TraceEventKind.ExecutionFault, 0,
-                    $"state={executionResult} gas={engine.FeeConsumed} results={engine.ResultStack.Count} error={engine.FaultException?.Message}");
+                if (Verbose >= VerboseLevel.Basic)
+                    Trace(VerboseLevel.Basic, TraceEventKind.ExecutionFault, 0,
+                        $"state={executionResult} gas={engine.FeeConsumed} results={engine.ResultStack.Count} error={engine.FaultException?.Message}");
             }
 
             // Increment fee
