@@ -52,6 +52,10 @@ public class Contract_OperatorOverload : SmartContract.Framework.SmartContract
             return a.X != b.X;
         }
 
+        public static bool operator ==(Vec a, int b) => a.X == b;
+
+        public static bool operator !=(Vec a, int b) => a.X != b;
+
         public static bool operator <(Vec a, Vec b)
         {
             return a.X < b.X;
@@ -117,7 +121,11 @@ public class Contract_OperatorOverload : SmartContract.Framework.SmartContract
     {
         Vec p = new Vec(7, 3);
         Vec q = new Vec(7, 9);
-        return (p == q ? 1 : 0) + (p != q ? 2 : 0);
+        if (new Vec(0, 3) != 0 || new Vec(7, 3) == 0)
+            return -1;
+        if (new Vec(0, 3) == 0 && new Vec(7, 3) != 0)
+            return (p == q ? 1 : 0) + (p != q ? 2 : 0);
+        return -2;
     }
 
     /// <summary>Expected: 8 != 7 in X, so the result is 1.</summary>
