@@ -4,6 +4,6 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_UserDefinedCompoundAssignment.Test_ReceiverEvaluatedBeforeArgument#1": 274825,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_UserDefinedCompoundAssignment.Test_StructArrayElementTarget#1": 276060,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_UserDefinedCompoundAssignment.Test_StructLocalTarget#1": 275958,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_UserDefinedCompoundAssignment.Test_StructMemberAccessTarget#1": 275375,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_UserDefinedCompoundAssignment.Test_StructMemberAccessTarget#1": 275302,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_UserDefinedCompoundAssignment.Test_StructStaticFieldTarget#1": 273670
 }
