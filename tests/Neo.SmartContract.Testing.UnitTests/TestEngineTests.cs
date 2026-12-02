@@ -74,7 +74,8 @@ namespace Neo.SmartContract.Testing.UnitTests
                 (Policy.Manifest, "PolicyContract", "getFeePerByte", 0),
                 (RoleManagement.Manifest, "RoleManagement", "getDesignatedByRole", 2),
                 (StdLib.Manifest, "StdLib", "atoi", 1),
-                (Treasury.Manifest, "Treasury", "verify", 0)
+                (Treasury.Manifest, "Treasury", "verify", 0),
+                (TemporaryStorage.Manifest, "TemporaryStorage", "get", 1)
             };
 
             foreach (var (manifest, name, method, parameters) in cases)
@@ -294,6 +295,7 @@ namespace Neo.SmartContract.Testing.UnitTests
             Assert.AreEqual(engine.Native.Oracle.Hash, Neo.SmartContract.Native.NativeContract.Oracle.Hash);
             Assert.AreEqual(engine.Native.Policy.Hash, Neo.SmartContract.Native.NativeContract.Policy.Hash);
             Assert.AreEqual(engine.Native.RoleManagement.Hash, Neo.SmartContract.Native.NativeContract.RoleManagement.Hash);
+            Assert.AreEqual(engine.Native.TemporaryStorage.Hash, Neo.SmartContract.Native.NativeContract.TemporaryStorage.Hash);
         }
 
         [TestMethod]
@@ -338,6 +340,11 @@ namespace Neo.SmartContract.Testing.UnitTests
             var gorgon = CaptureJumpTable(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: true));
             Assert.AreEqual("SubStr", gorgon[OpCode.SUBSTR].Method.Name);
             Assert.AreEqual("HasKey", gorgon[OpCode.HASKEY].Method.Name);
+            Assert.AreEqual("Equal_BeforeHuyao", gorgon[OpCode.EQUAL].Method.Name);
+
+            var huyao = CaptureJumpTable(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: true, includeHuyao: true));
+            Assert.AreEqual("HasKey", huyao[OpCode.HASKEY].Method.Name);
+            Assert.AreEqual("Equal", huyao[OpCode.EQUAL].Method.Name);
         }
 
         [TestMethod]
@@ -408,7 +415,7 @@ namespace Neo.SmartContract.Testing.UnitTests
             return exception.Message;
         }
 
-        private static ProtocolSettings CreateJumpTableProtocolSettings(bool includeEchidna, bool includeGorgon)
+        private static ProtocolSettings CreateJumpTableProtocolSettings(bool includeEchidna, bool includeGorgon, bool includeHuyao = false)
         {
             return TestEngine.Default with
             {
@@ -419,6 +426,7 @@ namespace Neo.SmartContract.Testing.UnitTests
                         Hardfork.HF_Echidna => includeEchidna ? 0u : uint.MaxValue,
                         Hardfork.HF_Faun => includeEchidna ? 0u : uint.MaxValue,
                         Hardfork.HF_Gorgon => includeGorgon ? 0u : uint.MaxValue,
+                        _ when p.Key >= Hardfork.HF_Huyao => includeHuyao ? 0u : uint.MaxValue,
                         _ => 0u
                     })
             };
