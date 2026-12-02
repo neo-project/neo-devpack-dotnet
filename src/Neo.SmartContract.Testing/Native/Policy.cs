@@ -25,6 +25,17 @@ public abstract class Policy(SmartContractInitialize initialize) : SmartContract
 
     #endregion
 
+    #region Events
+
+    public delegate void delHardforkActivationScheduled(string hardfork, BigInteger activationHeight);
+
+    [DisplayName("HardforkActivationScheduled")]
+#pragma warning disable CS0067 // Event is never used
+    public event delHardforkActivationScheduled? OnHardforkActivationScheduled;
+#pragma warning restore CS0067 // Event is never used
+
+    #endregion
+
     #region Properties
 
     /// <summary>

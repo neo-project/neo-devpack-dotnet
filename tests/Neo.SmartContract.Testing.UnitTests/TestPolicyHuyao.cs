@@ -55,15 +55,29 @@ namespace Neo.SmartContract.Testing.UnitTests
         [TestMethod]
         public void TestCommitteeSchedulesPostHuyaoHardfork()
         {
+            var raised = 0;
+            string? scheduled = null;
+            BigInteger? height = null;
+            _engine.Native.Policy.OnHardforkActivationScheduled += (hardfork, activationHeight) =>
+            {
+                raised++;
+                scheduled = hardfork;
+                height = activationHeight;
+            };
+
             SignAsCommittee();
             Assert.ThrowsExactly<TestException>(() => _engine.Native.Policy.ActivateHardfork("Iara", 0));
             Assert.ThrowsExactly<TestException>(() => _engine.Native.Policy.ActivateHardfork("Huyao", 1));
             Assert.ThrowsExactly<TestException>(() => _engine.Native.Policy.ActivateHardfork("NotAFork", 1));
+            Assert.AreEqual(0, raised);
 
             const uint delay = 10;
             _engine.Native.Policy.ActivateHardfork("Iara", delay);
 
             var expected = new BigInteger(_engine.PersistingBlock.Index + delay);
+            Assert.AreEqual(1, raised);
+            Assert.AreEqual("Iara", scheduled);
+            Assert.AreEqual(expected, height);
             Assert.AreEqual(expected, _engine.Native.Policy.GetHardforkActivationHeight("Iara"));
         }
 
