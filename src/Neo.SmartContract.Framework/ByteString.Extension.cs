@@ -25,7 +25,7 @@ public static class ByteStringExtension
     /// <returns>True if is number</returns>
     public static bool IsNumber(this ByteString byteString)
     {
-        for (BigInteger i = 0; i < byteString.Length; i++)
+        for (BigInteger i = 0; i < byteString.Length; ++i)
         {
             BigInteger value = byteString[i];
             if (!value.Within(48, 58)) return false;
@@ -40,7 +40,7 @@ public static class ByteStringExtension
     /// <returns>True if is Alpha character</returns>
     public static bool IsLowerAlphabet(this ByteString byteString)
     {
-        for (BigInteger i = 0; i < byteString.Length; i++)
+        for (BigInteger i = 0; i < byteString.Length; ++i)
         {
             BigInteger value = byteString[i];
             if (!value.Within(97, 123)) return false;
@@ -55,7 +55,7 @@ public static class ByteStringExtension
     /// <returns>True if is Alpha character</returns>
     public static bool IsUpperAlphabet(this ByteString byteString)
     {
-        for (BigInteger i = 0; i < byteString.Length; i++)
+        for (BigInteger i = 0; i < byteString.Length; ++i)
         {
             BigInteger value = byteString[i];
             if (!value.Within(65, 91)) return false;
@@ -70,7 +70,7 @@ public static class ByteStringExtension
     /// <returns>True if is Alpha character</returns>
     public static bool IsAlphabet(this ByteString byteString)
     {
-        for (BigInteger i = 0; i < byteString.Length; i++)
+        for (BigInteger i = 0; i < byteString.Length; ++i)
         {
             BigInteger value = byteString[i];
             if (!(value | 0x20).Within(97, 123))
