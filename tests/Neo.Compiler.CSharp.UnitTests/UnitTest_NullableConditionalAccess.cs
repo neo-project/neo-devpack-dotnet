@@ -206,6 +206,103 @@ public class Contract : SmartContract
         Assert.IsTrue(contract.InlineExtension("super_neo"));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConditionalAccessOnReceiverlessSmartContractPreservesStackAndVirtualDispatch(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class StatelessContract : SmartContract
+            {
+                private static int _counter;
+
+                public class VirtualBox
+                {
+                    public virtual int VProp => 1;
+                    public virtual int VDouble(int x) => x;
+                }
+
+                public class DerivedBox : VirtualBox
+                {
+                    public override int VProp => 21;
+                    public override int VDouble(int x) => x * 3;
+                }
+
+                public int Prop => 42;
+                public int ZeroArg() => 7;
+                public int Double(int x) => x * 2;
+                public void Increment() { _counter++; }
+                public int this[int index] => index + 10;
+
+                public int SelfConditional(int x) => (this?.Prop ?? -1) + (this?.Double(x) ?? -1);
+
+                [DisplayName("testProp")]
+                public static int TestProp(bool present)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return (c?.Prop ?? -1) + (c?.Prop ?? -1);
+                }
+
+                [DisplayName("testMethod")]
+                public static int TestMethod(bool present, int x)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return (c?.ZeroArg() ?? -1) + (c?.Double(x) ?? -1);
+                }
+
+                [DisplayName("testVoid")]
+                public static int TestVoid(bool present)
+                {
+                    _counter = 0;
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    c?.Increment();
+                    c?.Increment();
+                    return _counter;
+                }
+
+                [DisplayName("testIndex")]
+                public static int TestIndex(bool present, int index)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return c?[index] ?? -1;
+                }
+
+                [DisplayName("testVirtual")]
+                public static int TestVirtual(bool present, int x)
+                {
+                    VirtualBox? b = present ? new DerivedBox() : null;
+                    return (b?.VProp ?? -1) + (b?.VDouble(x) ?? -1);
+                }
+
+                [DisplayName("testThis")]
+                public static int TestThis(int x) => new StatelessContract().SelfConditional(x);
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StatelessConditionalContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(-2), contract.TestProp(false));
+        Assert.AreEqual(new BigInteger(84), contract.TestProp(true));
+        Assert.AreEqual(new BigInteger(-2), contract.TestMethod(false, 5));
+        Assert.AreEqual(new BigInteger(17), contract.TestMethod(true, 5));
+        Assert.AreEqual(BigInteger.Zero, contract.TestVoid(false));
+        Assert.AreEqual(new BigInteger(2), contract.TestVoid(true));
+        Assert.AreEqual(new BigInteger(-1), contract.TestIndex(false, 5));
+        Assert.AreEqual(new BigInteger(15), contract.TestIndex(true, 5));
+        Assert.AreEqual(new BigInteger(-2), contract.TestVirtual(false, 5));
+        Assert.AreEqual(new BigInteger(36), contract.TestVirtual(true, 5));
+        Assert.AreEqual(new BigInteger(54), contract.TestThis(6));
+    }
+
     public abstract class NullableConditionalAccessContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
@@ -230,5 +327,16 @@ public class Contract : SmartContract
         [DisplayName("hasFlag")] public abstract bool HasFlag(bool present, int mask);
         [DisplayName("append")] public abstract string Append(bool present, string suffix);
         [DisplayName("inlineExtension")] public abstract bool InlineExtension(string? value);
+    }
+
+    public abstract class StatelessConditionalContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("testProp")] public abstract BigInteger? TestProp(bool present);
+        [DisplayName("testMethod")] public abstract BigInteger? TestMethod(bool present, int x);
+        [DisplayName("testVoid")] public abstract BigInteger? TestVoid(bool present);
+        [DisplayName("testIndex")] public abstract BigInteger? TestIndex(bool present, int index);
+        [DisplayName("testVirtual")] public abstract BigInteger? TestVirtual(bool present, int x);
+        [DisplayName("testThis")] public abstract BigInteger? TestThis(int x);
     }
 }

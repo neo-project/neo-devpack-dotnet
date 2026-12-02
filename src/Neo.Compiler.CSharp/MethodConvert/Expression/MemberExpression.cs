@@ -143,6 +143,8 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.PICKITEM);
                 break;
             case IPropertySymbol property:
+                if (!property.GetMethod!.IsStatic && !property.GetMethod!.IsVirtualMethod() && !NeedInstanceConstructor(property.GetMethod!))
+                    AddInstruction(OpCode.DROP);
                 CallMethodWithConvention(model, property.GetMethod!);
                 break;
             default:

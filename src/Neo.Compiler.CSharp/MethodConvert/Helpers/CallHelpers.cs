@@ -135,6 +135,16 @@ internal partial class MethodConvert
                     return;  // Do not call meaningless contructors
             }
 
+            if (instanceOnStack && convert is not null
+                && symbol.MethodKind != MethodKind.Constructor
+                && !symbol.IsStatic
+                && symbol.ReducedFrom is null
+                && !NeedInstanceConstructor(symbol))
+            {
+                AddInstruction(OpCode.DROP);
+                instanceOnStack = false;
+            }
+
             HandleConstructorDuplication(instanceOnStack, methodCallingConvention, symbol);
 
             var savedRecursiveParameters = SaveRecursiveByRefParameters(model, symbol, arguments);
