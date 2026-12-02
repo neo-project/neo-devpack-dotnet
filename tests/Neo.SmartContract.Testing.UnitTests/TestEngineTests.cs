@@ -74,7 +74,8 @@ namespace Neo.SmartContract.Testing.UnitTests
                 (Policy.Manifest, "PolicyContract", "getFeePerByte", 0),
                 (RoleManagement.Manifest, "RoleManagement", "getDesignatedByRole", 2),
                 (StdLib.Manifest, "StdLib", "atoi", 1),
-                (Treasury.Manifest, "Treasury", "verify", 0)
+                (Treasury.Manifest, "Treasury", "verify", 0),
+                (TemporaryStorage.Manifest, "TemporaryStorage", "get", 1)
             };
 
             foreach (var (manifest, name, method, parameters) in cases)
@@ -294,6 +295,7 @@ namespace Neo.SmartContract.Testing.UnitTests
             Assert.AreEqual(engine.Native.Oracle.Hash, Neo.SmartContract.Native.NativeContract.Oracle.Hash);
             Assert.AreEqual(engine.Native.Policy.Hash, Neo.SmartContract.Native.NativeContract.Policy.Hash);
             Assert.AreEqual(engine.Native.RoleManagement.Hash, Neo.SmartContract.Native.NativeContract.RoleManagement.Hash);
+            Assert.AreEqual(engine.Native.TemporaryStorage.Hash, Neo.SmartContract.Native.NativeContract.TemporaryStorage.Hash);
         }
 
         [TestMethod]
