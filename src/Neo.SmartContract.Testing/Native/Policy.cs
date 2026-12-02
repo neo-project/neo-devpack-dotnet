@@ -76,6 +76,18 @@ public abstract class Policy(SmartContractInitialize initialize) : SmartContract
     [DisplayName("getWhitelistFeeContracts")]
     public abstract IIterator GetWhitelistFeeContracts();
 
+    /// <summary>
+    /// Safe method
+    /// </summary>
+    [DisplayName("getHardforkActivationHeight")]
+    public abstract BigInteger? GetHardforkActivationHeight(string hardfork);
+
+    /// <summary>
+    /// Safe method
+    /// </summary>
+    [DisplayName("getTemporaryStorageMaxTTL")]
+    public abstract ulong GetTemporaryStorageMaxTTL();
+
     #endregion
 
     #region Unsafe methods
@@ -115,6 +127,18 @@ public abstract class Policy(SmartContractInitialize initialize) : SmartContract
     /// </summary>
     [DisplayName("removeWhitelistFeeContract")]
     public abstract void RemoveWhitelistFeeContract(UInt160 contractHash, string method, int argCount);
+
+    /// <summary>
+    /// Unsafe method
+    /// </summary>
+    [DisplayName("activateHardfork")]
+    public abstract void ActivateHardfork(string hardfork, uint activationDelay);
+
+    /// <summary>
+    /// Unsafe method
+    /// </summary>
+    [DisplayName("setTemporaryStorageMaxTTL")]
+    public abstract void SetTemporaryStorageMaxTTL(ulong value);
 
     #endregion
 }
