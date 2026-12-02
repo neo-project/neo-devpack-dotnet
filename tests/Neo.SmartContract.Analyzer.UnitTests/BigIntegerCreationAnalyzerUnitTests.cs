@@ -270,5 +270,46 @@ class TestClass
 
             await VerifyCS.VerifyAnalyzerAsync(test);
         }
+
+        [TestMethod]
+        public async Task BigIntegerCreationFix_ShouldParenthesizeWhenReceiverOfHigherPrecedenceExpression()
+        {
+            var test = """
+                       using System.Numerics;
+
+                       class TestClass
+                       {
+                           public string ToText(int value) => {|#0:new BigInteger(value)|}.ToString();
+                           public bool CheckZero() => {|#1:new BigInteger(42)|}.IsZero;
+                           public int Hash() => {|#2:new BigInteger(ulong.MaxValue)|}.GetHashCode();
+                           public BigInteger NonNull() => {|#3:new BigInteger(42)|}!;
+                           public int IndexArg(int[] arr) => arr[(int){|#4:new BigInteger(0)|}];
+                       }
+                       """;
+
+            var fixedSource = """
+                              using System.Numerics;
+
+                              class TestClass
+                              {
+                                  public string ToText(int value) => ((BigInteger)(value)).ToString();
+                                  public bool CheckZero() => ((BigInteger)(42)).IsZero;
+                                  public int Hash() => ((BigInteger)(ulong.MaxValue)).GetHashCode();
+                                  public BigInteger NonNull() => ((BigInteger)(42))!;
+                                  public int IndexArg(int[] arr) => arr[(int)(BigInteger)(0)];
+                              }
+                              """;
+
+            await VerifyCS.VerifyCodeFixAsync(
+                test,
+                [
+                    VerifyCS.Diagnostic(BigIntegerCreationAnalyzer.DiagnosticId).WithLocation(0),
+                    VerifyCS.Diagnostic(BigIntegerCreationAnalyzer.DiagnosticId).WithLocation(1),
+                    VerifyCS.Diagnostic(BigIntegerCreationAnalyzer.DiagnosticId).WithLocation(2),
+                    VerifyCS.Diagnostic(BigIntegerCreationAnalyzer.DiagnosticId).WithLocation(3),
+                    VerifyCS.Diagnostic(BigIntegerCreationAnalyzer.DiagnosticId).WithLocation(4),
+                ],
+                fixedSource);
+        }
     }
 }
