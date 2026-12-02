@@ -35,6 +35,8 @@ The **Neo.SmartContract.Testing** project is designed to facilitate the developm
     - [Example of use](#example-of-use)
 - [Coverage Calculation](#coverage-calculation)
     - [Example of use](#example-of-use)
+- [Fuzz testing](#fuzz-testing)
+    - [Example of use](#example-of-use)
 - [Known limitations](#known-limitations)
 
 ### Installation and configuration
@@ -582,6 +584,48 @@ public class CoverageContractTests
     }
 }
 ```
+
+### Fuzz testing
+
+The fuzz attributes (`FuzzTest`, `FuzzInt`, `FuzzAmount`, `FuzzString` and `FuzzUInt160` in `Neo.SmartContract.Testing.Attributes`) run a test method once per generated input. They derive from `TestMethodAttribute`, so no `[TestMethod]` is needed, and the generated sequence only depends on the seed: a failing row shows its values in the test name and is replayed by running the test again. Each row gets a new test class instance, so with `TestBase<T>` every row runs against a fresh `TestEngine` and a fresh deploy.
+
+| Attribute | Generates |
+|-----------|-----------|
+| `[FuzzTest(iterations = 20, seed = ...)]` | One value per parameter, from its type (`int`, `BigInteger`, `string`, `byte[]`, `UInt160`, `UInt256`, ...) |
+| `[FuzzInt(count = 10, seed = ..., Min = ..., Max = ...)]` | `int` in the inclusive range |
+| `[FuzzAmount(count = 10, seed = ..., Min = "0", Max = "1000000000000000000")]` | `BigInteger` in the inclusive range |
+| `[FuzzString(count = 10, seed = ..., MaxLength = 64)]` | `string` of at most `MaxLength` characters |
+| `[FuzzUInt160(count = 10, seed = ...)]` | Random script hash |
+
+#### Example of use
+
+```csharp
+using Neo.SmartContract.Testing.Attributes;
+using Neo.SmartContract.Testing.Exceptions;
+using System.Numerics;
+
+[TestClass]
+public class Nep17FuzzTests : TestBase<Nep17Contract>
+{
+    // 40 rows with a random amount in [0, 2000]; Alice holds 1000, so both paths are exercised.
+    [FuzzAmount(count: 40, seed: 0x5EED, Min = "0", Max = "2000")]
+    public void Burn_RandomAmount_NeverUnderflows(BigInteger amount)
+    {
+        Engine.SetTransactionSigners(Contract.Minter!); // minting and burning require the token's owner or minter
+        Contract.Mint(TestEngine.AliceAccount, 1000);
+        BigInteger supply = Contract.TotalSupply!.Value;
+
+        if (amount <= 1000) Contract.Burn(TestEngine.AliceAccount, amount);
+        else Assert.ThrowsExactly<TestException>(() => Contract.Burn(TestEngine.AliceAccount, amount));
+
+        // The supply is reduced by the burned amount, or untouched if the burn was rejected.
+        BigInteger expected = amount <= 1000 ? supply - amount : supply;
+        Assert.AreEqual(expected, Contract.TotalSupply!.Value);
+    }
+}
+```
+
+Write the body as an invariant that holds for every generated input, bound the domain to the region the contract can reach, pin found values as `[DataRow]` tests and fuzz the signer with `SetTransactionSigners` to test access control. The complete guide, including NEP-17 `Transfer`, `Mint` and `Burn` examples, is in [docs/testing/fuzz-testing.md](../../docs/testing/fuzz-testing.md).
 
 ### Known limitations
 
