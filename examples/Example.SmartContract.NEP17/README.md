@@ -80,3 +80,16 @@ Once deployed, the token can be:
 - Updated to new implementations
 
 This example serves as a solid foundation for creating compliant, secure, and functional fungible tokens on the Neo N3 blockchain.
+
+## Unit tests
+
+The companion project `Example.SmartContract.NEP17.UnitTests` tests the contract against the `Neo.SmartContract.Testing` TestEngine:
+
+- `NEP17Tests.cs`: smoke test of the token properties (`Symbol`, `Decimals`).
+- `NEP17FuzzTests.cs`: fuzz tests of `Transfer`, `Mint` and `Burn` over generated amounts, recipients, `data` payloads and signers, plus the minter access check. Each row checks the NEP-17 invariants (conservation of the supply, no side effects on rejection, `Transfer` event semantics) against a fresh deploy.
+
+```shell
+dotnet test examples/Example.SmartContract.NEP17.UnitTests
+```
+
+The fuzz rows are seeded, so a failing row shows its input in the test name and is replayed by re-running the test. See [docs/testing/fuzz-testing.md](../../docs/testing/fuzz-testing.md) for the full guide.
