@@ -99,11 +99,15 @@ namespace Neo.SmartContract.Testing
         private static JumpTable ResolveJumpTable(ProtocolSettings settings, Block persistingBlock)
         {
             var index = persistingBlock.Index;
-            var protocolTable = settings.IsHardforkEnabled(Hardfork.HF_Gorgon, index)
-                ? DefaultJumpTable
-                : !settings.IsHardforkEnabled(Hardfork.HF_Echidna, index)
-                    ? ComposeNotEchidnaJumpTable()
-                    : ComposeNotGorgonJumpTable();
+            JumpTable protocolTable;
+            if (settings.IsHardforkEnabled(Hardfork.HF_Huyao, index))
+                protocolTable = DefaultJumpTable;
+            else if (settings.IsHardforkEnabled(Hardfork.HF_Gorgon, index))
+                protocolTable = NotHuyaoJumpTable;
+            else if (!settings.IsHardforkEnabled(Hardfork.HF_Echidna, index))
+                protocolTable = NotEchidnaJumpTable;
+            else
+                protocolTable = NotGorgonJumpTable;
 
             // The protocol table may be shared with ordinary application engines.
             var table = new JumpTable();

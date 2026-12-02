@@ -13,12 +13,12 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_OperatorOverload"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""equalityUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""inequalityUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":118,""safe"":false},{""name"":""relationalUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":200,""safe"":false},{""name"":""arithmeticUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":273,""safe"":false},{""name"":""implicitConversionCallsOperator"",""parameters"":[],""returntype"":""Integer"",""offset"":742,""safe"":false},{""name"":""explicitConversionCallsOperator"",""parameters"":[],""returntype"":""Integer"",""offset"":899,""safe"":false},{""name"":""chainedOperators"",""parameters"":[],""returntype"":""Integer"",""offset"":1012,""safe"":false},{""name"":""compoundAssignment"",""parameters"":[],""returntype"":""Integer"",""offset"":1143,""safe"":false},{""name"":""compoundAssignmentAppliesOutConversion"",""parameters"":[],""returntype"":""Integer"",""offset"":1366,""safe"":false},{""name"":""nullableCompoundAssignmentAppliesOutConversion"",""parameters"":[{""name"":""hasValue"",""type"":""Boolean""}],""returntype"":""Integer"",""offset"":1525,""safe"":false},{""name"":""incrementDecrement"",""parameters"":[],""returntype"":""Integer"",""offset"":1598,""safe"":false},{""name"":""compoundAssignmentOnElement"",""parameters"":[],""returntype"":""Integer"",""offset"":2080,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.2"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_OperatorOverload"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""equalityUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""inequalityUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":118,""safe"":false},{""name"":""relationalUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":200,""safe"":false},{""name"":""arithmeticUsesOperatorBody"",""parameters"":[],""returntype"":""Integer"",""offset"":273,""safe"":false},{""name"":""implicitConversionCallsOperator"",""parameters"":[],""returntype"":""Integer"",""offset"":734,""safe"":false},{""name"":""explicitConversionCallsOperator"",""parameters"":[],""returntype"":""Integer"",""offset"":887,""safe"":false},{""name"":""chainedOperators"",""parameters"":[],""returntype"":""Integer"",""offset"":998,""safe"":false},{""name"":""compoundAssignment"",""parameters"":[],""returntype"":""Integer"",""offset"":1123,""safe"":false},{""name"":""compoundAssignmentAppliesOutConversion"",""parameters"":[],""returntype"":""Integer"",""offset"":1344,""safe"":false},{""name"":""nullableCompoundAssignmentAppliesOutConversion"",""parameters"":[{""name"":""hasValue"",""type"":""Boolean""}],""returntype"":""Integer"",""offset"":1500,""safe"":false},{""name"":""incrementDecrement"",""parameters"":[],""returntype"":""Integer"",""offset"":1571,""safe"":false},{""name"":""compoundAssignmentOnElement"",""parameters"":[],""returntype"":""Integer"",""offset"":2045,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
 
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP3WCFcCABAQEr8TFxJNNEdwEBASvxkXEk00PHFoaVA0RCYFESIDEGhpUDREJgUSIgMQnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAN5eBBR0Hp4EVHQQFcAAngQznkQzrNAVwACeBDOeRDOtEBXAgAQEBK/ExcSTTTRcBAQEr8TGBJNNMZxaGlQNNkmBREiAxBoaVA0wyYFEiIDEJ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwIAEBASvxkXEk01f////3AQEBK/ERgSTTVx////cWhpUDQRJgQRQGhpUDQTJgQSQBNAVwACeBDOeRDOtUBXAAJ4EM55EM63QFcEABAQEr8TFxJNNTb///9wEBASvxIREk01KP///3FoaVA13wAAABBNEc4RTRDOEr9GcmhpUDU1AQAAEE0RzhFNEM4Sv0ZzahDOAGSgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfahHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2sQzhqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2sRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwACEBASv3gRznkRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ94EM55EM6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfEk015/3//xBNEc4RTRDOEr9GQFcAAhAQEr94Ec55Ec6fSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBDOeRDOn0rKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNX39//8QTRHOEU0QzhK/RkBXAQAXNFsQTRHOEU0QzhK/RnBoEM4AZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9oEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFcAARAQEr94nErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3gSTTXg/P//EE0RzhFNEM4Sv0ZAVwEAEBASvxMXEk01xPz//3BoEE0RzhFNEM4Sv0Y0A0BXAAF4EM4B6AOgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAQAXNU3///8QTRHOEU0QzhK/RnBoEBASvxEREk01QPz//1A1+v3//xBNEc4RTRDOEr9GcGgQTRHOEU0QzhK/RjVu////aBAQEr8ZGBJNNQ/8//9QNRf8//8mBREiAxCeSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFcBABAQEr8UFxJNNdD7//9waBAQEr8SERJNNcH7//9QNXv9//9waBJQNFBwaBDOAGSgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaBHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAIQEBK/eBHOeaBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ94EM55oErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNQ37//8QTRHOEU0QzhK/RkBXAQAQEBK/EBISTTXx+v//cGgTUDQJNEdwaBDOQFcAAhARv3gQznmeSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfSzQKEE0QzhG/RkBXAAJ5eBBR0EBXAAEQEBK/EHgQzgBknkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNW76//8QTRHOEU0QzhK/RkBXAgF4JhEQEBK/EBISTTVP+v//IgMLStgkDRBNEc4RTRDOEr9GcGgTS9gkDFA1Uf///zSMIgNFcGhxadgmBA9AaErYJgM6EM5AVwMAEBASvxAXEk01Cfr//3BoSjUFAQAAcBBNEc4RTRDOEr9GcWg1VwEAAEpwEE0RzhFNEM4Sv0ZyaRDOARAnoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2kRzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9qEM4aoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9qEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFcAARAQEr94Ec4ankrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3gQzpxKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ8STTWo+P//EE0RzhFNEM4Sv0ZAVwABEBASv3gRzhWfSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBDOnUrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNUP4//8QTRHOEU0QzhK/RkBXAQAQEBK/FBcSTTUn+P//EBASvxEREk01Gvj//1ASwHBoEEtLzhAQEr8SERJNNQT4//9QNb75//9KVFPQRWgQzhDOAGSgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaBDOEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaBHOEM6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQLlOt0c=").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP2zCFcCABAQEr8TFxJNNEdwEBASvxkXEk00PHFoaVA0RCYFESIDEGhpUDREJgUSIgMQnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAN5eBBR0Hp4EVHQQFcAAngQznkQzrNAVwACeBDOeRDOtEBXAgAQEBK/ExcSTTTRcBAQEr8TGBJNNMZxaGlQNNkmBREiAxBoaVA0wyYFEiIDEJ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwIAEBASvxkXEk01f////3AQEBK/ERgSTTVx////cWhpUDQRJgQRQGhpUDQTJgQSQBNAVwACeBDOeRDOtUBXAAJ4EM55EM63QFcEABAQEr8TFxJNNTb///9wEBASvxIREk01KP///3FoaVA12wAAAEoRzksQzhK/RnJoaVA1MQEAAEoRzksQzhK/RnNqEM4AZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9qEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaxDOGqBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ+eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaxHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAIQEBK/eBHOeRHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3gQznkQzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ8STTXr/f//ShHOSxDOEr9GQFcAAhAQEr94Ec55Ec6fSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBDOeRDOn0rKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNYP9//9KEc5LEM4Sv0ZAVwEAFzRZShHOSxDOEr9GcGgQzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwABEBASv3icSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBJNNer8//9KEc5LEM4Sv0ZAVwEAEBASvxMXEk010Pz//3BoShHOSxDOEr9GNANAVwABeBDOAegDoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3gRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwEAFzVR////ShHOSxDOEr9GcGgQEBK/ERESTTVQ/P//UDUG/v//ShHOSxDOEr9GcGhKEc5LEM4Sv0Y1dP///2gQEBK/GRgSTTUj/P//UDUr/P//JgURIgMQnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAQAQEBK/FBcSTTXk+///cGgQEBK/EhESTTXV+///UDWL/f//cGgSUDRQcGgQzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwACEBASv3gRznmgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBDOeaBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ8STTUh+///ShHOSxDOEr9GQFcBABAQEr8QEhJNNQf7//9waBNQNAk0RnBoEM5AVwACEBG/eBDOeZ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9LNAlKEM4Rv0ZAVwACeXgQUdBAVwABEBASvxB4EM4AZJ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ8STTWF+v//ShHOSxDOEr9GQFcCAXgmERAQEr8QEhJNNWj6//8iAwtK2CQLShHOSxDOEr9GcGgTS9gkDFA1Vv///zSQIgNFcGhxadgmBA9AaErYJgM6EM5AVwMAEBASvxAXEk01JPr//3BoSjUBAQAAcEoRzksQzhK/RnFoNVMBAABKcEoRzksQzhK/RnJpEM4BECegSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaRHOAGSgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2oQzhqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2oRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwABEBASv3gRzhqeSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBDOnErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNcf4//9KEc5LEM4Sv0ZAVwABEBASv3gRzhWfSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeBDOnUrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxJNNWT4//9KEc5LEM4Sv0ZAVwEAEBASvxQXEk01Svj//xAQEr8RERJNNT34//9QEsBwaBBLS84QEBK/EhESTTUn+P//UDXd+f//SlRT0EVoEM4QzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gQzhHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gRzhDOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0D2z6jp").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,7 +28,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwQAEBASvxMXEk01Nv///3AQEBK/EhESTTUo////cWhpUDXfAAAAEE0RzhFNEM4Sv0ZyaGlQNTUBAAAQTRHOEU0QzhK/RnNqEM4AZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9qEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaxDOGqBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ+eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaxHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0A=
+    /// Script: VwQAEBASvxMXEk01Nv///3AQEBK/EhESTTUo////cWhpUDXbAAAAShHOSxDOEr9GcmhpUDUxAQAAShHOSxDOEr9Gc2oQzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2oRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9rEM4aoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9rEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQA==
     /// INITSLOT 0400 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -53,13 +53,11 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// LDLOC0 [2 datoshi]
     /// LDLOC1 [2 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L DF000000 [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// CALL_L DB000000 [512 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -69,13 +67,11 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// LDLOC0 [2 datoshi]
     /// LDLOC1 [2 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L 35010000 [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// CALL_L 31010000 [512 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -165,16 +161,14 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAFzVN////EE0RzhFNEM4Sv0ZwaBAQEr8RERJNNUD8//9QNfr9//8QTRHOEU0QzhK/RnBoEE0RzhFNEM4Sv0Y1bv///2gQEBK/GRgSTTUP/P//UDUX/P//JgURIgMQnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0A=
+    /// Script: VwEAFzVR////ShHOSxDOEr9GcGgQEBK/ERESTTVQ/P//UDUG/v//ShHOSxDOEr9GcGhKEc5LEM4Sv0Y1dP///2gQEBK/GRgSTTUj/P//UDUr/P//JgURIgMQnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0A=
     /// INITSLOT 0100 [64 datoshi]
     /// PUSH7 [1 datoshi]
-    /// CALL_L 4DFFFFFF [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// CALL_L 51FFFFFF [512 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -190,15 +184,13 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH1 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 40FCFFFF [512 datoshi]
+    /// CALL_L 50FCFFFF [512 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L FAFDFFFF [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// CALL_L 06FEFFFF [512 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -206,18 +198,16 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// NIP [2 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
     /// PACKSTRUCT [2048 datoshi]
     /// NIP [2 datoshi]
-    /// CALL_L 6EFFFFFF [512 datoshi]
+    /// CALL_L 74FFFFFF [512 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -227,9 +217,9 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH8 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 0FFCFFFF [512 datoshi]
+    /// CALL_L 23FCFFFF [512 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L 17FCFFFF [512 datoshi]
+    /// CALL_L 2BFCFFFF [512 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// JMP 03 [2 datoshi]
@@ -255,7 +245,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAEBASvxQXEk010Pv//3BoEBASvxIREk01wfv//1A1e/3//3BoElA0UHBoEM4AZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9oEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQA==
+    /// Script: VwEAEBASvxQXEk015Pv//3BoEBASvxIREk011fv//1A1i/3//3BoElA0UHBoEM4AZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9oEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQA==
     /// INITSLOT 0100 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -265,7 +255,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH7 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L D0FBFFFF [512 datoshi]
+    /// CALL_L E4FBFFFF [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSH0 [1 datoshi]
@@ -276,9 +266,9 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH1 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L C1FBFFFF [512 datoshi]
+    /// CALL_L D5FBFFFF [512 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L 7BFDFFFF [512 datoshi]
+    /// CALL_L 8BFDFFFF [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSH2 [1 datoshi]
@@ -325,7 +315,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAEBASvxASEk018fr//3BoE1A0CTRHcGgQzkA=
+    /// Script: VwEAEBASvxASEk01B/v//3BoE1A0CTRGcGgQzkA=
     /// INITSLOT 0100 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -335,13 +325,13 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH2 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L F1FAFFFF [512 datoshi]
+    /// CALL_L 07FBFFFF [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSH3 [1 datoshi]
     /// SWAP [2 datoshi]
     /// CALL 09 [512 datoshi]
-    /// CALL 47 [512 datoshi]
+    /// CALL 46 [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSH0 [1 datoshi]
@@ -355,7 +345,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAEBASvxQXEk01J/j//xAQEr8RERJNNRr4//9QEsBwaBBLS84QEBK/EhESTTUE+P//UDW++f//SlRT0EVoEM4QzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gQzhHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gRzhDOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0A=
+    /// Script: VwEAEBASvxQXEk01Svj//xAQEr8RERJNNT34//9QEsBwaBBLS84QEBK/EhESTTUn+P//UDXd+f//SlRT0EVoEM4QzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gQzhHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gRzhDOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0A=
     /// INITSLOT 0100 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -365,7 +355,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH7 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 27F8FFFF [512 datoshi]
+    /// CALL_L 4AF8FFFF [512 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH2 [1 datoshi]
@@ -374,7 +364,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH1 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 1AF8FFFF [512 datoshi]
+    /// CALL_L 3DF8FFFF [512 datoshi]
     /// SWAP [2 datoshi]
     /// PUSH2 [1 datoshi]
     /// PACK [2048 datoshi]
@@ -392,9 +382,9 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH1 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 04F8FFFF [512 datoshi]
+    /// CALL_L 27F8FFFF [512 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L BEF9FFFF [512 datoshi]
+    /// CALL_L DDF9FFFF [512 datoshi]
     /// DUP [2 datoshi]
     /// REVERSE4 [2 datoshi]
     /// REVERSE3 [2 datoshi]
@@ -520,7 +510,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAEBASvxMXEk01xPz//3BoEE0RzhFNEM4Sv0Y0A0A=
+    /// Script: VwEAEBASvxMXEk010Pz//3BoShHOSxDOEr9GNANA
     /// INITSLOT 0100 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -530,15 +520,13 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH7 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L C4FCFFFF [512 datoshi]
+    /// CALL_L D0FCFFFF [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -554,16 +542,14 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAFzRbEE0RzhFNEM4Sv0ZwaBDOAGSgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaBHOnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0A=
+    /// Script: VwEAFzRZShHOSxDOEr9GcGgQzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2gRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9A
     /// INITSLOT 0100 [64 datoshi]
     /// PUSH7 [1 datoshi]
-    /// CALL 5B [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// CALL 59 [512 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -610,7 +596,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMAEBASvxAXEk01Cfr//3BoSjUFAQAAcBBNEc4RTRDOEr9GcWg1VwEAAEpwEE0RzhFNEM4Sv0ZyaRDOARAnoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2kRzgBkoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9qEM4aoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9qEc6eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQA==
+    /// Script: VwMAEBASvxAXEk01JPr//3BoSjUBAQAAcEoRzksQzhK/RnFoNVMBAABKcEoRzksQzhK/RnJpEM4BECegSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfaRHOAGSgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2oQzhqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn2oRzp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9A
     /// INITSLOT 0300 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -620,18 +606,16 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH7 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 09FAFFFF [512 datoshi]
+    /// CALL_L 24FAFFFF [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// DUP [2 datoshi]
-    /// CALL_L 05010000 [512 datoshi]
+    /// CALL_L 01010000 [512 datoshi]
     /// STLOC0 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -639,15 +623,13 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// NIP [2 datoshi]
     /// STLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALL_L 57010000 [512 datoshi]
+    /// CALL_L 53010000 [512 datoshi]
     /// DUP [2 datoshi]
     /// STLOC0 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -809,7 +791,7 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIBeCYREBASvxASEk01T/r//yIDC0rYJA0QTRHOEU0QzhK/RnBoE0vYJAxQNVH///80jCIDRXBocWnYJgQPQGhK2CYDOhDOQA==
+    /// Script: VwIBeCYREBASvxASEk01aPr//yIDC0rYJAtKEc5LEM4Sv0ZwaBNL2CQMUDVW////NJAiA0VwaHFp2CYED0BoStgmAzoQzkA=
     /// INITSLOT 0201 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// JMPIFNOT 11 [2 datoshi]
@@ -821,18 +803,16 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// PUSH2 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PICK [2 datoshi]
-    /// CALL_L 4FFAFFFF [512 datoshi]
+    /// CALL_L 68FAFFFF [512 datoshi]
     /// JMP 03 [2 datoshi]
     /// PUSHNULL [1 datoshi]
     /// DUP [2 datoshi]
     /// ISNULL [2 datoshi]
-    /// JMPIF 0D [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// JMPIF 0B [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// PICKITEM [64 datoshi]
-    /// PUSH1 [1 datoshi]
-    /// PICK [2 datoshi]
+    /// OVER [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSH2 [1 datoshi]
@@ -845,8 +825,8 @@ public abstract class Contract_OperatorOverload(Neo.SmartContract.Testing.SmartC
     /// ISNULL [2 datoshi]
     /// JMPIF 0C [2 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L 51FFFFFF [512 datoshi]
-    /// CALL 8C [512 datoshi]
+    /// CALL_L 56FFFFFF [512 datoshi]
+    /// CALL 90 [512 datoshi]
     /// JMP 03 [2 datoshi]
     /// DROP [2 datoshi]
     /// STLOC0 [2 datoshi]

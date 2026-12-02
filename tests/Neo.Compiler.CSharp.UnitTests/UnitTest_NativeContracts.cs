@@ -31,6 +31,7 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual("0xd2a4cff31913016155e38e474a2c06d08be276cf", NativeContract.GAS.Hash.ToString());
             Assert.AreEqual("0xcc5e4edd9f5f8dba8bb65734541df7a1c081c67b", NativeContract.Policy.Hash.ToString());
             Assert.AreEqual("0xda65b600f7124ce6c79950c1772a36403104f2be", NativeContract.Ledger.Hash.ToString());
+            Assert.AreEqual("0x93463501fc72d6a55ba38ead9c8b1ae91b15c2bb", NativeContract.TemporaryStorage.Hash.ToString());
         }
 
         [TestMethod]

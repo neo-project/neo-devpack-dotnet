@@ -80,5 +80,37 @@ namespace Neo.SmartContract.Framework.Native
         /// CallFlags requirement: CallFlags.ReadStates.
         /// </summary>
         public static extern Iterator GetWhitelistFeeContracts();
+
+        /// <summary>
+        /// Gets the block height at which a hardfork was scheduled on-chain, or null if it is not scheduled.
+        /// The name is the raw hardfork name, such as Iara.
+        /// Available since HF_Huyao.
+        /// CallFlags requirement: CallFlags.ReadStates.
+        /// </summary>
+        public static extern BigInteger? GetHardforkActivationHeight(string hardfork);
+
+        /// <summary>
+        /// Schedules a hardfork after Huyao. Activation takes effect after <paramref name="activationDelay"/> blocks.
+        /// Hardforks through Huyao stay in the node configuration and cannot be activated here.
+        /// Only the committee can call this method.
+        /// Available since HF_Huyao.
+        /// CallFlags requirement: CallFlags.States | CallFlags.AllowNotify.
+        /// </summary>
+        public static extern void ActivateHardfork(string hardfork, uint activationDelay);
+
+        /// <summary>
+        /// Gets the maximum allowed lifetime of a TemporaryStorage entry, in milliseconds.
+        /// Available since HF_Huyao.
+        /// CallFlags requirement: CallFlags.ReadStates.
+        /// </summary>
+        public static extern ulong GetTemporaryStorageMaxTTL();
+
+        /// <summary>
+        /// Sets the maximum allowed lifetime of a TemporaryStorage entry, in milliseconds.
+        /// Only the committee can call this method.
+        /// Available since HF_Huyao.
+        /// CallFlags requirement: CallFlags.States.
+        /// </summary>
+        public static extern void SetTemporaryStorageMaxTTL(ulong value);
     }
 }

@@ -34,8 +34,8 @@ This catalog is the stable landing page for analyzer and compiler diagnostics. E
 | <a id="nc3008"></a>[NC3008](#nc3008) | The type is not supported in this context; see the diagnostic message for the supported alternatives. |
 | <a id="nc3009"></a>[NC3009](#nc3009) | The argument is not valid; see the diagnostic message. |
 | <a id="nc3010"></a>[NC3010](#nc3010) | Safe setters are not allowed; see the diagnostic message. |
-| <a id="nc3011"></a>[NC3011](#nc3011) | The safe method mutates contract state; see the diagnostic message. |
-| <a id="nc3012"></a>[NC3012](#nc3012) | The safe method calls a write-capable method; see the diagnostic message. |
+| <a id="nc3011"></a>[NC3011](#nc3011) | The safe method mutates contract state; see the diagnostic message. Initialization code (`_initialize` / static constructor) that writes storage is treated as reachable from every `[Safe]` method; see [NC3011](NC3011.md). |
+| <a id="nc3012"></a>[NC3012](#nc3012) | The safe method calls a write-capable method; see the diagnostic message and [NC3011](NC3011.md) for the initialization-code rule. |
 | <a id="nc4001"></a>[NC4001](#nc4001) | A file operation failed during compilation; see the diagnostic message for the file and the underlying error. |
 | <a id="nc4002"></a>[NC4002](#nc4002) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4003"></a>[NC4003](#nc4003) | See the diagnostic message and the contract compatibility profile for the supported replacement. |

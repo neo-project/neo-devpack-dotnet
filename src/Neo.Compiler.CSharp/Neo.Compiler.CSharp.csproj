@@ -78,11 +78,11 @@
   </PropertyGroup>
 
   <Target Name="IncludeArtifactLibraryDependency" BeforeTargets="ComputeResolvedFilesToPublishList">
-    <MSBuild Projects="$(ArtifactLibraryDependencyProject)"
-             Targets="Restore;Build"
-             BuildInParallel="$(BuildInParallel)"
-             Properties="Configuration=$(Configuration);TargetFramework=$(TargetFramework)"
-             RemoveProperties="NoBuild;NoRestore;RuntimeIdentifier;SelfContained;PublishSelfContained;PublishSingleFile;PublishReadyToRun;PublishTrimmed;PublishAot" />
+    <!-- Run in separate processes. Restore;Build in one MSBuild invocation evaluates the
+         project before NuGet imports the MSTest extensions assembly that defines TestContext.
+         A second MSBuild task in this process reuses that evaluation. -->
+    <Exec Command="dotnet restore &quot;$(ArtifactLibraryDependencyProject)&quot;" />
+    <Exec Command="dotnet build &quot;$(ArtifactLibraryDependencyProject)&quot; -c $(Configuration) -f $(TargetFramework) --no-restore" />
     <ItemGroup>
       <ResolvedFileToPublish Include="$(ArtifactLibraryDependencyAssembly)"
                              RelativePath="Neo.SmartContract.Testing.dll"

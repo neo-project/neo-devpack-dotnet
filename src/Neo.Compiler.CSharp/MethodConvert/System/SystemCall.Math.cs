@@ -301,7 +301,7 @@ internal partial class MethodConvert
     private static void EmitZeroDivRemGuard(MethodConvert methodConvert)
     {
         var endTarget = new JumpTarget();
-        methodConvert.Pick(1);
+        methodConvert.Over();
         methodConvert.Push(0);
         methodConvert.JumpIfNotEqual(endTarget);
 

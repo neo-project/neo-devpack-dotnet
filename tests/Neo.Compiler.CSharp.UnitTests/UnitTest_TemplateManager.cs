@@ -272,7 +272,7 @@ namespace Neo.Compiler.CSharp.UnitTests
             string csprojContent = File.ReadAllText(csprojFilePath);
             Assert.IsTrue(csprojContent.Contains("<TargetFramework>net11.0</TargetFramework>"));
             Assert.IsTrue(csprojContent.Contains("<PackageReference Include=\"Neo.SmartContract.Framework\""));
-            Assert.IsTrue(csprojContent.Contains("Version=\"3.10.1\""));
+            Assert.IsTrue(csprojContent.Contains("Version=\"3.11.3\""));
         }
 
         [TestMethod]
