@@ -303,6 +303,82 @@ public class Contract : SmartContract
         Assert.AreEqual(new BigInteger(54), contract.TestThis(6));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void MultidimensionalArrayLengthWorksInConditionalAccessAndPatterns(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class MatrixLengthContract : SmartContract
+            {
+                [DisplayName("matrix2D")]
+                public static int Matrix2D(bool present)
+                {
+                    int[,]? m = present ? new int[2, 3] : null;
+                    return m?.Length ?? -1;
+                }
+
+                [DisplayName("matrixChained")]
+                public static string MatrixChained(bool present)
+                {
+                    int[,]? m = present ? new int[2, 3] : null;
+                    return m?.Length.ToString() ?? "null";
+                }
+
+                [DisplayName("matrix3D")]
+                public static int Matrix3D()
+                {
+                    int[,,]? cube = new int[2, 3, 4];
+                    return cube?.Length ?? -1;
+                }
+
+                [DisplayName("zeroDims")]
+                public static int ZeroDims(bool emptyOuter)
+                {
+                    int[,]? m = emptyOuter ? new int[0, 3] : new int[2, 0];
+                    return m?.Length ?? -1;
+                }
+
+                [DisplayName("patternLength")]
+                public static bool PatternLength(int expected)
+                {
+                    int[,] m = new int[2, 3];
+                    return expected == 6 ? m is { Length: 6 } : m is { Length: 2 };
+                }
+
+                [DisplayName("jaggedAnd1D")]
+                public static int JaggedAnd1D()
+                {
+                    int[]? a = new int[5];
+                    int[][]? j = new int[2][];
+                    return (a?.Length ?? 0) * 10 + (j?.Length ?? 0);
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<MatrixLengthContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(-1), contract.Matrix2D(false));
+        Assert.AreEqual(new BigInteger(6), contract.Matrix2D(true));
+        Assert.AreEqual("null", contract.MatrixChained(false));
+        Assert.AreEqual("6", contract.MatrixChained(true));
+        Assert.AreEqual(new BigInteger(24), contract.Matrix3D());
+        Assert.AreEqual(BigInteger.Zero, contract.ZeroDims(true));
+        Assert.AreEqual(BigInteger.Zero, contract.ZeroDims(false));
+        Assert.IsTrue(contract.PatternLength(6));
+        Assert.IsFalse(contract.PatternLength(2));
+        Assert.AreEqual(new BigInteger(52), contract.JaggedAnd1D());
+    }
+
     public abstract class NullableConditionalAccessContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
@@ -338,5 +414,16 @@ public class Contract : SmartContract
         [DisplayName("testIndex")] public abstract BigInteger? TestIndex(bool present, int index);
         [DisplayName("testVirtual")] public abstract BigInteger? TestVirtual(bool present, int x);
         [DisplayName("testThis")] public abstract BigInteger? TestThis(int x);
+    }
+
+    public abstract class MatrixLengthContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("matrix2D")] public abstract BigInteger? Matrix2D(bool present);
+        [DisplayName("matrixChained")] public abstract string? MatrixChained(bool present);
+        [DisplayName("matrix3D")] public abstract BigInteger? Matrix3D();
+        [DisplayName("zeroDims")] public abstract BigInteger? ZeroDims(bool emptyOuter);
+        [DisplayName("patternLength")] public abstract bool PatternLength(int expected);
+        [DisplayName("jaggedAnd1D")] public abstract BigInteger? JaggedAnd1D();
     }
 }
