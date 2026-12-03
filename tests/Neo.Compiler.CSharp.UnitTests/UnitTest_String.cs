@@ -223,6 +223,25 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        public void Test_TestContainsUtf8()
+        {
+            Assert.IsTrue(Contract.TestContainsUtf8("hello é world"));
+            Assert.IsFalse(Contract.TestContainsUtf8("hello world"));
+            Assert.IsFalse(Contract.TestContainsUtf8(""));
+            Assert.IsTrue(Contract.TestContainsUtf8MultiByte("abc éx def"));
+            Assert.IsFalse(Contract.TestContainsUtf8MultiByte("abc ex def"));
+        }
+
+        [TestMethod]
+        public void Test_TestEndsWithUtf8()
+        {
+            Assert.IsTrue(Contract.TestEndsWithUtf8("hello é"));
+            Assert.IsFalse(Contract.TestEndsWithUtf8("hello e"));
+            Assert.IsFalse(Contract.TestEndsWithUtf8(""));
+            Assert.IsTrue(Contract.TestEndsWithUtf8("é"));
+        }
+
+        [TestMethod]
         public void Test_TestCompare()
         {
             var compare = Contract_String.Manifest.Abi.GetMethod("testCompare", 2);

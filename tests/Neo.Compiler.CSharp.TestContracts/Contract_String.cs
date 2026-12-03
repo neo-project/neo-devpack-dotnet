@@ -109,6 +109,21 @@ namespace Neo.Compiler.CSharp.TestContracts
             return str.StartsWith("éx");
         }
 
+        public static bool TestContainsUtf8(string str)
+        {
+            return str.Contains("é");
+        }
+
+        public static bool TestEndsWithUtf8(string str)
+        {
+            return str.EndsWith("é");
+        }
+
+        public static bool TestContainsUtf8MultiByte(string str)
+        {
+            return str.Contains("éx");
+        }
+
         public static bool TestStartsWithEmbeddedNull(string str)
         {
             return str.StartsWith("a\0b");
