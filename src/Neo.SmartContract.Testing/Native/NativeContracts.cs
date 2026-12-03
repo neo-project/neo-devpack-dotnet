@@ -79,6 +79,11 @@ namespace Neo.SmartContract.Testing.Native
         public Treasury Treasury { get; }
 
         /// <summary>
+        /// TemporaryStorage
+        /// </summary>
+        public TemporaryStorage TemporaryStorage { get; }
+
+        /// <summary>
         /// Constructor
         /// </summary>
         /// <param name="engine">Engine</param>
@@ -97,6 +102,7 @@ namespace Neo.SmartContract.Testing.Native
             StdLib = _engine.FromHash<StdLib>(Neo.SmartContract.Native.NativeContract.StdLib.Hash, Neo.SmartContract.Native.NativeContract.StdLib.Id);
             Notary = _engine.FromHash<Notary>(Neo.SmartContract.Native.NativeContract.Notary.Hash, Neo.SmartContract.Native.NativeContract.Notary.Id);
             Treasury = _engine.FromHash<Treasury>(Neo.SmartContract.Native.NativeContract.Treasury.Hash, Neo.SmartContract.Native.NativeContract.Treasury.Id);
+            TemporaryStorage = _engine.FromHash<TemporaryStorage>(Neo.SmartContract.Native.NativeContract.TemporaryStorage.Hash, Neo.SmartContract.Native.NativeContract.TemporaryStorage.Id);
         }
 
         /// <summary>
