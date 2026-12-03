@@ -33,6 +33,7 @@ namespace Neo.SmartContract.Testing
         private bool? BranchPath;
         private ExecutionContext? _traceContext;
         private readonly HashSet<ExecutionContext> _traceContexts = [];
+        private long? _traceLastGas;
 
         /// <summary>
         /// Register dynamic argument syscall
@@ -300,11 +301,12 @@ namespace Neo.SmartContract.Testing
         {
             if (Engine.Verbose < VerboseLevel.Detailed || CurrentContext is null) return;
 
+            var depth = InvocationStack.Count;
             if (!ReferenceEquals(_traceContext, CurrentContext))
             {
                 var returning = !_traceContexts.Add(CurrentContext);
-                Engine.Trace(VerboseLevel.Detailed,
-                    $"{(returning ? "RETURN" : "CALL")} depth={InvocationStack.Count} script={CurrentScriptHash}");
+                Engine.Trace(VerboseLevel.Detailed, returning ? TraceEventKind.Return : TraceEventKind.Call, depth,
+                    $"depth={depth} script={CurrentScriptHash}");
                 _traceContext = CurrentContext;
             }
 
@@ -316,32 +318,35 @@ namespace Neo.SmartContract.Testing
             for (var i = 0; i < formattedCount; i++) stack[i] = TestEngine.FormatStackItem(Peek(i));
             var suffix = stackCount > formattedCount ? ", ..." : string.Empty;
 
-            Engine.Trace(VerboseLevel.Trace,
-                $"INSTRUCTION script={CurrentScriptHash} offset={CurrentContext.InstructionPointer} opcode={instruction.OpCode} gas={FeeConsumed} stack=[{string.Join(", ", stack)}{suffix}]");
+            // Gas consumed so far and gas consumed since the previous traced
+            // instruction, continuing across CALL/RETURN context switches.
+            var gas = FeeConsumed;
+            var delta = _traceLastGas is { } last ? gas - last : 0;
+            _traceLastGas = gas;
+
+            Engine.Trace(VerboseLevel.Trace, TraceEventKind.Instruction, depth,
+                $"depth={depth} offset={CurrentContext.InstructionPointer,4} opcode={instruction.OpCode,-12} gas={gas,10} delta={delta,-6} stack=[{string.Join(", ", stack)}{suffix}]");
         }
 
         private void TraceStorage(InteropDescriptor descriptor)
         {
             if (Engine.Verbose < VerboseLevel.Detailed || CurrentContext is null) return;
 
-            string? operation = null;
-            var includeValue = false;
-            if (descriptor == System_Storage_Get || descriptor == System_Storage_Find) operation = "READ";
-            else if (descriptor == System_Storage_Put)
-            {
-                operation = "WRITE";
-                includeValue = true;
-            }
-            else if (descriptor == System_Storage_Delete) operation = "DELETE";
-
-            if (operation is null || CurrentContext.EvaluationStack.Count < 2) return;
+            TraceEventKind? kind = descriptor == System_Storage_Get || descriptor == System_Storage_Find
+                ? TraceEventKind.StorageRead
+                : descriptor == System_Storage_Put
+                    ? TraceEventKind.StorageWrite
+                    : descriptor == System_Storage_Delete
+                        ? TraceEventKind.StorageDelete
+                        : null;
+            if (kind is null || CurrentContext.EvaluationStack.Count < 2) return;
 
             var key = TestEngine.FormatStackItem(Peek(1));
-            var value = includeValue && CurrentContext.EvaluationStack.Count >= 3
+            var value = kind == TraceEventKind.StorageWrite && CurrentContext.EvaluationStack.Count >= 3
                 ? $" value={TestEngine.FormatStackItem(Peek(2))}"
                 : string.Empty;
-            Engine.Trace(VerboseLevel.Detailed,
-                $"STORAGE {operation} script={CurrentScriptHash} key={key}{value}");
+            Engine.Trace(VerboseLevel.Detailed, kind.Value, InvocationStack.Count,
+                $"depth={InvocationStack.Count} script={CurrentScriptHash} key={key}{value}");
         }
 
         protected override void OnSysCall(InteropDescriptor descriptor)
