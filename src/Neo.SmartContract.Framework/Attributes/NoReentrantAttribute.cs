@@ -20,7 +20,7 @@ namespace Neo.SmartContract.Framework.Attributes
     [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
     public class NoReentrantAttribute : ModifierAttribute
     {
-        private readonly StorageMap _context;
+        private readonly LocalStorageMap _context;
         private readonly string _key;
 
         /// <summary>
@@ -31,7 +31,7 @@ namespace Neo.SmartContract.Framework.Attributes
         public NoReentrantAttribute(byte prefix = 0xFF, string key = "noReentrant")
         {
             _key = key;
-            _context = new(Storage.CurrentContext, prefix);
+            _context = new(prefix);
         }
 
         public override void Enter()
