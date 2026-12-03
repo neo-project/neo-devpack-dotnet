@@ -139,7 +139,8 @@ Execution tracing is opt-in and does not change the existing runtime log or noti
 var engine = new TestEngine(true)
 {
     Verbose = VerboseLevel.Trace,
-    TraceOutput = Console.Out
+    TraceOutput = Console.Out,
+    TraceColors = !Console.IsOutputRedirected // optional: ANSI colors for terminals
 };
 
 contract.Invoke();
@@ -147,10 +148,26 @@ contract.Invoke();
 
 | Level | Output |
 | --- | --- |
-| `None` | No tracing. |
-| `Basic` | Execution start/result, consumed gas, contract logs, and notifications. Fault summaries are written before `TestException` is thrown. |
+| `None` | No tracing. Nothing is formatted or written, so execution speed is unaffected. |
+| `Basic` | Execution start/result, consumed gas, contract logs, and notifications. Fault summaries (including the error message) are written before `TestException` is thrown. |
 | `Detailed` | Everything in `Basic`, plus contract calls/returns and storage reads, writes, and deletes. |
-| `Trace` | Everything in `Detailed`, plus each instruction's script hash, offset, opcode, gas, and evaluation stack. |
+| `Trace` | Everything in `Detailed`, plus each instruction's offset, opcode, gas consumed so far, gas consumed since the previous instruction (`delta`), and evaluation stack. |
+
+Every line starts with a fixed-width event name, followed by the details in aligned columns; lines are indented by two spaces per call depth, so nested contract calls read as a tree (depth 1, the entry script, is not indented):
+
+```text
+EXECUTION START script=0x812a37370de6b042efdba82178327bb709fe04c8
+CALL            depth=1 script=0x812a37370de6b042efdba82178327bb709fe04c8
+INSTRUCTION     depth=1 offset=   0 opcode=PUSH1        gas=         0 delta=0      stack=[]
+  CALL            depth=2 script=0x87b7f142a49200b8559648300c83be0b7e040b66
+  INSTRUCTION     depth=2 offset=   3 opcode=SYSCALL      gas=       226 delta=226   stack=[]
+  STORAGE WRITE   depth=2 script=0x87b7f142a49200b8559648300c83be0b7e040b66 key=0x6B6579 value=0x76616C7565
+  LOG             depth=2 script=0x87b7f142a49200b8559648300c83be0b7e040b66 message=hello
+RETURN          depth=1 script=0x812a37370de6b042efdba82178327bb709fe04c8
+EXECUTION END   state=HALT gas=3311332 results=1
+```
+
+With `TraceColors = true` the event names are wrapped in ANSI colors (bold for execution start/end, cyan for calls, magenta for returns, dim for instructions and reads, yellow for writes, red for deletes and faults, green for logs and events); the details stay plain. Enable it only when `TraceOutput` is a terminal, never for files or a `StringWriter`. The layout is produced by `ExecutionTraceFormatter`, which can be reused to parse or post-process traces.
 
 Instruction gas is measured immediately before the instruction executes. Stack output is bounded to the top eight items, and byte strings and buffers are bounded to their first 16 bytes. Assign a `StringWriter` to `TraceOutput` to capture traces in tests without writing to the console.
 
