@@ -31,6 +31,44 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        public void TestSubChecked()
+        {
+            Assert.ThrowsExactly<TestException>(() => Contract.SubChecked(int.MinValue, 1));
+            Assert.ThrowsExactly<TestException>(() => Contract.SubChecked(int.MaxValue, -1));
+            Assert.ThrowsExactly<TestException>(() => Contract.SubChecked(0, int.MinValue));
+            Assert.AreEqual(int.MaxValue - 1, Contract.SubChecked(int.MaxValue, 1));
+            Assert.AreEqual(int.MinValue + 1, Contract.SubChecked(int.MinValue, -1));
+        }
+
+        [TestMethod]
+        public void TestSubUnchecked()
+        {
+            Assert.AreEqual(int.MaxValue, Contract.SubUnchecked(int.MinValue, 1));
+            Assert.AreEqual(int.MinValue, Contract.SubUnchecked(int.MaxValue, -1));
+            Assert.AreEqual(int.MinValue, Contract.SubUnchecked(0, int.MinValue));
+            Assert.AreEqual(int.MaxValue - 1, Contract.SubUnchecked(int.MaxValue, 1));
+        }
+
+        [TestMethod]
+        public void TestMulChecked()
+        {
+            Assert.ThrowsExactly<TestException>(() => Contract.MulChecked(int.MaxValue, 2));
+            Assert.ThrowsExactly<TestException>(() => Contract.MulChecked(int.MinValue, 2));
+            Assert.ThrowsExactly<TestException>(() => Contract.MulChecked(int.MinValue, -1));
+            Assert.AreEqual(6, Contract.MulChecked(2, 3));
+            Assert.AreEqual(0, Contract.MulChecked(int.MaxValue, 0));
+        }
+
+        [TestMethod]
+        public void TestMulUnchecked()
+        {
+            Assert.AreEqual(-2, Contract.MulUnchecked(int.MaxValue, 2));
+            Assert.AreEqual(0, Contract.MulUnchecked(int.MinValue, 2));
+            Assert.AreEqual(int.MinValue, Contract.MulUnchecked(int.MinValue, -1));
+            Assert.AreEqual(6, Contract.MulUnchecked(2, 3));
+        }
+
+        [TestMethod]
         public void TestCastChecked()
         {
             Assert.ThrowsExactly<TestException>(() => Contract.CastChecked(-1));
