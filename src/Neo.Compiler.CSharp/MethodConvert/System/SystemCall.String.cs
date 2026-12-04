@@ -2087,7 +2087,42 @@ internal partial class MethodConvert
     }
 
     private static void HandleStringTrimEnd(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
-        => HandleStringTrimEndInternal(methodConvert, model, symbol, instanceExpression, arguments, useTrimChar: false, constantTrimChar: null);
+    {
+        using var tempScope = methodConvert.PreserveAnonymousVariables();
+
+        if (instanceExpression is not null)
+            methodConvert.ConvertExpression(model, instanceExpression);
+
+        var stringIndex = methodConvert.AddAnonymousVariable();
+        methodConvert.Dup();                                        // [source, source]
+        methodConvert.StLoc(stringIndex);                           // [source]
+        methodConvert.Dup();                                        // [source, source]
+        methodConvert.Size();                                       // [source, length]
+
+        var loopStart = new JumpTarget();
+        var trimmedTarget = new JumpTarget();
+        var emptyTarget = new JumpTarget();
+        loopStart.Instruction = methodConvert.Nop();            // [source, count]
+        methodConvert.Dup();                                    // [source, count, count]
+        methodConvert.JumpIfFalse(emptyTarget);                 // [source, count]
+        methodConvert.Dec();                                    // [source, index]
+        methodConvert.LdLoc(stringIndex);                       // [source, index, source]
+        methodConvert.Over();                                   // [source, index, source, index]
+        methodConvert.PickItem();                               // [source, index, byte]
+        methodConvert.Push(WhiteSpaceByteMask);
+        methodConvert.Swap();
+        methodConvert.ShR();
+        methodConvert.Push1();
+        methodConvert.And();
+        methodConvert.JumpIfFalse(trimmedTarget);               // [source, index]
+        methodConvert.JumpAlways(loopStart);
+
+        trimmedTarget.Instruction = methodConvert.Nop();        // [source, index]
+        methodConvert.Inc();                                    // [source, count]
+        emptyTarget.Instruction = methodConvert.Nop();          // [source, 0]
+        methodConvert.Left(null);
+        methodConvert.ChangeType(StackItemType.ByteString);
+    }
 
     private static void HandleStringTrimEndChar(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
