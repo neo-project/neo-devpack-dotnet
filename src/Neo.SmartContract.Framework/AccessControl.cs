@@ -63,7 +63,7 @@ namespace Neo.SmartContract.Framework
         // the non-zero tagged variable-length role keys.
         private const string TAG_INIT = "\x00";
 
-        private static StorageMap Map => new(Storage.CurrentContext, Prefix);
+        private static LocalStorageMap Map => new(Prefix);
 
         private static ByteString MemberKey(BigInteger role, UInt160 account)
             => ((ByteString)TAG_MEMBER).Concat(RoleBytes(role)).Concat(account);
