@@ -207,9 +207,9 @@ namespace Neo.Compiler.CSharp.UnitTests
             var expected = new Dictionary<int, long>
             {
                 [0] = 272159,
-                [1] = 273079,
-                [5] = 276392,
-                [100] = 356623
+                [1] = 272996,
+                [5] = 275979,
+                [100] = 348370
             };
             foreach (var (n, gas) in expected)
             {

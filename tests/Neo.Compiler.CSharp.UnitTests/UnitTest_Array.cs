@@ -300,5 +300,29 @@ namespace Neo.Compiler.CSharp.UnitTests
             var value = Contract.MultiDimensionalStructFields();
             Assert.AreEqual(new BigInteger(7), value);
         }
+
+        [TestMethod]
+        public void Test_ReadOutOfBounds_Throws()
+        {
+            Assert.ThrowsExactly<TestException>(() => Contract.ReadOutOfBounds());
+        }
+
+        [TestMethod]
+        public void Test_WriteOutOfBounds_Throws()
+        {
+            Assert.ThrowsExactly<TestException>(() => Contract.WriteOutOfBounds(42));
+        }
+
+        [TestMethod]
+        public void Test_ReadNegativeIndex_Throws()
+        {
+            Assert.ThrowsExactly<TestException>(() => Contract.ReadNegativeIndex());
+        }
+
+        [TestMethod]
+        public void Test_WriteNegativeIndex_Throws()
+        {
+            Assert.ThrowsExactly<TestException>(() => Contract.WriteNegativeIndex(42));
+        }
     }
 }

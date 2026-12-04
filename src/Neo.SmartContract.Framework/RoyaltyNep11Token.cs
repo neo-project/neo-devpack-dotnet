@@ -41,7 +41,7 @@ namespace Neo.SmartContract.Framework
 
         // The default royalty is a singleton under this prefix, stored at ByteString.Empty.
         private static LocalStorageMap DefaultRoyaltyStorage => new(Prefix_DefaultRoyalty);
-        private static StorageMap TokenRoyaltyStorage => new(Prefix_TokenRoyalty);
+        private static LocalStorageMap TokenRoyaltyStorage => new(Prefix_TokenRoyalty);
 
         /// <summary>
         /// The denominator royalties are measured against: 10000 basis points = 100% of the sale

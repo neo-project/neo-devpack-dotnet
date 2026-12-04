@@ -1797,44 +1797,62 @@ internal partial class MethodConvert
             methodConvert.ConvertExpression(model, instanceExpression);
 
         var stringIndex = methodConvert.AddAnonymousVariable();
-        var lengthIndex = methodConvert.AddAnonymousVariable();
-        var startIndex = methodConvert.AddAnonymousVariable();
         var endIndex = methodConvert.AddAnonymousVariable();
 
-        methodConvert.AccessSlot(OpCode.STLOC, stringIndex);       // Store string
-        InitStringLength(methodConvert, stringIndex, lengthIndex); // strLen = string.Length
-        InitStartIndex(methodConvert, startIndex);                 // startIndex = 0
-        InitEndIndex(methodConvert, endIndex, lengthIndex);        // endIndex = string.Length - 1
+        methodConvert.StLoc(stringIndex);       // Store string
+        methodConvert.LdLoc(stringIndex);
+        methodConvert.Dup();
+        methodConvert.Size();
+        methodConvert.StLoc(endIndex);          // [string, endIndex = string.Length]
+        methodConvert.Push0();                  // [string, start]
 
-        // Loop to trim leading whitespace
-        var loopStart = new JumpTarget();
-        var loopEnd = new JumpTarget();
-        loopStart.Instruction = methodConvert.Nop();                       // Loop start marker
-        CheckStartIndex(methodConvert, loopEnd, startIndex, lengthIndex);
-        PickCharStart(methodConvert, stringIndex, startIndex);             // Pick character to check
-        CheckIsWhiteSpaceByte(methodConvert, loopEnd);
-        MoveStartIndexAndLoop(methodConvert, loopStart, startIndex);
-        loopEnd.Instruction = methodConvert.Nop();                 // Loop end marker
+        // Keep start on the evaluation stack. Only the source and end are locals.
+        var loopLeft = new JumpTarget();
+        var leadingDoneTarget = new JumpTarget();
+        loopLeft.Instruction = methodConvert.Nop();                 // [start]
+        methodConvert.Dup();                                        // [start, start]
+        methodConvert.LdLoc(endIndex);                              // [start, start, end]
+        methodConvert.JumpIfGreaterOrEqual(leadingDoneTarget);      // [start]
+        methodConvert.LdLoc(stringIndex);                           // [start, source]
+        methodConvert.Over();                                       // [start, source, start]
+        methodConvert.PickItem();                                   // [start, byte]
+        methodConvert.Push(WhiteSpaceByteMask);
+        methodConvert.Swap();
+        methodConvert.ShR();
+        methodConvert.Push1();
+        methodConvert.And();
+        methodConvert.JumpIfFalse(leadingDoneTarget);               // [start]
+        methodConvert.Inc();                                        // [start + 1]
+        methodConvert.JumpAlways(loopLeft);
 
-        // Process trailing whitespace
-        var loopStart2 = new JumpTarget();
-        var loopEnd2 = new JumpTarget();
-        loopStart2.Instruction = methodConvert.Nop();                 // Second loop start
-        CheckEndIndex(methodConvert, loopEnd2, endIndex, startIndex);
-        PickCharEnd(methodConvert, stringIndex, endIndex);            // Pick character to check
-        CheckIsWhiteSpaceByte(methodConvert, loopEnd2);
-        MoveEndIndexAndLoop(methodConvert, loopStart2, endIndex);
-        loopEnd2.Instruction = methodConvert.Nop();                // Second loop end
+        leadingDoneTarget.Instruction = methodConvert.Nop();        // [start]
+        methodConvert.LdLoc(endIndex);                              // [start, end]
 
-        // Extract the trimmed substring
-        methodConvert.AccessSlot(OpCode.LDLOC, stringIndex);       // Load string
-        GetStartIndex(methodConvert, startIndex);                  // Get start position
-        GetEndIndex(methodConvert, endIndex);                      // Get end position
-        GetStartIndex(methodConvert, startIndex);                  // Get start for calculation
-        methodConvert.Sub();                                       // Calculate length
-        methodConvert.Inc();                                       // Increment for inclusive end
-        methodConvert.SubStr();                                    // Extract substring
-        methodConvert.ChangeType(StackItemType.ByteString);        // The SUBSTR result is a buffer, so add CONVERT opcode.
+        // Scan from the right while preserving both boundaries for SUBSTR.
+        var loopRight = new JumpTarget();
+        var trailingDoneTarget = new JumpTarget();
+        loopRight.Instruction = methodConvert.Nop();                // [start, end]
+        methodConvert.Dec();                                        // [start, end - 1]
+        methodConvert.Over();                                       // [start, end, start]
+        methodConvert.Over();                                       // [start, end, start, end]
+        methodConvert.JumpIfGreaterOrEqual(trailingDoneTarget);     // [start, end]
+        methodConvert.LdLoc(stringIndex);                           // [start, end, source]
+        methodConvert.Over();                                       // [start, end, source, end]
+        methodConvert.PickItem();                                   // [start, end, byte]
+        methodConvert.Push(WhiteSpaceByteMask);
+        methodConvert.Swap();
+        methodConvert.ShR();
+        methodConvert.Push1();
+        methodConvert.And();
+        methodConvert.JumpIfFalse(trailingDoneTarget);              // [start, end]
+        methodConvert.JumpAlways(loopRight);
+
+        trailingDoneTarget.Instruction = methodConvert.Nop();       // [string, start, end]
+        methodConvert.Over();                                       // [string, start, end, start]
+        methodConvert.Sub();                                        // [string, start, count - 1]
+        methodConvert.Inc();                                        // [string, start, count]
+        methodConvert.SubStr();
+        methodConvert.ChangeType(StackItemType.ByteString);
     }
 
     /// <summary>
