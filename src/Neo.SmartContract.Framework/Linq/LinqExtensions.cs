@@ -127,7 +127,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger sum = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
                 sum += item;
             }
             if (Helper.NumEqual(count, 0)) throw new Exception("source is empty");
@@ -150,7 +150,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger sum = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
                 sum += selector(item);
             }
             if (Helper.NumEqual(count, 0)) throw new Exception("source is empty");
@@ -170,7 +170,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger sum = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
                 sum += item;
             }
             if (Helper.NumEqual(count, 0)) throw new Exception("source is empty");
@@ -193,7 +193,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger sum = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
                 sum += selector(item);
             }
             if (Helper.NumEqual(count, 0)) throw new Exception("source is empty");
@@ -213,7 +213,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger sum = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
                 sum += item;
             }
             if (Helper.NumEqual(count, 0)) throw new Exception("source is empty");
@@ -236,7 +236,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger sum = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
                 sum += selector(item);
             }
             if (Helper.NumEqual(count, 0)) throw new Exception("source is empty");
@@ -287,7 +287,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger count = 0;
             foreach (var item in source)
             {
-                count++;
+                ++count;
             }
             return (int)count;
         }
@@ -307,7 +307,7 @@ namespace Neo.SmartContract.Framework.Linq
             BigInteger count = 0;
             foreach (var item in source)
             {
-                if (predicate(item)) count++;
+                if (predicate(item)) ++count;
             }
             return (int)count;
         }
@@ -369,7 +369,7 @@ namespace Neo.SmartContract.Framework.Linq
             {
                 if (count > 0)
                 {
-                    count--;
+                    --count;
                 }
                 else
                 {

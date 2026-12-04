@@ -34,7 +34,7 @@ namespace Neo.SmartContract.Framework.Helpers
             var expectedLength = rawLength / 2;
             var result = new byte[(int)expectedLength];
             BigInteger index = offset;
-            for (int i = 0; i < expectedLength; i++)
+            for (int i = 0; i < expectedLength; ++i)
             {
                 var high = FromHexByte(value[index]);
                 var low = FromHexByte(value[index + 1]);
