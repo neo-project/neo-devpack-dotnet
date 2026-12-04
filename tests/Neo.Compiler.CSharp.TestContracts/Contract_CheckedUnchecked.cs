@@ -23,6 +23,26 @@ namespace Neo.Compiler.CSharp.TestContracts
             return unchecked(a + b);
         }
 
+        public static int SubChecked(int a, int b)
+        {
+            return checked(a - b);
+        }
+
+        public static int SubUnchecked(int a, int b)
+        {
+            return unchecked(a - b);
+        }
+
+        public static int MulChecked(int a, int b)
+        {
+            return checked(a * b);
+        }
+
+        public static int MulUnchecked(int a, int b)
+        {
+            return unchecked(a * b);
+        }
+
         public static uint CastChecked(int a)
         {
             return checked((uint)a);
