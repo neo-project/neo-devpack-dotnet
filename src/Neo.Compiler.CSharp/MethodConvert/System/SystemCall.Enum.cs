@@ -582,6 +582,35 @@ internal partial class MethodConvert
         methodConvert.NumEqual();
     }
 
+    private static void HandleEnumEquals(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
+    {
+        if (instanceExpression is null || arguments is not [ArgumentSyntax argument])
+            throw new CompilationException(symbol, DiagnosticId.InvalidArgument, "Enum.Equals requires an instance and one argument.");
+
+        // .NET returns true only for a boxed value of the same enum type. NeoVM keeps enum values
+        // as plain integers, so only accept arguments whose static type guarantees that: the same
+        // enum, its nullable form, or null.
+        var enumType = model.GetTypeInfo(instanceExpression).Type;
+        var argumentType = model.GetTypeInfo(argument.Expression).Type;
+        bool sameEnum = SymbolEqualityComparer.Default.Equals(argumentType, enumType);
+        bool nullableOrNull = argumentType is null
+            || (argumentType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+                && SymbolEqualityComparer.Default.Equals(nullable.TypeArguments[0], enumType));
+        if (enumType?.TypeKind != TypeKind.Enum || !(sameEnum || nullableOrNull))
+            throw new CompilationException(argument, DiagnosticId.ExternMethod,
+                $"Unsupported value type method: {symbol} with a {argumentType?.ToString() ?? "null"} argument. Only arguments of the same enum type are supported.");
+
+        methodConvert.ConvertExpression(model, instanceExpression);
+        methodConvert.PrepareArgumentsForMethod(model, symbol, arguments, CallingConvention.StdCall);
+
+        // A null argument never equals an enum value; EQUAL handles it without faulting.
+        if (sameEnum)
+            methodConvert.NumEqual();
+        else
+            methodConvert.Equal();
+    }
+
     private static void HandleEnumParseGeneric(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
