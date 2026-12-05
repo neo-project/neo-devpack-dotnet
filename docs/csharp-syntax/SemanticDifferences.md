@@ -16,6 +16,12 @@ nullable form, or is `null`, with the .NET result. Other arguments (an integer,
 another enum, or a value typed as `object`) report `NC1002`, since NeoVM stores
 enum values as plain integers and cannot tell them apart at runtime.
 
+`ValueTuple.Equals` is supported when the argument has the same tuple type and
+every element is an integer, an enum, a `bool`, a `string`, or a tuple of these.
+The elements are compared pairwise, with the .NET result. Other element types
+(nullable values, structs, classes) and an argument typed as `object` report
+`NC1002`.
+
 ## Exception handling
 
 NeoVM exceptions carry a thrown value without a .NET exception type. A contract

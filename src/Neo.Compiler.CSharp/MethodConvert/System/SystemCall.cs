@@ -400,6 +400,13 @@ internal partial class MethodConvert
             }
         }
 
+        if (symbol.Name == "Equals" && instanceExpression is not null && arguments is not null
+            && symbol.ContainingType.IsTupleType && symbol.Parameters is [{ Type.IsTupleType: true }])
+        {
+            HandleTupleEquals(this, model, symbol, instanceExpression, arguments);
+            return true;
+        }
+
         var key = symbol.ToString()!.Replace("out ", "");
         key = (from parameter in symbol.Parameters let parameterType = parameter.Type.ToString() where !parameter.Type.IsValueType && parameterType!.EndsWith('?') select parameterType).Aggregate(key, (current, parameterType) => current.Replace(parameterType, parameterType[..^1]));
         if (key == "string.ToString()") key = "object.ToString()";
