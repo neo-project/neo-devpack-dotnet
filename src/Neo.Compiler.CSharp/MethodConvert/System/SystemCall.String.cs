@@ -1971,49 +1971,44 @@ internal partial class MethodConvert
             methodConvert.ConvertExpression(model, instanceExpression);
 
         var lengthIndex = methodConvert.AddAnonymousVariable();
-        var startIndex = methodConvert.AddAnonymousVariable();
+        var loopStart = new JumpTarget();
+        var loopEndTarget = new JumpTarget();
+        var unchangedTarget = new JumpTarget();
+        var endTarget = new JumpTarget();
         methodConvert.Dup();
         methodConvert.Size();
-        methodConvert.StLoc(lengthIndex);                          // [string]
-        methodConvert.Push0();
-        methodConvert.StLoc(startIndex);                           // [string]
+        methodConvert.Dup();
+        methodConvert.StLoc(lengthIndex);                 // [source]
+        methodConvert.JumpIfFalse(endTarget);             // [source]
+        methodConvert.Push0();                            // [source, start]
 
-        var sliceTarget = new JumpTarget();
-        var nonWhiteSpaceTarget = new JumpTarget();
-        var endTarget = new JumpTarget();
-
-        var loopStart = new JumpTarget();
-        loopStart.Instruction = methodConvert.Nop();
-        methodConvert.LdLoc(startIndex);                 // [string, index]
-        methodConvert.LdLoc(lengthIndex);                // [string, index, length]
-        methodConvert.JumpIfGreaterOrEqual(sliceTarget); // [string]
-        methodConvert.Dup();                             // [string, string]
-        methodConvert.LdLoc(startIndex);                 // [string, string, index]
-        methodConvert.PickItem();                        // [string, byte]
+        loopStart.Instruction = methodConvert.Nop();      // [source, start]
+        methodConvert.Over();                             // [source, start, source]
+        methodConvert.Over();                             // [source, start, source, start]
+        methodConvert.PickItem();                         // [source, start, byte]
         methodConvert.Push(WhiteSpaceByteMask);
         methodConvert.Swap();
         methodConvert.ShR();
         methodConvert.Push1();
         methodConvert.And();
-        methodConvert.JumpIfFalse(nonWhiteSpaceTarget); // [string]
-        methodConvert.LdLoc(startIndex);
-        methodConvert.Inc();
-        methodConvert.StLoc(startIndex);
-        methodConvert.JumpAlways(loopStart);
+        methodConvert.JumpIfFalse(loopEndTarget);         // [source, start]
+        methodConvert.Inc();                              // [source, start + 1]
+        methodConvert.Dup();                              // [source, start', start]
+        methodConvert.LdLoc(lengthIndex);                 // [source, start', start', length]
+        methodConvert.JumpIfLess(loopStart);          // [source, start']
 
-        nonWhiteSpaceTarget.Instruction = methodConvert.Nop();
-        methodConvert.LdLoc(startIndex);
-        methodConvert.JumpIfTrue(sliceTarget);  // [string]
-        methodConvert.JumpAlways(endTarget);
-
-        sliceTarget.Instruction = methodConvert.Nop();
-        methodConvert.LdLoc(lengthIndex);              // [string, length]
-        methodConvert.LdLoc(startIndex);               // [string, length, index]
-        methodConvert.Sub();                           // [string, length - index]
+        loopEndTarget.Instruction = methodConvert.Nop();  // [source, start]
+        methodConvert.Dup();                              // [source, start, start]
+        methodConvert.JumpIfFalse(unchangedTarget);       // [source, start]
+        methodConvert.LdLoc(lengthIndex);                 // [source, start, length]
+        methodConvert.Swap();
+        methodConvert.Sub();
         methodConvert.Right(null);
         methodConvert.ChangeType(StackItemType.ByteString);
         methodConvert.JumpAlways(endTarget);
 
+        unchangedTarget.Instruction = methodConvert.Nop(); // [source, 0]
+        methodConvert.Drop();
         endTarget.Instruction = methodConvert.Nop();
     }
 
