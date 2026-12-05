@@ -682,6 +682,7 @@ internal partial class MethodConvert
         RegisterHandler((Type enumType, object value) => Enum.GetName(enumType, value), HandleEnumGetNameWithType, "System.Enum.GetName()");
         RegisterHandler((Enum value) => value.ToString(), HandleEnumToString, "System.Enum.ToString()");
         RegisterHandler((Enum value, Enum flag) => value.HasFlag(flag), HandleEnumHasFlag, "System.Enum.HasFlag(System.Enum)");
+        RegisterHandler((Enum value, object? obj) => value.Equals(obj), HandleEnumEquals, "System.Enum.Equals(object)");
 
         // these two methods will not be supported, since we cannot apply format logic.
         // RegisterHandler((Enum value) => Enum.Format(value.GetType(), value, "G"), HandleEnumFormat);
