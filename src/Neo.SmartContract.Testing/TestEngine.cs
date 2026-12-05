@@ -362,17 +362,20 @@ namespace Neo.SmartContract.Testing
 
             if (initializeNativeContracts)
             {
-                var (checkpoint, genesis) = _nativeInitCache.GetOrAdd(settings, static (_, engine) =>
+                var (checkpoint, genesis) = _nativeInitCache.GetOrAdd(settings, static s =>
                     new Lazy<(Storage.EngineCheckpoint, Block)>(() =>
                     {
-                        var block = engine.Native.Initialize(false);
+                        var seedEngine = new TestEngine(new Storage.EngineStorage(new MemoryStore()), s, initializeNativeContracts: false)
+                        {
+                            EnableCoverageCapture = false
+                        };
+                        var block = seedEngine.Native.Initialize(false);
                         // Materialize the resulting data into a fully independent copy (an
                         // EngineCheckpoint just enumerates key/value pairs into plain arrays).
-                        // Unlike CloneCache(), this copy shares no live reference with the engine's
-                        // own snapshot, so later commits performed by this engine (or any other) can
-                        // never leak into the cached data.
-                        return (new Storage.EngineCheckpoint(engine.Storage.Snapshot), block);
-                    }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication), this).Value;
+                        // Seeding in an isolated engine ensures caller-supplied storage entries
+                        // never leak into the shared cache.
+                        return (new Storage.EngineCheckpoint(seedEngine.Storage.Snapshot), block);
+                    }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
                 // Merge the cached, frozen native-contract data into this engine's snapshot. The
                 // storage passed to the constructor is caller-supplied and may already contain
