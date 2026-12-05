@@ -11,6 +11,11 @@ NeoVM. Compare the relevant fields explicitly, or use a method implemented by
 the contract's own value type. Supported numeric equality handlers are
 unaffected.
 
+`Enum.Equals` is supported when the argument has the same enum type, its
+nullable form, or is `null`, with the .NET result. Other arguments (an integer,
+another enum, or a value typed as `object`) report `NC1002`, since NeoVM stores
+enum values as plain integers and cannot tell them apart at runtime.
+
 ## Exception handling
 
 NeoVM exceptions carry a thrown value without a .NET exception type. A contract
