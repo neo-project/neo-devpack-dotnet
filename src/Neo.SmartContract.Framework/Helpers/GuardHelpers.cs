@@ -93,7 +93,7 @@ namespace Neo.SmartContract.Framework.Helpers
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void RequireValidAddress(UInt160 address)
         {
-            ExecutionEngine.Assert(address is not null && address != UInt160.Zero, "INVALID_ADDR");
+            ExecutionEngine.Assert(address is not null && address.IsValidAndNotZero, "INVALID_ADDR");
         }
 
         /// <summary>
