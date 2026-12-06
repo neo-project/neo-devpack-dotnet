@@ -265,6 +265,20 @@ internal partial class MethodConvert
         RegisterHandler((BigInteger x, ulong y) => x.Equals(y), HandleBigIntegerEquals);
         #endregion Equals
 
+        // GetHashCode() methods whose .NET result is deterministic
+        #region GetHashCode()
+        RegisterHandler((bool x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((char x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((sbyte x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((byte x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((short x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((ushort x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((int x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((uint x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((long x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        RegisterHandler((ulong x) => x.GetHashCode(), HandlePrimitiveGetHashCode);
+        #endregion GetHashCode()
+
         // Numeric Parse() methods
         #region Parse()
         RegisterHandler((string s) => BigInteger.Parse(s), HandleBigIntegerParse);
