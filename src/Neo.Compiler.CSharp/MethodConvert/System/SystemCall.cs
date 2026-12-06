@@ -405,6 +405,15 @@ internal partial class MethodConvert
             }
         }
 
+        if (symbol.Name == "Equals" && symbol.ContainingType.SpecialType == SpecialType.System_ValueType
+            && instanceExpression is not null && arguments is [ArgumentSyntax argument]
+            && model.GetTypeInfo(instanceExpression).Type is INamedTypeSymbol { IsTupleType: false } structType
+            && structType.IsStructArray())
+        {
+            HandleStructEquals(this, model, symbol, instanceExpression, argument, structType);
+            return true;
+        }
+
         var key = symbol.ToString()!.Replace("out ", "");
         key = (from parameter in symbol.Parameters let parameterType = parameter.Type.ToString() where !parameter.Type.IsValueType && parameterType!.EndsWith('?') select parameterType).Aggregate(key, (current, parameterType) => current.Replace(parameterType, parameterType[..^1]));
         if (key == "string.ToString()") key = "object.ToString()";

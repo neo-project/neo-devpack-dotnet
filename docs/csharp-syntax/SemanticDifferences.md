@@ -16,6 +16,13 @@ nullable form, or is `null`, with the .NET result. Other arguments (an integer,
 another enum, or a value typed as `object`) report `NC1002`, since NeoVM stores
 enum values as plain integers and cannot tell them apart at runtime.
 
+The inherited `Equals` of a struct declared in the contract is supported when
+the argument has the same struct type and every instance field is an integer,
+an enum, a `bool`, a `string`, or a struct of these. The fields are compared one
+by one, with the .NET result. Other field types (nullable values, tuples,
+classes, `object`) and an argument typed as `object` or as the nullable struct
+report `NC1002`. `GetHashCode` on structs still reports `NC1002`.
+
 ## Exception handling
 
 NeoVM exceptions carry a thrown value without a .NET exception type. A contract
