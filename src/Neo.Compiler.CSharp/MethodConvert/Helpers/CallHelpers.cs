@@ -337,7 +337,7 @@ internal partial class MethodConvert
             else
                 EmitCall(convert);
 
-            EmitOutStaticFieldSync(symbol.Parameters);
+            EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern);
         }
         finally
         {
@@ -410,7 +410,7 @@ internal partial class MethodConvert
             syncTargets.Add(target);
     }
 
-    private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters)
+    private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters, bool skipBoundInstanceParams = false)
     {
         var scope = GetCurrentOutStaticFieldSyncScope();
         foreach (var parameter in parameters)
@@ -418,9 +418,24 @@ internal partial class MethodConvert
             if (!scope.TryGetValue(parameter, out var syncTargets))
                 continue;
 
+            byte parameterStaticSlot = _context.GetOrAddCapturedStaticField(parameter);
             foreach (var sync in syncTargets)
             {
-                LdArgSlot(parameter);
+                if (skipBoundInstanceParams &&
+                    sync.Symbol is IParameterSymbol boundParam &&
+                    _byRefInstanceBindingSlots.TryGetValue(boundParam, out byte bindingSlot))
+                {
+                    JumpTarget skipSync = new();
+                    AccessSlot(OpCode.LDLOC, bindingSlot);
+                    AddInstruction(OpCode.ISNULL);
+                    JumpIfFalseLong(skipSync);
+                    AccessSlot(OpCode.LDSFLD, parameterStaticSlot);
+                    AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(boundParam));
+                    skipSync.Instruction = AddInstruction(OpCode.NOP);
+                    continue;
+                }
+
+                AccessSlot(OpCode.LDSFLD, parameterStaticSlot);
                 switch (sync.Symbol)
                 {
                     case IParameterSymbol param:
@@ -551,7 +566,7 @@ internal partial class MethodConvert
                     PushDefault(local.Type);
                 ProcessOutSymbol(parameter, local);
                 AddInstruction(OpCode.DUP);
-                StArgSlot(parameter);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 break;
             case IParameterSymbol param:
                 if (captureOnly)
@@ -572,7 +587,7 @@ internal partial class MethodConvert
                     AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
                 }
                 AddInstruction(OpCode.DUP);
-                StArgSlot(parameter);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 break;
             case IFieldSymbol field:
                 ProcessByRefField(model, parameter, field, isRef, instanceExpression: null, identifierName, captureOnly);
@@ -588,7 +603,7 @@ internal partial class MethodConvert
                 ProcessOutSymbol(parameter, parameter);
                 PushDefault(parameter.Type);
                 AddInstruction(OpCode.DUP);
-                StArgSlot(parameter);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(identifierName, $"Unsupported identifier '{identifierName.Identifier.ValueText}' in out parameter. Use a variable name or discard ('_').");
@@ -624,7 +639,7 @@ internal partial class MethodConvert
                 PushDefault(field.Type);
             ProcessOutSymbol(parameter, field);
             AddInstruction(OpCode.DUP);
-            StArgSlot(parameter);
+            AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
             AddInstruction(OpCode.DUP);
             AccessSlot(OpCode.STSFLD, fieldIndex);
             return;
@@ -670,7 +685,7 @@ internal partial class MethodConvert
         if (!_context.TryGetCapturedStaticField(field, out var fieldStorageIndex))
             fieldStorageIndex = _context.GetOrAddCapturedStaticField(field);
         AddInstruction(OpCode.DUP);
-        StArgSlot(parameter);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
         AddInstruction(OpCode.DUP);
         AccessSlot(OpCode.STSFLD, fieldStorageIndex);
     }
@@ -877,7 +892,7 @@ internal partial class MethodConvert
         else
             EmitCall(convert);
 
-        EmitOutStaticFieldSync(symbol.Parameters);
+        EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern);
     }
 
     // Helper method to get MethodConvert and CallingConvention
