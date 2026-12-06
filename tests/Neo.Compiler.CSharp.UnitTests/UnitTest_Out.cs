@@ -19,6 +19,12 @@ namespace Neo.Compiler.CSharp.UnitTests
     [TestClass]
     public class UnitTest_Out : DebugAndTestBase<Contract_Out>
     {
+        [TestMethod]
+        public void Test_RefCapturedLocal()
+        {
+            Assert.AreEqual(88, Contract.TestRefCapturedLocal());
+        }
+
 
         // The by-ref dispatch contract grew past the default 20 GAS deployment budget;
         // raise the transaction fee for this test class only.
