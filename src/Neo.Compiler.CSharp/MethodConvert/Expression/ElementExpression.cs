@@ -17,7 +17,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Neo.Compiler;
 
@@ -77,6 +79,9 @@ internal partial class MethodConvert
             {
                 if (expression.ArgumentList.Arguments.Count != 1)
                     throw new CompilationException(expression.ArgumentList, DiagnosticId.MultidimensionalArray, $"Unsupported array rank: {expression.ArgumentList.Arguments}");
+                if (expression.ArgumentList.Arguments[0].Expression is RangeExpressionSyntax constantRange &&
+                    TryEmitConstantStringRange(model, expression.Expression, constantRange))
+                    return;
                 ITypeSymbol type = model.GetTypeInfo(expression).Type!;
                 ConvertExpression(model, expression.Expression);
                 ConvertIndexOrRange(model, type, expression.ArgumentList.Arguments[0].Expression);
@@ -170,55 +175,89 @@ internal partial class MethodConvert
     {
         if (indexOrRange is RangeExpressionSyntax range)
         {
-            if (range.LeftOperand is null)
+            ExpressionSyntax? left = range.LeftOperand;
+            ExpressionSyntax? right = range.RightOperand;
+            PrefixUnaryExpressionSyntax? leftFromEnd = GetFromEndRangePrefix(left);
+            PrefixUnaryExpressionSyntax? rightFromEnd = GetFromEndRangePrefix(right);
+            bool leftAbsolute = IsAbsoluteRangeEndpoint(model, left);
+            bool rightAbsolute = IsAbsoluteRangeEndpoint(model, right);
+            bool resultIsString = false;
+            if (left is null)
             {
-                if (range.RightOperand is null)
+                if (right is null) // v[..]
                 {
-                    Dup();
+                    if (type.SpecialType == SpecialType.System_String)
+                    {
+                        // A string is immutable, so a full-range slice can reuse the receiver.
+                        JumpTarget nonNullTarget = new();
+                        Dup();
+                        IsNull();
+                        JumpIfFalse(nonNullTarget);
+                        Throw();
+                        nonNullTarget.Instruction = Nop();
+                        resultIsString = true;
+                    }
+                    else
+                    {
+                        Dup();
+                        Size();
+                        Left(null);
+                    }
+                }
+                else if (rightAbsolute) // v[..x]
+                {
+                    ConvertRangeEndpointValue(model, right);
+                    ValidateRangeSliceEndUpper();
+                    Left(null);
+                }
+                else if (rightFromEnd is not null) // v[..^x]
+                {
+                    ConvertFromEndRangeDistance(model, rightFromEnd);
+                    Over();
                     Size();
+                    Swap();
+                    Sub();
+                    ValidateRangeSliceValueNonNegative();
+                    Left(null);
                 }
-                else
+                else  // v[..expr]
                 {
-                    ConvertRangeEndpointValue(model, range.RightOperand);
+                    ConvertRangeEndpointValue(model, range.RightOperand!);
                     ResolveRangeEndpointOffset(receiverDepth: 1);
+                    ValidateRangeSliceEnd();
+                    Left(null);
                 }
-                ValidateRangeSliceEnd();
-                Left(null);
             }
-            else if (range.RightOperand is null &&
-                range.LeftOperand is PrefixUnaryExpressionSyntax prefix &&
-                prefix.OperatorToken.IsKind(SyntaxKind.CaretToken))
+            else if (right is null)
             {
-                ConvertExpression(model, prefix.Operand);
-                ValidateRangeEndpointValue();
-                ValidateRangeSliceEnd();
-                Right(null);
+                if (leftFromEnd is not null) // v[^x..]
+                {
+                    ConvertFromEndRangeDistance(model, leftFromEnd);
+                    ValidateRangeSliceEndUpper();
+                    Right(null);
+                }
+                else if (leftAbsolute) // v[x..]
+                {
+                    ConvertRangeEndpointValue(model, left);
+                    EmitRightSliceFromAbsoluteStart();
+                }
+                else // v[expr..]
+                {
+                    EmitGeneralRange(model, left, null);
+                }
+            }
+            else if (leftAbsolute && rightAbsolute) // v[x..y]
+            {
+                ConvertRangeEndpointValue(model, left);
+                ConvertRangeEndpointValue(model, right);
+                ValidateAbsoluteRangeSliceBounds(model, left, right);
+                Over();
+                Sub();
+                SubStr();
             }
             else
             {
-                ConvertRangeEndpointValue(model, range.LeftOperand);
-
-                if (range.RightOperand is null)
-                {
-                    Over();
-                    Size();
-                }
-                else
-                {
-                    ConvertRangeEndpointValue(model, range.RightOperand);
-                }
-                // Decode from-end values only after both endpoint expressions have run.
-                if (range.RightOperand is not null) // [left, right]
-                {
-                    ResolveRangeEndpointOffset(receiverDepth: 2);  // [left, right']
-                }
-                Swap();                                        // [right, left]
-                ResolveRangeEndpointOffset(receiverDepth: 2);  // [right, left']
-                Swap();                                        // [left', right]
-                ValidateRangeSliceBounds();
-                Over();                                        // [left, right, left]
-                Sub();                                         // [left, count]
-                SubStr();
+                EmitGeneralRange(model, left, right);
             }
 
             switch (type.ToString())
@@ -226,7 +265,7 @@ internal partial class MethodConvert
                 case "byte[]":
                     break;
                 case "string":
-                    ChangeType(VM.Types.StackItemType.ByteString);
+                    if (!resultIsString) ChangeType(VM.Types.StackItemType.ByteString);
                     break;
                 default:
                     throw new CompilationException(
@@ -242,12 +281,121 @@ internal partial class MethodConvert
         }
     }
 
+    private void EmitGeneralRange(SemanticModel model, ExpressionSyntax left, ExpressionSyntax? right)
+    {
+        ConvertRangeEndpointValue(model, left);
+        if (right is null)
+        {
+            Over();
+            Size();
+        }
+        else
+        {
+            ConvertRangeEndpointValue(model, right);
+        }
+
+        // Decode from-end values only after both endpoint expressions have run.
+        if (right is not null) ResolveRangeEndpointOffset(receiverDepth: 2);
+        Swap();
+        ResolveRangeEndpointOffset(receiverDepth: 2);
+        Swap();
+        ValidateRangeSliceBounds();
+        Over();
+        Sub();
+        SubStr();
+    }
+
+    private bool TryEmitConstantStringRange(SemanticModel model, ExpressionSyntax receiverExpression, RangeExpressionSyntax range)
+    {
+        if (model.GetTypeInfo(receiverExpression).Type?.SpecialType != SpecialType.System_String ||
+            model.GetConstantValue(receiverExpression) is not { HasValue: true, Value: string receiver })
+        {
+            return false;
+        }
+        byte[] bytes;
+        try
+        {
+            bytes = Utility.StrictUTF8.GetBytes(receiver);
+        }
+        catch (EncoderFallbackException)
+        {
+            return false;
+        }
+
+        if (!TryResolveConstantRangeOffset(model, range.LeftOperand, bytes.Length, omittedValue: 0, out int start) ||
+            !TryResolveConstantRangeOffset(model, range.RightOperand, bytes.Length, omittedValue: bytes.Length, out int end) ||
+            start < 0 || start > end || end > bytes.Length)
+        {
+            return false;
+        }
+
+        try
+        {
+            Push(Utility.StrictUTF8.GetString(bytes, start, end - start));
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            // A byte-aligned slice can split a UTF-8 sequence. Keep runtime semantics in that case.
+            return false;
+        }
+    }
+
+    private bool TryResolveConstantRangeOffset(SemanticModel model, ExpressionSyntax? endpoint, int length, int omittedValue, out int offset)
+    {
+        if (endpoint is null)
+        {
+            offset = omittedValue;
+            return true;
+        }
+
+        PrefixUnaryExpressionSyntax? fromEnd = GetFromEndRangePrefix(endpoint);
+        ExpressionSyntax value = fromEnd is null ? UnwrapParentheses(endpoint) : fromEnd.Operand;
+
+        if (IsSystemIndexType(model.GetTypeInfo(value).Type) || !TryGetIntegerConstant(model, value, out BigInteger constant))
+        {
+            offset = default;
+            return false;
+        }
+
+        BigInteger resolved = fromEnd is null ? constant : length - constant;
+        if (resolved < int.MinValue || resolved > int.MaxValue)
+        {
+            offset = default;
+            return false;
+        }
+        offset = (int)resolved;
+        return true;
+    }
+
+    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        return expression;
+    }
+
+    private static PrefixUnaryExpressionSyntax? GetFromEndRangePrefix(ExpressionSyntax? endpoint)
+    {
+        if (endpoint is null) return null;
+        ExpressionSyntax value = UnwrapParentheses(endpoint);
+        return value is PrefixUnaryExpressionSyntax prefix &&
+            prefix.OperatorToken.IsKind(SyntaxKind.CaretToken) ? prefix : null;
+    }
+
+    private static bool IsAbsoluteRangeEndpoint(SemanticModel model, ExpressionSyntax? endpoint)
+        => endpoint is not null && !IsSystemIndexType(model.GetTypeInfo(UnwrapParentheses(endpoint)).Type);
+
+    private void ConvertFromEndRangeDistance(SemanticModel model, PrefixUnaryExpressionSyntax prefix)
+    {
+        ConvertExpression(model, prefix.Operand);
+        if (!IsKnownNonNegativeRangeEndpointValue(model, prefix.Operand))
+            ValidateRangeEndpointValue();
+    }
+
     private void ConvertRangeEndpointValue(SemanticModel model, ExpressionSyntax endpoint)
     {
-        ExpressionSyntax value = endpoint;
-        while (value is ParenthesizedExpressionSyntax parenthesized)
-            value = parenthesized.Expression;
-
+        ExpressionSyntax value = UnwrapParentheses(endpoint);
         if (value is ThrowExpressionSyntax)
         {
             ConvertExpression(model, value);
@@ -263,6 +411,12 @@ internal partial class MethodConvert
         switch (value)
         {
             case PrefixUnaryExpressionSyntax prefix when prefix.OperatorToken.IsKind(SyntaxKind.CaretToken):
+                if (TryGetIntegerConstant(model, prefix.Operand, out BigInteger distance) && distance >= 0)
+                {
+                    Push(-distance - 1);
+                    return;
+                }
+
                 ConvertExpression(model, prefix.Operand);
                 ValidateRangeEndpointValue();
                 // Encode ^n as -(n + 1), reserving nonnegative values for from-start indices.
@@ -297,11 +451,10 @@ internal partial class MethodConvert
                 return;
         }
 
-        if (IsSystemIndexType(typeInfo.Type))
-            ThrowUnsupportedRangeIndexExpression(value);
+        if (IsSystemIndexType(typeInfo.Type)) ThrowUnsupportedRangeIndexExpression(value);
 
         ConvertExpression(model, value);
-        ValidateRangeEndpointValue();
+        if (!IsKnownNonNegativeRangeEndpointValue(model, value)) ValidateRangeEndpointValue();
     }
 
     private static bool IsSystemIndexType(ITypeSymbol? type)
@@ -371,6 +524,76 @@ internal partial class MethodConvert
         nonNegativeTarget.Instruction = Nop();
     }
 
+    private bool IsKnownNonNegativeRangeEndpointValue(SemanticModel model, ExpressionSyntax expression)
+        => TryGetIntegerConstant(model, UnwrapParentheses(expression), out BigInteger constant) && constant >= 0;
+
+    // [receiver, end]: 0 <= end <= receiver length.
+    private void ValidateRangeSliceEndUpper()
+    {
+        JumpTarget inBoundsTarget = new();
+        Dup();
+        Pick(2);
+        Size();
+        JumpIfLessOrEqual(inBoundsTarget);
+        ThrowInvalidRangeSlice();
+        inBoundsTarget.Instruction = Nop();
+    }
+
+    // [receiver, offset]: offset is non-negative.
+    private void ValidateRangeSliceValueNonNegative()
+    {
+        JumpTarget nonNegativeTarget = new();
+        Dup();
+        Push(0);
+        JumpIfGreaterOrEqual(nonNegativeTarget);
+        ThrowInvalidRangeSlice();
+        nonNegativeTarget.Instruction = Nop();
+    }
+
+    // [receiver, start]: emit a RIGHT slice of length receiver.Length - start.
+    private void EmitRightSliceFromAbsoluteStart()
+    {
+        Over();
+        Size();
+
+        JumpTarget inBoundsTarget = new();
+        Over();
+        Over();
+        JumpIfLessOrEqual(inBoundsTarget);
+        ThrowInvalidRangeSlice();
+
+        inBoundsTarget.Instruction = Nop();
+        Swap();
+        Sub();
+        Right(null);
+    }
+
+    // [receiver, start, end]: endpoints are already known to be non-negative.
+    private void ValidateAbsoluteRangeSliceBounds(SemanticModel model, ExpressionSyntax left, ExpressionSyntax right)
+    {
+        bool knownOrdered =
+            TryGetIntegerConstant(model, UnwrapParentheses(left), out BigInteger leftConstant) &&
+            TryGetIntegerConstant(model, UnwrapParentheses(right), out BigInteger rightConstant) &&
+            leftConstant <= rightConstant;
+        if (!knownOrdered)
+        {
+            JumpTarget orderedTarget = new();
+            Over();
+            Over();
+            JumpIfLessOrEqual(orderedTarget);
+            ThrowInvalidRangeSlice();
+            orderedTarget.Instruction = Nop();
+        }
+
+        JumpTarget inBoundsTarget = new();
+        Dup();
+        Pick(3);
+        Size();
+        JumpIfLessOrEqual(inBoundsTarget);
+        ThrowInvalidRangeSlice();
+        inBoundsTarget.Instruction = Nop();
+    }
+
     // [receiver, end]: keep both operands for LEFT/RIGHT after the checks.
     private void ValidateRangeSliceEnd()
     {
@@ -419,7 +642,7 @@ internal partial class MethodConvert
     private void ThrowInvalidRangeSlice()
     {
         RestoreMethodStackDepth();
-        Push("Range index is out of bounds.");
+        Push("Out of bounds");
         Throw();
     }
 
