@@ -930,4 +930,44 @@ internal partial class MethodConvert
         methodConvert.Push(0);                                     // Push default value (0)
         endTarget.Instruction = methodConvert.Nop();               // End target
     }
+
+    /// <summary>
+    /// Handles HasValue, Value and both GetValueOrDefault overloads of a Nullable&lt;T&gt; that has no
+    /// type-specific handler, such as a nullable enum, struct or tuple.
+    /// </summary>
+    /// <remarks>
+    /// A nullable value is either null or the underlying value itself, so these members lower the
+    /// same way for every T. GetValueOrDefault(defaultValue) evaluates its argument even when the
+    /// receiver has a value, as C# does.
+    /// </remarks>
+    private bool TryProcessNullableMember(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
+    {
+        if (instanceExpression is null || symbol.IsStatic
+            || symbol.ContainingType is not { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+            return false;
+
+        switch (symbol.Name, symbol.Parameters.Length)
+        {
+            case ("get_HasValue", 0):
+                ConvertExpression(model, instanceExpression);
+                IsNull();
+                Not();
+                return true;
+            case ("get_Value", 0):
+                ConvertExpression(model, instanceExpression);
+                EmitIf(() => { Dup(); IsNull(); }, () => Throw());
+                return true;
+            case ("GetValueOrDefault", 0):
+                ConvertExpression(model, instanceExpression);
+                EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(nullable.TypeArguments[0]); });
+                return true;
+            case ("GetValueOrDefault", 1) when arguments is not null:
+                ConvertExpression(model, instanceExpression);
+                PrepareArgumentsForMethod(model, symbol, arguments);
+                EmitIf(() => { Over(); IsNull(); }, () => Nip(), () => Drop());
+                return true;
+            default:
+                return false;
+        }
+    }
 }
