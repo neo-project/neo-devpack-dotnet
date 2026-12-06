@@ -134,6 +134,7 @@ public class UnitTest_StructEquals
     [DataRow("var w = new WithTuple(); return w.Equals(w);")]
     [DataRow("var w = new WithOverride(); return w.Equals(w);")]
     [DataRow("var w = new WithDeepOverride(); return w.Equals(w);")]
+    [DataRow("var w = new WithNamedBigInteger(); return w.Equals(w);")]
     [TestMethod]
     public void StructEqualsWithUnsupportedFieldsReportsCompilationError(string statements)
     {
@@ -156,6 +157,8 @@ public class UnitTest_StructEquals
                 }
                 private struct WithOverride { public Parity X; }
                 private struct WithDeepOverride { public WithOverride X; }
+                private class BigInteger { public int X; }
+                private struct WithNamedBigInteger { public BigInteger X; }
 
                 public static bool Test()
                 {
