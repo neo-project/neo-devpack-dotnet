@@ -93,6 +93,7 @@ public class UnitTest_TupleEquals
     [DataRow("int? x = 1; return (x, 2).Equals((x, 2));")]
     [DataRow("var p = new Point(); return (p, 1).Equals((p, 1));")]
     [DataRow("var o = new object(); return (o, 1).Equals((o, 1));")]
+    [DataRow("var b = new BigInteger(); return (b, 1).Equals((b, 1));")]
     [TestMethod]
     public void TupleEqualsWithUnsupportedElementsReportsCompilationError(string statements)
     {
@@ -102,6 +103,8 @@ public class UnitTest_TupleEquals
             public class Contract : SmartContract
             {
                 private struct Point { public int X; }
+
+                private struct BigInteger { public int X; }
 
                 public static bool Test()
                 {
