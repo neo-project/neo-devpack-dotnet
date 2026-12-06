@@ -14,7 +14,6 @@ using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
-using Neo.VM.Types;
 
 namespace Neo.Compiler;
 
@@ -53,7 +52,9 @@ internal partial class MethodConvert
         _ when type.IsStructArray() => type.GetFields().All(f => !OverridesObjectEquals(f.Type) && IsStructEqualsSupported(f.Type)),
         { TypeKind: TypeKind.Enum } => true,
         { SpecialType: SpecialType.System_Boolean or SpecialType.System_String } => true,
-        _ => type.GetStackItemType() == StackItemType.Integer
+        // GetStackItemType() matches BigInteger by name, which a user type can share.
+        { SpecialType: >= SpecialType.System_Char and <= SpecialType.System_UInt64 } => true,
+        _ => type.ToString() == "System.Numerics.BigInteger"
     };
 
     // ValueType.Equals compares a nested struct field through its Equals(object) override,
