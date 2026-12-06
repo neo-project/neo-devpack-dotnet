@@ -22,6 +22,10 @@ nullable form, or is `null`, with the .NET result. Other arguments (an integer,
 another enum, or a value typed as `object`) report `NC1002`, since NeoVM stores
 enum values as plain integers and cannot tell them apart at runtime.
 
+`GetHashCode` is supported on a receiver of a concrete enum type and returns the
+.NET value: the hash of the underlying integer, which is deterministic. Calls
+through `System.Enum` report `NC1002`.
+
 ## Exception handling
 
 NeoVM exceptions carry a thrown value without a .NET exception type. A contract

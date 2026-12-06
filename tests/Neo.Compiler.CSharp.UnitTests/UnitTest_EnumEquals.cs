@@ -75,7 +75,6 @@ public class UnitTest_EnumEquals
     [DataRow("return Color.Red.Equals(0);")]
     [DataRow("return Color.Red.Equals((object)Color.Red);")]
     [DataRow("return Color.Red.Equals(Shade.Dark);")]
-    [DataRow("return Color.Red.GetHashCode() == 0;")]
     [TestMethod]
     public void EnumEqualsWithOtherArgumentTypesReportsCompilationError(string expression)
     {
