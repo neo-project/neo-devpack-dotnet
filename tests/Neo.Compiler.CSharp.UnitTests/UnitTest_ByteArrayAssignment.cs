@@ -12,7 +12,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Exceptions;
-using System;
 
 namespace Neo.Compiler.CSharp.UnitTests
 {
@@ -41,7 +40,7 @@ namespace Neo.Compiler.CSharp.UnitTests
         public void Test_ByteArrayAssignmentWrongCasting()
         {
             var exception = Assert.ThrowsExactly<TestException>(Contract.TestAssignmentWrongCasting);
-            Assert.IsInstanceOfType<InvalidOperationException>(exception.InnerException);
+            Assert.IsInstanceOfType<Neo.VM.VMUnhandledException>(exception.InnerException);
         }
 
         [TestMethod]

@@ -32,5 +32,13 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestSubUnchecked#1": 271433,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestSubUnchecked#2": 271618,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestSubUnchecked#3": 271618,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestSubUnchecked#4": 271090
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestSubUnchecked#4": 271090,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUInt160Length#1": 271401,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUInt160Length#2": 271101,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUInt160Length#3": 271101,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUnsignedValues#1": 271077,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUnsignedValues#2": 270909,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUnsignedValues#3": 271100,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUnsignedValues#4": 271080,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_CheckedUnchecked.TestUnboxUnsignedValues#5": 270909
 }

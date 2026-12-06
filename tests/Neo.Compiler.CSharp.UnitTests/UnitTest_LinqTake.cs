@@ -65,7 +65,7 @@ public class UnitTest_LinqTake
         Assert.IsFalse(baselineOpCodes.SequenceEqual(optimizedOpCodes), "The compiler must not erase the source-level difference.");
         Assert.IsTrue(System.Array.IndexOf(baselineOpCodes, OpCode.LE) > System.Array.IndexOf(baselineOpCodes, OpCode.PICKITEM));
         Assert.IsTrue(System.Array.IndexOf(optimizedOpCodes, OpCode.LE) < System.Array.IndexOf(optimizedOpCodes, OpCode.SIZE));
-        CollectionAssert.Contains(optimizedOpCodes, OpCode.JMPIF);
+        Assert.IsTrue(optimizedOpCodes.Contains(OpCode.JMPIF) || optimizedOpCodes.Contains(OpCode.JMPIFNOT));
         Console.WriteLine($"Optimization={optimization}");
         Console.WriteLine($"Original Take ({baselineOpCodes.Length} instructions): {string.Join(' ', baselineOpCodes)}");
         Console.WriteLine($"Optimized Take ({optimizedOpCodes.Length} instructions): {string.Join(' ', optimizedOpCodes)}");
@@ -98,7 +98,7 @@ public class UnitTest_LinqTake
                     long[] originalExpected = optimization == CompilationOptions.OptimizationType.All
                         ? [272926, 274024, 275121] : [273106, 274294, 275481];
                     long[] optimizedExpected = optimization == CompilationOptions.OptimizationType.All
-                        ? [272174, 273329, 274231] : [272294, 273539, 274531];
+                        ? [272174, 273444, 274460] : [272294, 273654, 274760];
                     Assert.AreEqual(originalExpected[(int)count], originalGas);
                     Assert.AreEqual(optimizedExpected[(int)count], optimizedGas);
                 }

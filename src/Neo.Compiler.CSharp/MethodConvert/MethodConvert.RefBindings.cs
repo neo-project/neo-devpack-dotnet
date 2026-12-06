@@ -251,6 +251,9 @@ internal partial class MethodConvert
         if (TryGetRefBinding(local, out RefBinding existing))
             return CloneRefBinding(existing);
 
+        if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
+            return RefBinding.StaticField(staticFieldIndex);
+
         if (!_localVariables.TryGetValue(local, out byte slot))
             throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Local '{local.Name}' is not available in the current scope.");
 

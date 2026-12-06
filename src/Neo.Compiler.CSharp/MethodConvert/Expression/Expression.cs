@@ -420,10 +420,10 @@ internal partial class MethodConvert
 
     private static byte[] ConvertToUInt256(string strValue, ExpressionSyntax syntax)
     {
-        var value = strValue.HexToBytes(true);
-        if (value.Length != 32)
+        string hex = strValue.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? strValue[2..] : strValue;
+        if (!UInt256.TryParse(hex, out var value))
             throw new CompilationException(syntax, DiagnosticId.InvalidInitialValue, "Invalid UInt256 literal");
-        return value;
+        return value.ToArray();
     }
 
     private static byte[] ConvertToECPoint(string strValue, ExpressionSyntax syntax)

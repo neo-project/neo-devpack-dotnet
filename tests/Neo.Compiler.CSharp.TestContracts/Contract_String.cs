@@ -272,7 +272,7 @@ namespace Neo.Compiler.CSharp.TestContracts
 
         public static string[] TestSplit(string str)
         {
-            return str.Split(' ');
+            return str.Split(count: int.MaxValue, separator: new[] { ' ' });
         }
 
         public static string[] TestSplitRemoveEmpty(string str)
