@@ -61,6 +61,19 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
                 ([(byte)OpCode.PUSH0], OpCode.PICK, OpCode.DUP, 1),
                 ([(byte)OpCode.PUSH1], OpCode.PICK, OpCode.OVER, 2),
                 ([(byte)OpCode.PUSHINT8, 0x00], OpCode.PICK, OpCode.DUP, 1),
+                ([(byte)OpCode.PUSH1], OpCode.ROLL, OpCode.SWAP, 2),
+                ([(byte)OpCode.PUSH2], OpCode.ROLL, OpCode.ROT, 3),
+                ([(byte)OpCode.PUSH0], OpCode.XDROP, OpCode.DROP, 1),
+                ([(byte)OpCode.PUSH1], OpCode.XDROP, OpCode.NIP, 2),
+                ([(byte)OpCode.PUSH0], OpCode.REVERSEN, null, 0),
+                ([(byte)OpCode.PUSH2], OpCode.REVERSEN, OpCode.SWAP, 2),
+                ([(byte)OpCode.PUSH3], OpCode.REVERSEN, OpCode.REVERSE3, 3),
+                ([(byte)OpCode.PUSH4], OpCode.REVERSEN, OpCode.REVERSE4, 4),
+                ([(byte)OpCode.PUSHINT16, 0x02, 0x00], OpCode.ROLL, OpCode.ROT, 3),
+                ([(byte)OpCode.PUSHINT32, 0x03, 0x00, 0x00, 0x00], OpCode.REVERSEN, OpCode.REVERSE3, 3),
+                ([(byte)OpCode.PUSHINT64, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], OpCode.XDROP, OpCode.NIP, 2),
+                ([(byte)OpCode.PUSHINT128, .. new byte[16]], OpCode.REVERSEN, null, 0),
+                ([(byte)OpCode.PUSHINT256, 0x04, .. new byte[31]], OpCode.REVERSEN, OpCode.REVERSE4, 4),
             ];
 
             foreach (var (immediate, operation, expected, itemCount) in cases)
@@ -80,16 +93,7 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         [TestMethod]
         public void ImmediateFusion_DoesNotRewriteWhenOperationIsJumpTarget()
         {
-            byte[] script =
-            [
-                (byte)OpCode.PUSH9,
-                (byte)OpCode.PUSH0,
-                (byte)OpCode.JMP, 0x04,
-                (byte)OpCode.PUSH1,
-                (byte)OpCode.PUSH0,
-                (byte)OpCode.PICK,
-                (byte)OpCode.RET
-            ];
+            byte[] script = [(byte)OpCode.PUSH9, (byte)OpCode.PUSH0, (byte)OpCode.JMP, 0x04, (byte)OpCode.PUSH1, (byte)OpCode.PUSH0, (byte)OpCode.PICK, (byte)OpCode.RET];
             NefFile rewritten = Peephole.Rewrite(CreateNefFile(script), CreateManifest(), PeepholeRule.StackOpFusion);
             CollectionAssert.AreEqual(script, rewritten.Script.AsMemory().ToArray());
         }
