@@ -31,13 +31,13 @@ public class UnitTest_ReceiverlessProperty
             private static string ObserveText() { _receiverCalls++; return "first"; }
             private static int ObserveIndex() { _receiverCalls++; return 0; }
             private string Text { get => _text; set => _text = value; }
-            public string this[int key] { get => _text; set => _text = value; }
+            private string this[int key] { get => _text; set => _text = value; }
             private BigInteger Total
             {
                 get => (BigInteger)Storage.Get(Storage.CurrentContext, "total");
                 set => Storage.Put(Storage.CurrentContext, "total", value);
             }
-            public BigInteger this[string key]
+            private BigInteger this[string key]
             {
                 get => (BigInteger)Storage.Get(Storage.CurrentContext, key);
                 set => Storage.Put(Storage.CurrentContext, key, value);
