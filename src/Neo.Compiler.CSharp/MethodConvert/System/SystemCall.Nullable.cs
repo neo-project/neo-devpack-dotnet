@@ -942,32 +942,30 @@ internal partial class MethodConvert
     /// </remarks>
     private bool TryProcessNullableMember(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
-        if (instanceExpression is null || symbol.IsStatic
-            || symbol.ContainingType is not { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
+        // Only HasValue, Value and GetValueOrDefault are handled here; they are instance
+        // members, so the receiver is always present. Equals, GetHashCode and ToString
+        // never reach this point (they are rejected or handled earlier).
+        if (symbol.ContainingType is not { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+            || symbol.Name is not ("get_HasValue" or "get_Value" or "GetValueOrDefault"))
             return false;
 
+        ConvertExpression(model, instanceExpression!);
         switch (symbol.Name, symbol.Parameters.Length)
         {
-            case ("get_HasValue", 0):
-                ConvertExpression(model, instanceExpression);
+            case ("get_HasValue", _):
                 IsNull();
                 Not();
                 return true;
-            case ("get_Value", 0):
-                ConvertExpression(model, instanceExpression);
+            case ("get_Value", _):
                 EmitIf(() => { Dup(); IsNull(); }, () => Throw());
                 return true;
             case ("GetValueOrDefault", 0):
-                ConvertExpression(model, instanceExpression);
                 EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(nullable.TypeArguments[0]); });
                 return true;
-            case ("GetValueOrDefault", 1) when arguments is not null:
-                ConvertExpression(model, instanceExpression);
-                PrepareArgumentsForMethod(model, symbol, arguments);
+            default:
+                PrepareArgumentsForMethod(model, symbol, arguments!);
                 EmitIf(() => { Over(); IsNull(); }, () => Nip(), () => Drop());
                 return true;
-            default:
-                return false;
         }
     }
 }
