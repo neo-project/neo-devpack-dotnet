@@ -132,6 +132,8 @@ public class UnitTest_StructEquals
     [DataRow("var w = new WithObject(); return w.Equals(w);")]
     [DataRow("var w = new WithClass(); return w.Equals(w);")]
     [DataRow("var w = new WithTuple(); return w.Equals(w);")]
+    [DataRow("var w = new WithOverride(); return w.Equals(w);")]
+    [DataRow("var w = new WithDeepOverride(); return w.Equals(w);")]
     [TestMethod]
     public void StructEqualsWithUnsupportedFieldsReportsCompilationError(string statements)
     {
@@ -146,6 +148,14 @@ public class UnitTest_StructEquals
                 private class Box { public int X; }
                 private struct WithClass { public Box X; }
                 private struct WithTuple { public (int, int) X; }
+                private struct Parity
+                {
+                    public int X;
+                    public override bool Equals(object? obj) => obj is Parity other && X % 2 == other.X % 2;
+                    public override int GetHashCode() => X % 2;
+                }
+                private struct WithOverride { public Parity X; }
+                private struct WithDeepOverride { public WithOverride X; }
 
                 public static bool Test()
                 {
