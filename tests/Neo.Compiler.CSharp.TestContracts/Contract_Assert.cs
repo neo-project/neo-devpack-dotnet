@@ -16,6 +16,12 @@ namespace Neo.Compiler.CSharp.TestContracts
 {
     public class Contract_Assert : SmartContract.Framework.SmartContract
     {
+        public static bool TestNamedAssert(bool condition)
+        {
+            ExecutionEngine.Assert(message: "condition failed", condition: condition);
+            return true;
+        }
+
         public int TestAssertFalse()
         {
             int v = 0;

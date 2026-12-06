@@ -32,7 +32,7 @@ namespace Neo.Compiler.CSharp.UnitTests
         [TestMethod]
         public void Test_GetUInt256()
         {
-            Assert.AreEqual("0x25898c9489b9c7f07adab10f995b3e492a23dbd79ae24f1a91c24e107986cfed", Contract.TestGetUInt256()?.ToString());
+            Assert.AreEqual("0xedcf8679104ec2911a4fe29ad7db232a493e5b990fb1da7af0c7b989948c8925", Contract.TestGetUInt256()?.ToString());
         }
 
         [TestMethod]
