@@ -5,6 +5,8 @@
 // accompanying file LICENSE in the main directory of the
 // repository or http://www.opensource.org/licenses/mit-license.php
 // for more details.
+
+using Neo.SmartContract.Framework;
 //
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
@@ -52,5 +54,11 @@ namespace Neo.Compiler.CSharp.TestContracts
         {
             return unchecked((uint)a);
         }
+
+        public static uint UnboxUInt(object value) => (uint)value;
+
+        public static ulong UnboxULong(object value) => (ulong)value;
+
+        public static bool UnboxUInt160(object value) => ((UInt160)value).IsValid;
     }
 }
