@@ -13,12 +13,12 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_String"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""testMain"",""parameters"":[],""returntype"":""Void"",""offset"":0,""safe"":false},{""name"":""testEqual"",""parameters"":[],""returntype"":""Void"",""offset"":103,""safe"":false},{""name"":""testSubstring"",""parameters"":[],""returntype"":""Void"",""offset"":148,""safe"":false},{""name"":""testEmpty"",""parameters"":[],""returntype"":""String"",""offset"":296,""safe"":false},{""name"":""testIsNullOrEmpty"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":299,""safe"":false},{""name"":""testIsNullOrWhiteSpace"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":313,""safe"":false},{""name"":""testEndWith"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":358,""safe"":false},{""name"":""testEndsWithOneByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":383,""safe"":false},{""name"":""testEndWith"",""parameters"":[{""name"":""strA"",""type"":""String""},{""name"":""strB"",""type"":""String""}],""returntype"":""Boolean"",""offset"":402,""safe"":false},{""name"":""testContains"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":424,""safe"":false},{""name"":""testContainsChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""c"",""type"":""Integer""}],""returntype"":""Boolean"",""offset"":441,""safe"":false},{""name"":""testStartsWith"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":538,""safe"":false},{""name"":""testStartsWithOneByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":563,""safe"":false},{""name"":""testStartsWith2"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":580,""safe"":false},{""name"":""testStartsWithPrefix"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""prefix"",""type"":""String""}],""returntype"":""Boolean"",""offset"":602,""safe"":false},{""name"":""testStartsWith50"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":624,""safe"":false},{""name"":""testStartsWithUtf8"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":696,""safe"":false},{""name"":""testContainsUtf8"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":719,""safe"":false},{""name"":""testEndsWithUtf8"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":733,""safe"":false},{""name"":""testContainsUtf8MultiByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":755,""safe"":false},{""name"":""testStartsWithEmbeddedNull"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":770,""safe"":false},{""name"":""testCompare"",""parameters"":[{""name"":""left"",""type"":""String""},{""name"":""right"",""type"":""String""}],""returntype"":""Integer"",""offset"":793,""safe"":false},{""name"":""testIndexOf"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Integer"",""offset"":818,""safe"":false},{""name"":""testIndexOfEmpty"",""parameters"":[{""name"":""value"",""type"":""String""}],""returntype"":""Integer"",""offset"":833,""safe"":false},{""name"":""testLastIndexOf"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Integer"",""offset"":851,""safe"":false},{""name"":""testLastIndexOfValue"",""parameters"":[{""name"":""source"",""type"":""String""},{""name"":""value"",""type"":""String""}],""returntype"":""Integer"",""offset"":870,""safe"":false},{""name"":""testInterpolatedStringHandler"",""parameters"":[],""returntype"":""String"",""offset"":883,""safe"":false},{""name"":""testTrim"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1455,""safe"":false},{""name"":""testTrimStart"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1532,""safe"":false},{""name"":""testTrimStartChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""trimChar"",""type"":""Integer""}],""returntype"":""String"",""offset"":1579,""safe"":false},{""name"":""testTrimEnd"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1744,""safe"":false},{""name"":""testTrimConst"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1797,""safe"":false},{""name"":""testTrimConstStart"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1852,""safe"":false},{""name"":""testTrimConstEnd"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1887,""safe"":false},{""name"":""testTrimEndChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""trimChar"",""type"":""Integer""}],""returntype"":""String"",""offset"":1929,""safe"":false},{""name"":""testTrimArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2113,""safe"":false},{""name"":""testTrimStartArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2168,""safe"":false},{""name"":""testTrimEndArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2203,""safe"":false},{""name"":""testTrimArrayNonAscii"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2245,""safe"":false},{""name"":""testTrimStartArrayNonAscii"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2379,""safe"":false},{""name"":""testTrimEndArrayNonAscii"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2453,""safe"":false},{""name"":""testPickItem"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""index"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":2546,""safe"":false},{""name"":""testSubstringToEnd"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""}],""returntype"":""String"",""offset"":2553,""safe"":false},{""name"":""substringCaught"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""}],""returntype"":""String"",""offset"":2599,""safe"":false},{""name"":""substringRangeCaught"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""length"",""type"":""Integer""}],""returntype"":""String"",""offset"":2668,""safe"":false},{""name"":""testConcat"",""parameters"":[{""name"":""s1"",""type"":""String""},{""name"":""s2"",""type"":""String""}],""returntype"":""String"",""offset"":2778,""safe"":false},{""name"":""testSplit"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2802,""safe"":false},{""name"":""testSplitRemoveEmpty"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2827,""safe"":false},{""name"":""testSplitCharArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2852,""safe"":false},{""name"":""testSplitUnicodeTwoByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2881,""safe"":false},{""name"":""testSplitUnicodeThreeByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2908,""safe"":false},{""name"":""testSplitNullChar"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2936,""safe"":false},{""name"":""testSplitUnicodeRemoveEmpty"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2960,""safe"":false},{""name"":""testSplitUnicodeCharArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2987,""safe"":false},{""name"":""testSplitRuntimeChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""separator"",""type"":""Integer""}],""returntype"":""Array"",""offset"":3019,""safe"":false},{""name"":""testSplitStringArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":3135,""safe"":false},{""name"":""testRemove"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""}],""returntype"":""String"",""offset"":3165,""safe"":false},{""name"":""testRemoveRange"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""count"",""type"":""Integer""}],""returntype"":""String"",""offset"":3174,""safe"":false},{""name"":""testInsert"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""value"",""type"":""String""}],""returntype"":""String"",""offset"":3265,""safe"":false},{""name"":""testReplace"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""oldValue"",""type"":""String""},{""name"":""newValue"",""type"":""String""}],""returntype"":""String"",""offset"":3292,""safe"":false},{""name"":""testIndexOfChar"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""c"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":3354,""safe"":false},{""name"":""testIndexOfConstChar"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""Integer"",""offset"":3449,""safe"":false},{""name"":""testLastIndexOfChar"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""c"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":3460,""safe"":false},{""name"":""testLastIndexOfConstChar"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""Integer"",""offset"":3559,""safe"":false},{""name"":""testToLower"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""String"",""offset"":3574,""safe"":false},{""name"":""testToUpper"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""String"",""offset"":3617,""safe"":false},{""name"":""testTrimChar"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""trimChar"",""type"":""Integer""}],""returntype"":""String"",""offset"":3686,""safe"":false},{""name"":""testLength"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""Integer"",""offset"":3912,""safe"":false},{""name"":""testStringCharCount"",""parameters"":[{""name"":""c"",""type"":""Integer""},{""name"":""length"",""type"":""Integer""}],""returntype"":""String"",""offset"":3918,""safe"":false},{""name"":""testStringBuilderBasic"",""parameters"":[],""returntype"":""String"",""offset"":4048,""safe"":false},{""name"":""testStringBuilderLength"",""parameters"":[],""returntype"":""Integer"",""offset"":4186,""safe"":false},{""name"":""testStringBuilderClear"",""parameters"":[],""returntype"":""String"",""offset"":4352,""safe"":false},{""name"":""testStringBuilderAppendLineConstants"",""parameters"":[{""name"":""dynamicValue"",""type"":""String""}],""returntype"":""String"",""offset"":4440,""safe"":false},{""name"":""testAppendLineHello"",""parameters"":[],""returntype"":""String"",""offset"":4651,""safe"":false},{""name"":""testAppendLineEmpty"",""parameters"":[],""returntype"":""String"",""offset"":4694,""safe"":false},{""name"":""testAppendLineConstString"",""parameters"":[],""returntype"":""String"",""offset"":4732,""safe"":false},{""name"":""testAppendLineDynamic"",""parameters"":[{""name"":""value"",""type"":""String""}],""returntype"":""String"",""offset"":4773,""safe"":false},{""name"":""testAppendLineLong"",""parameters"":[],""returntype"":""String"",""offset"":4822,""safe"":false},{""name"":""testStringBuilderAppendBuilder"",""parameters"":[],""returntype"":""String"",""offset"":4960,""safe"":false},{""name"":""testStringBuilderRange"",""parameters"":[{""name"":""value"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""length"",""type"":""Integer""}],""returntype"":""String"",""offset"":5133,""safe"":false},{""name"":""testStringBuilderNamedArguments"",""parameters"":[],""returntype"":""String"",""offset"":5370,""safe"":false}],""events"":[]},""permissions"":[{""contract"":""0xacce6fd80d44e1796aa0c2c625e9e4e0ce39efc0"",""methods"":[""itoa"",""memoryCompare"",""memorySearch"",""stringSplit""]},{""contract"":""0xda65b600f7124ce6c79950c1772a36403104f2be"",""methods"":[""currentHash"",""getBlock""]}],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_String"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""testMain"",""parameters"":[],""returntype"":""Void"",""offset"":0,""safe"":false},{""name"":""testEqual"",""parameters"":[],""returntype"":""Void"",""offset"":103,""safe"":false},{""name"":""testSubstring"",""parameters"":[],""returntype"":""Void"",""offset"":148,""safe"":false},{""name"":""testEmpty"",""parameters"":[],""returntype"":""String"",""offset"":278,""safe"":false},{""name"":""testIsNullOrEmpty"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":281,""safe"":false},{""name"":""testIsNullOrWhiteSpace"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":295,""safe"":false},{""name"":""testEndWith"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":340,""safe"":false},{""name"":""testEndsWithOneByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":365,""safe"":false},{""name"":""testEndWith"",""parameters"":[{""name"":""strA"",""type"":""String""},{""name"":""strB"",""type"":""String""}],""returntype"":""Boolean"",""offset"":384,""safe"":false},{""name"":""testContains"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":406,""safe"":false},{""name"":""testContainsChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""c"",""type"":""Integer""}],""returntype"":""Boolean"",""offset"":423,""safe"":false},{""name"":""testStartsWith"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":520,""safe"":false},{""name"":""testStartsWithOneByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":545,""safe"":false},{""name"":""testStartsWith2"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":562,""safe"":false},{""name"":""testStartsWithPrefix"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""prefix"",""type"":""String""}],""returntype"":""Boolean"",""offset"":584,""safe"":false},{""name"":""testStartsWith50"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":606,""safe"":false},{""name"":""testStartsWithUtf8"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":678,""safe"":false},{""name"":""testContainsUtf8"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":701,""safe"":false},{""name"":""testEndsWithUtf8"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":715,""safe"":false},{""name"":""testContainsUtf8MultiByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":737,""safe"":false},{""name"":""testStartsWithEmbeddedNull"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Boolean"",""offset"":752,""safe"":false},{""name"":""testCompare"",""parameters"":[{""name"":""left"",""type"":""String""},{""name"":""right"",""type"":""String""}],""returntype"":""Integer"",""offset"":775,""safe"":false},{""name"":""testIndexOf"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Integer"",""offset"":800,""safe"":false},{""name"":""testIndexOfEmpty"",""parameters"":[{""name"":""value"",""type"":""String""}],""returntype"":""Integer"",""offset"":815,""safe"":false},{""name"":""testLastIndexOf"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Integer"",""offset"":833,""safe"":false},{""name"":""testLastIndexOfValue"",""parameters"":[{""name"":""source"",""type"":""String""},{""name"":""value"",""type"":""String""}],""returntype"":""Integer"",""offset"":852,""safe"":false},{""name"":""testInterpolatedStringHandler"",""parameters"":[],""returntype"":""String"",""offset"":865,""safe"":false},{""name"":""testTrim"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1437,""safe"":false},{""name"":""testTrimStart"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1505,""safe"":false},{""name"":""testTrimStartChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""trimChar"",""type"":""Integer""}],""returntype"":""String"",""offset"":1551,""safe"":false},{""name"":""testTrimEnd"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1716,""safe"":false},{""name"":""testTrimConst"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1753,""safe"":false},{""name"":""testTrimConstStart"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1808,""safe"":false},{""name"":""testTrimConstEnd"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":1843,""safe"":false},{""name"":""testTrimEndChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""trimChar"",""type"":""Integer""}],""returntype"":""String"",""offset"":1885,""safe"":false},{""name"":""testTrimArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2069,""safe"":false},{""name"":""testTrimStartArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2124,""safe"":false},{""name"":""testTrimEndArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2159,""safe"":false},{""name"":""testTrimArrayNonAscii"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2201,""safe"":false},{""name"":""testTrimStartArrayNonAscii"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2335,""safe"":false},{""name"":""testTrimEndArrayNonAscii"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""String"",""offset"":2409,""safe"":false},{""name"":""testPickItem"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""index"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":2502,""safe"":false},{""name"":""testSubstringToEnd"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""}],""returntype"":""String"",""offset"":2509,""safe"":false},{""name"":""substringCaught"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""}],""returntype"":""String"",""offset"":2555,""safe"":false},{""name"":""substringRangeCaught"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""length"",""type"":""Integer""}],""returntype"":""String"",""offset"":2624,""safe"":false},{""name"":""testConcat"",""parameters"":[{""name"":""s1"",""type"":""String""},{""name"":""s2"",""type"":""String""}],""returntype"":""String"",""offset"":2716,""safe"":false},{""name"":""testSplit"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2740,""safe"":false},{""name"":""testSplitRemoveEmpty"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2772,""safe"":false},{""name"":""testSplitCharArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2797,""safe"":false},{""name"":""testSplitUnicodeTwoByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2826,""safe"":false},{""name"":""testSplitUnicodeThreeByte"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2853,""safe"":false},{""name"":""testSplitNullChar"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2881,""safe"":false},{""name"":""testSplitUnicodeRemoveEmpty"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2905,""safe"":false},{""name"":""testSplitUnicodeCharArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":2932,""safe"":false},{""name"":""testSplitRuntimeChar"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""separator"",""type"":""Integer""}],""returntype"":""Array"",""offset"":2964,""safe"":false},{""name"":""testSplitStringArray"",""parameters"":[{""name"":""str"",""type"":""String""}],""returntype"":""Array"",""offset"":3080,""safe"":false},{""name"":""testRemove"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""}],""returntype"":""String"",""offset"":3110,""safe"":false},{""name"":""testRemoveRange"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""count"",""type"":""Integer""}],""returntype"":""String"",""offset"":3119,""safe"":false},{""name"":""testInsert"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""value"",""type"":""String""}],""returntype"":""String"",""offset"":3210,""safe"":false},{""name"":""testReplace"",""parameters"":[{""name"":""str"",""type"":""String""},{""name"":""oldValue"",""type"":""String""},{""name"":""newValue"",""type"":""String""}],""returntype"":""String"",""offset"":3237,""safe"":false},{""name"":""testIndexOfChar"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""c"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":3299,""safe"":false},{""name"":""testIndexOfConstChar"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""Integer"",""offset"":3394,""safe"":false},{""name"":""testLastIndexOfChar"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""c"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":3405,""safe"":false},{""name"":""testLastIndexOfConstChar"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""Integer"",""offset"":3504,""safe"":false},{""name"":""testToLower"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""String"",""offset"":3519,""safe"":false},{""name"":""testToUpper"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""String"",""offset"":3562,""safe"":false},{""name"":""testTrimChar"",""parameters"":[{""name"":""s"",""type"":""String""},{""name"":""trimChar"",""type"":""Integer""}],""returntype"":""String"",""offset"":3631,""safe"":false},{""name"":""testLength"",""parameters"":[{""name"":""s"",""type"":""String""}],""returntype"":""Integer"",""offset"":3857,""safe"":false},{""name"":""testStringCharCount"",""parameters"":[{""name"":""c"",""type"":""Integer""},{""name"":""length"",""type"":""Integer""}],""returntype"":""String"",""offset"":3863,""safe"":false},{""name"":""testStringBuilderBasic"",""parameters"":[],""returntype"":""String"",""offset"":3993,""safe"":false},{""name"":""testStringBuilderLength"",""parameters"":[],""returntype"":""Integer"",""offset"":4131,""safe"":false},{""name"":""testStringBuilderClear"",""parameters"":[],""returntype"":""String"",""offset"":4297,""safe"":false},{""name"":""testStringBuilderAppendLineConstants"",""parameters"":[{""name"":""dynamicValue"",""type"":""String""}],""returntype"":""String"",""offset"":4385,""safe"":false},{""name"":""testAppendLineHello"",""parameters"":[],""returntype"":""String"",""offset"":4596,""safe"":false},{""name"":""testAppendLineEmpty"",""parameters"":[],""returntype"":""String"",""offset"":4639,""safe"":false},{""name"":""testAppendLineConstString"",""parameters"":[],""returntype"":""String"",""offset"":4677,""safe"":false},{""name"":""testAppendLineDynamic"",""parameters"":[{""name"":""value"",""type"":""String""}],""returntype"":""String"",""offset"":4718,""safe"":false},{""name"":""testAppendLineLong"",""parameters"":[],""returntype"":""String"",""offset"":4767,""safe"":false},{""name"":""testStringBuilderAppendBuilder"",""parameters"":[],""returntype"":""String"",""offset"":4905,""safe"":false},{""name"":""testStringBuilderRange"",""parameters"":[{""name"":""value"",""type"":""String""},{""name"":""startIndex"",""type"":""Integer""},{""name"":""length"",""type"":""Integer""}],""returntype"":""String"",""offset"":5078,""safe"":false},{""name"":""testStringBuilderNamedArguments"",""parameters"":[],""returntype"":""String"",""offset"":5315,""safe"":false}],""events"":[]},""permissions"":[{""contract"":""0xacce6fd80d44e1796aa0c2c625e9e4e0ce39efc0"",""methods"":[""itoa"",""memoryCompare"",""memorySearch"",""stringSplit""]},{""contract"":""0xda65b600f7124ce6c79950c1772a36403104f2be"",""methods"":[""currentHash"",""getBlock""]}],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
 
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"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c2sMAQqLdGoQbNBqRQwAEcByanMMB3ByZXZpZXdK2CYFRQwAdWsQznRsbYt2axBu0GtFaHNqdW3YJA5tEM5K2CYJRQwAIgQMAHZrEM50bG6LdWsQbdBrRWgQzkBXBgN4cXlyenMgdGwQuCQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246aUrYJgVFDAB1ahC4JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjprELgkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOmptyrYkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOmttymqftiQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246bWprjBHAcGhxDAEhStgmBUUMAHNpEM5yamuLdGkQbNBpRWgQzkBXBwAgcQwCaGlyaRC4JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjpqStgmBUUMABHAcBNyIHMMBWhlbGxvdBF1axC4JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjpsStgmBUUMAHZtELgkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOmoQuCQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246bW7KtiQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246am7KbZ+2JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjpubWqMEcBxaBDOStgmBUUMAGkQzkrYJgVFDACL2yhAKbG5rA==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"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cwwHcHJldmlld0rYJgVFDAB1axDOdGxti3ZrEG7Qa0Voc2p1bdgkDm0QzkrYJglFDAAiBAwAdmsQznRsbot1axBt0GtFaBDOQFcGA3hxeXJ6cyB0bBC4JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjppStgmBUUMAHVqELgkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOmsQuCQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246am3KtiQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246a23Kap+2JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjptamuMEcBwaHEMASFK2CYFRQwAc2kQznJqa4t0aRBs0GlFaBDOQFcHACBxDAJoaXJpELgkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOmpK2CYFRQwAEcBwE3IgcwwFaGVsbG90EXVrELgkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOmxK2CYFRQwAdm0QuCQgDBtBcmd1bWVudE91dE9mUmFuZ2VFeGNlcHRpb246ahC4JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjptbsq2JCAMG0FyZ3VtZW50T3V0T2ZSYW5nZUV4Y2VwdGlvbjpqbsptn7YkIAwbQXJndW1lbnRPdXRPZlJhbmdlRXhjZXB0aW9uOm5taowRwHFoEM5K2CYFRQwAaRDOStgmBUUMAIvbKEDMke29").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -75,25 +75,22 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwUDQ3Q7VgB4eXpwcXJqynNpEC4WQ2wyBUUi+wwKc3RhcnRJbmRleDpoEC4SQ2wyBUUi+wwGbGVuZ3RoOmlonmsyEkNsMgVFIvsMBmxlbmd0aDpqaWiM2yg9FHFDbDIFRSL7DAZjYXVnaHQ9AkA=
-    /// INITSLOT 0503 [64 datoshi]
+    /// Script: VwQDQ3M7RAB4eXpwcXJpEC4WQ2syBUUi+wwKc3RhcnRJbmRleDpoEDAJasppaJ4uEkNrMgVFIvsMBmxlbmd0aDpqaWiM2yg9FHFDazIFRSL7DAZjYXVnaHQ9AkA=
+    /// INITSLOT 0403 [64 datoshi]
     /// DEPTH [2 datoshi]
-    /// STLOC4 [2 datoshi]
-    /// TRY 5600 [4 datoshi]
+    /// STLOC3 [2 datoshi]
+    /// TRY 4400 [4 datoshi]
     /// LDARG0 [2 datoshi]
     /// LDARG1 [2 datoshi]
     /// LDARG2 [2 datoshi]
     /// STLOC0 [2 datoshi]
     /// STLOC1 [2 datoshi]
     /// STLOC2 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// SIZE [4 datoshi]
-    /// STLOC3 [2 datoshi]
     /// LDLOC1 [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// JMPGE 16 [2 datoshi]
     /// DEPTH [2 datoshi]
-    /// LDLOC4 [2 datoshi]
+    /// LDLOC3 [2 datoshi]
     /// JMPLE 05 [2 datoshi]
     /// DROP [2 datoshi]
     /// JMP FB [2 datoshi]
@@ -101,21 +98,15 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// THROW [512 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSH0 [1 datoshi]
-    /// JMPGE 12 [2 datoshi]
-    /// DEPTH [2 datoshi]
-    /// LDLOC4 [2 datoshi]
-    /// JMPLE 05 [2 datoshi]
-    /// DROP [2 datoshi]
-    /// JMP FB [2 datoshi]
-    /// PUSHDATA1 6C656E677468 'length' [8 datoshi]
-    /// THROW [512 datoshi]
+    /// JMPLT 09 [2 datoshi]
+    /// LDLOC2 [2 datoshi]
+    /// SIZE [4 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// ADD [8 datoshi]
-    /// LDLOC3 [2 datoshi]
-    /// JMPLE 12 [2 datoshi]
+    /// JMPGE 12 [2 datoshi]
     /// DEPTH [2 datoshi]
-    /// LDLOC4 [2 datoshi]
+    /// LDLOC3 [2 datoshi]
     /// JMPLE 05 [2 datoshi]
     /// DROP [2 datoshi]
     /// JMP FB [2 datoshi]
@@ -129,7 +120,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// ENDTRY 14 [4 datoshi]
     /// STLOC1 [2 datoshi]
     /// DEPTH [2 datoshi]
-    /// LDLOC4 [2 datoshi]
+    /// LDLOC3 [2 datoshi]
     /// JMPLE 05 [2 datoshi]
     /// DROP [2 datoshi]
     /// JMP FB [2 datoshi]
@@ -1352,7 +1343,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwYDenl4cHFyacpzazkQdAwAbGloNwcAdW0PKBFobG1sn4yLaotta550IuhsJgxoaMpsn46L2yhARWjbKEA=
+    /// Script: VwYDenl4cHFyacpzazkQdAwAbGloNwgAdW0PKBFobG1sn4yLaotta550IuhsJgxoaMpsn46L2yhARWjbKEA=
     /// INITSLOT 0603 [64 datoshi]
     /// LDARG2 [2 datoshi]
     /// LDARG1 [2 datoshi]
@@ -1371,7 +1362,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// LDLOC4 [2 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0700 [32768 datoshi]
+    /// CALLT 0800 [32768 datoshi]
     /// STLOC5 [2 datoshi]
     /// LDLOC5 [2 datoshi]
     /// PUSHM1 [1 datoshi]
@@ -1413,20 +1404,23 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBACAQeHBycWjbKHAMASBxCWloNwYAQA==
+    /// Script: VwMBACARwAL///9/eHBycWlFDAEgcWjbKHBpaDcGAEA=
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT8 20 [1 datoshi]
-    /// PUSH0 [1 datoshi]
+    /// PUSH1 [1 datoshi]
+    /// PACK [2048 datoshi]
+    /// PUSHINT32 FFFFFF7F [1 datoshi]
     /// LDARG0 [2 datoshi]
     /// STLOC0 [2 datoshi]
     /// STLOC2 [2 datoshi]
     /// STLOC1 [2 datoshi]
+    /// LDLOC1 [2 datoshi]
+    /// DROP [2 datoshi]
+    /// PUSHDATA1 20 [8 datoshi]
+    /// STLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// STLOC0 [2 datoshi]
-    /// PUSHDATA1 20 [8 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// PUSHF [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// CALLT 0600 [32768 datoshi]
@@ -1439,7 +1433,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBACARwBF4cHJxaUUMASBxaNsocAhpaDcGAEA=
+    /// Script: VwMBACARwBF4cHJxaUUMASBxaNsocAhpaDcHAEA=
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT8 20 [1 datoshi]
     /// PUSH1 [1 datoshi]
@@ -1459,7 +1453,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHT [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitCharArray")]
@@ -1469,7 +1463,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBEBB4cHJxaNsocAwBAHEJaWg3BgBA
+    /// Script: VwMBEBB4cHJxaNsocAwBAHEJaWg3BwBA
     /// INITSLOT 0301 [64 datoshi]
     /// PUSH0 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -1485,7 +1479,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHF [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitNullChar")]
@@ -1495,7 +1489,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBACAReHBycWjbKHAMASBxCGloNwYAQA==
+    /// Script: VwMBACAReHBycWjbKHAMASBxCGloNwcAQA==
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT8 20 [1 datoshi]
     /// PUSH1 [1 datoshi]
@@ -1511,7 +1505,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHT [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitRemoveEmpty")]
@@ -1521,7 +1515,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwQCeRB4cHJxaNsocGlzawB/Mk5rAf8HMjZrAgDYAAACAOAAALskIWsAP5EgqGsWqQA/kRionmscqR+RngLggID/ntsoIicMA++/vSIgawA/kRioaxapngHAgJ7bKCIOa0okCEUMAQAiBNsocQlpaDcGAEA=
+    /// Script: VwQCeRB4cHJxaNsocGlzawB/Mk5rAf8HMjZrAgDYAAACAOAAALskIWsAP5EgqGsWqQA/kRionmscqR+RngLggID/ntsoIicMA++/vSIgawA/kRioaxapngHAgJ7bKCIOa0okCEUMAQAiBNsocQlpaDcHAEA=
     /// INITSLOT 0402 [64 datoshi]
     /// LDARG1 [2 datoshi]
     /// PUSH0 [1 datoshi]
@@ -1594,7 +1588,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHF [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitRuntimeChar")]
@@ -1604,7 +1598,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBDAEgEcAReHBycWlFDAEgcWjbKHAIaWg3BgBA
+    /// Script: VwMBDAEgEcAReHBycWlFDAEgcWjbKHAIaWg3BwBA
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHDATA1 20 [8 datoshi]
     /// PUSH1 [1 datoshi]
@@ -1624,7 +1618,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHT [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitStringArray")]
@@ -1634,7 +1628,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBAS1OEcAReHBycWlFDAPkuK1xaNsocAhpaDcGAEA=
+    /// Script: VwMBAS1OEcAReHBycWlFDAPkuK1xaNsocAhpaDcHAEA=
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT16 2D4E [1 datoshi]
     /// PUSH1 [1 datoshi]
@@ -1654,7 +1648,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHT [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitUnicodeCharArray")]
@@ -1664,7 +1658,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBAekAEXhwcnFo2yhwDALDqXEIaWg3BgBA
+    /// Script: VwMBAekAEXhwcnFo2yhwDALDqXEIaWg3BwBA
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT16 E900 [1 datoshi]
     /// PUSH1 [1 datoshi]
@@ -1680,7 +1674,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHT [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitUnicodeRemoveEmpty")]
@@ -1690,7 +1684,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBAS1OEHhwcnFo2yhwDAPkuK1xCWloNwYAQA==
+    /// Script: VwMBAS1OEHhwcnFo2yhwDAPkuK1xCWloNwcAQA==
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT16 2D4E [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -1706,7 +1700,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHF [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitUnicodeThreeByte")]
@@ -1716,7 +1710,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBAekAEHhwcnFo2yhwDALDqXEJaWg3BgBA
+    /// Script: VwMBAekAEHhwcnFo2yhwDALDqXEJaWg3BwBA
     /// INITSLOT 0301 [64 datoshi]
     /// PUSHINT16 E900 [1 datoshi]
     /// PUSH0 [1 datoshi]
@@ -1732,7 +1726,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSHF [1 datoshi]
     /// LDLOC1 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// CALLT 0600 [32768 datoshi]
+    /// CALLT 0700 [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testSplitUnicodeTwoByte")]
@@ -2808,8 +2802,8 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwYAQ3EMCDAxMjM0NTY3cGgRShAwCUvKS0syGUVFRUNpMgVFIvsMCnN0YXJ0SW5kZXg6UJ+O2yhBz+dHlmgRFHJzdGzKdWsQLhZDaTIFRSL7DApzdGFydEluZGV4OmoQLhJDaTIFRSL7DAZsZW5ndGg6a2qebTISQ2kyBUUi+wwGbGVuZ3RoOmxraozbKEHP50eWQA==
-    /// INITSLOT 0600 [64 datoshi]
+    /// Script: VwUAQ3EMCDAxMjM0NTY3cGgRShAwCUvKS0syGUVFRUNpMgVFIvsMCnN0YXJ0SW5kZXg6UJ+O2yhBz+dHlmgRFHJzdGsQLhZDaTIFRSL7DApzdGFydEluZGV4OmoQMAlsymtqni4SQ2kyBUUi+wwGbGVuZ3RoOmxraozbKEHP50eWQA==
+    /// INITSLOT 0500 [64 datoshi]
     /// DEPTH [2 datoshi]
     /// STLOC1 [2 datoshi]
     /// PUSHDATA1 3031323334353637 '01234567' [8 datoshi]
@@ -2845,9 +2839,6 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// STLOC2 [2 datoshi]
     /// STLOC3 [2 datoshi]
     /// STLOC4 [2 datoshi]
-    /// LDLOC4 [2 datoshi]
-    /// SIZE [4 datoshi]
-    /// STLOC5 [2 datoshi]
     /// LDLOC3 [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// JMPGE 16 [2 datoshi]
@@ -2860,19 +2851,13 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// THROW [512 datoshi]
     /// LDLOC2 [2 datoshi]
     /// PUSH0 [1 datoshi]
-    /// JMPGE 12 [2 datoshi]
-    /// DEPTH [2 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// JMPLE 05 [2 datoshi]
-    /// DROP [2 datoshi]
-    /// JMP FB [2 datoshi]
-    /// PUSHDATA1 6C656E677468 'length' [8 datoshi]
-    /// THROW [512 datoshi]
+    /// JMPLT 09 [2 datoshi]
+    /// LDLOC4 [2 datoshi]
+    /// SIZE [4 datoshi]
     /// LDLOC3 [2 datoshi]
     /// LDLOC2 [2 datoshi]
     /// ADD [8 datoshi]
-    /// LDLOC5 [2 datoshi]
-    /// JMPLE 12 [2 datoshi]
+    /// JMPGE 12 [2 datoshi]
     /// DEPTH [2 datoshi]
     /// LDLOC1 [2 datoshi]
     /// JMPLE 05 [2 datoshi]
@@ -3037,54 +3022,45 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwQBeHBoynEQcmmdc2ppLhloas4DAD4AAAEAAABQqRGRJgdqnHIi52tqMhloa84DAD4AAAEAAABQqRGRJgdrnXMi52hqa2qfnIzbKEA=
-    /// INITSLOT 0401 [64 datoshi]
+    /// Script: VwIBeHBoSspxEEppLhdoS84DAD4AAAEAAABQqRGRJgWcIulpnUtLLhZoS84DAD4AAAEAAABQqRGRJgQi6UufnIzbKEA=
+    /// INITSLOT 0201 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
+    /// DUP [2 datoshi]
     /// SIZE [4 datoshi]
     /// STLOC1 [2 datoshi]
     /// PUSH0 [1 datoshi]
-    /// STLOC2 [2 datoshi]
+    /// DUP [2 datoshi]
     /// LDLOC1 [2 datoshi]
-    /// DEC [4 datoshi]
-    /// STLOC3 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// JMPGE 19 [2 datoshi]
+    /// JMPGE 17 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
+    /// OVER [2 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSHINT64 003E000001000000 [1 datoshi]
     /// SWAP [2 datoshi]
     /// SHR [8 datoshi]
     /// PUSH1 [1 datoshi]
     /// AND [8 datoshi]
-    /// JMPIFNOT 07 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
+    /// JMPIFNOT 05 [2 datoshi]
     /// INC [4 datoshi]
-    /// STLOC2 [2 datoshi]
-    /// JMP E7 [2 datoshi]
-    /// LDLOC3 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// JMPLE 19 [2 datoshi]
+    /// JMP E9 [2 datoshi]
+    /// LDLOC1 [2 datoshi]
+    /// DEC [4 datoshi]
+    /// OVER [2 datoshi]
+    /// OVER [2 datoshi]
+    /// JMPGE 16 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// LDLOC3 [2 datoshi]
+    /// OVER [2 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSHINT64 003E000001000000 [1 datoshi]
     /// SWAP [2 datoshi]
     /// SHR [8 datoshi]
     /// PUSH1 [1 datoshi]
     /// AND [8 datoshi]
-    /// JMPIFNOT 07 [2 datoshi]
-    /// LDLOC3 [2 datoshi]
-    /// DEC [4 datoshi]
-    /// STLOC3 [2 datoshi]
-    /// JMP E7 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// LDLOC3 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
+    /// JMPIFNOT 04 [2 datoshi]
+    /// JMP E9 [2 datoshi]
+    /// OVER [2 datoshi]
     /// SUB [8 datoshi]
     /// INC [4 datoshi]
     /// SUBSTR [2048 datoshi]
@@ -3587,43 +3563,29 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwQBeHBoynFpnXJqDzIZaGrOAwA+AAABAAAAUKkRkSYHap1yIudqDygKaBBqnIzbKEAMAEA=
-    /// INITSLOT 0401 [64 datoshi]
+    /// Script: VwEBeEpwSspKJhidaEvOAwA+AAABAAAAUKkRkSYEIuqcjdsoQA==
+    /// INITSLOT 0101 [64 datoshi]
     /// LDARG0 [2 datoshi]
+    /// DUP [2 datoshi]
     /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
+    /// DUP [2 datoshi]
     /// SIZE [4 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
+    /// DUP [2 datoshi]
+    /// JMPIFNOT 18 [2 datoshi]
     /// DEC [4 datoshi]
-    /// STLOC2 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// PUSHM1 [1 datoshi]
-    /// JMPLE 19 [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
+    /// OVER [2 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSHINT64 003E000001000000 [1 datoshi]
     /// SWAP [2 datoshi]
     /// SHR [8 datoshi]
     /// PUSH1 [1 datoshi]
     /// AND [8 datoshi]
-    /// JMPIFNOT 07 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// DEC [4 datoshi]
-    /// STLOC2 [2 datoshi]
-    /// JMP E7 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// PUSHM1 [1 datoshi]
-    /// JMPEQ 0A [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// LDLOC2 [2 datoshi]
+    /// JMPIFNOT 04 [2 datoshi]
+    /// JMP EA [2 datoshi]
     /// INC [4 datoshi]
-    /// SUBSTR [2048 datoshi]
+    /// LEFT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
-    /// RET [0 datoshi]
-    /// PUSHDATA1 [8 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testTrimEnd")]
@@ -3905,19 +3867,17 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIBeErKcBBxaWguHUppzgMAPgAAAQAAAFCpEZEmB2mccSLnaSQDQGhpn47bKEA=
-    /// INITSLOT 0201 [64 datoshi]
+    /// Script: VwEBeErKSnAmJRBLS84DAD4AAAEAAABQqRGRJgecSmgw60omCWhQn47bKEBFQA==
+    /// INITSLOT 0101 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
     /// SIZE [4 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// JMPGE 1D [2 datoshi]
     /// DUP [2 datoshi]
-    /// LDLOC1 [2 datoshi]
+    /// STLOC0 [2 datoshi]
+    /// JMPIFNOT 25 [2 datoshi]
+    /// PUSH0 [1 datoshi]
+    /// OVER [2 datoshi]
+    /// OVER [2 datoshi]
     /// PICKITEM [64 datoshi]
     /// PUSHINT64 003E000001000000 [1 datoshi]
     /// SWAP [2 datoshi]
@@ -3925,18 +3885,19 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// PUSH1 [1 datoshi]
     /// AND [8 datoshi]
     /// JMPIFNOT 07 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
     /// INC [4 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// JMP E7 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// JMPIF 03 [2 datoshi]
-    /// RET [0 datoshi]
+    /// DUP [2 datoshi]
     /// LDLOC0 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
+    /// JMPLT EB [2 datoshi]
+    /// DUP [2 datoshi]
+    /// JMPIFNOT 09 [2 datoshi]
+    /// LDLOC0 [2 datoshi]
+    /// SWAP [2 datoshi]
     /// SUB [8 datoshi]
     /// RIGHT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
+    /// RET [0 datoshi]
+    /// DROP [2 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testTrimStart")]

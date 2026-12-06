@@ -134,16 +134,33 @@ namespace Neo.SmartContract.Analyzer
                 argumentList.OpenParenToken,
                 argument.Expression,
                 argumentList.CloseParenToken);
-            var newExpression = SyntaxFactory.CastExpression(
-                    objectCreation is ObjectCreationExpressionSyntax explicitCreation
-                        ? explicitCreation.Type.WithoutTrivia()
-                        : SyntaxFactory.ParseTypeName("global::System.Numerics.BigInteger"),
-                    parenthesizedArgument)
-                .WithTriviaFrom(objectCreation);
+            ExpressionSyntax newExpression = SyntaxFactory.CastExpression(
+                objectCreation is ObjectCreationExpressionSyntax explicitCreation
+                    ? explicitCreation.Type.WithoutTrivia()
+                    : SyntaxFactory.ParseTypeName("global::System.Numerics.BigInteger"),
+                parenthesizedArgument);
+
+            if (NeedsParentheses(objectCreation))
+                newExpression = SyntaxFactory.ParenthesizedExpression(newExpression);
+
+            newExpression = newExpression.WithTriviaFrom(objectCreation);
 
             var root = await document.GetSyntaxRootAsync(cancellationToken).ConfigureAwait(false);
             var newRoot = root!.ReplaceNode(objectCreation, newExpression);
             return document.WithSyntaxRoot(newRoot);
+        }
+
+        private static bool NeedsParentheses(BaseObjectCreationExpressionSyntax objectCreation)
+        {
+            return objectCreation.Parent switch
+            {
+                MemberAccessExpressionSyntax m => m.Expression == objectCreation,
+                ConditionalAccessExpressionSyntax c => c.Expression == objectCreation,
+                InvocationExpressionSyntax i => i.Expression == objectCreation,
+                ElementAccessExpressionSyntax e => e.Expression == objectCreation,
+                PostfixUnaryExpressionSyntax p => p.Operand == objectCreation,
+                _ => false
+            };
         }
     }
 }

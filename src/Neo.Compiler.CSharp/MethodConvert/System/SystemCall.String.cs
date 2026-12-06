@@ -15,6 +15,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.SmartContract.Native;
 using Neo.VM;
 using Neo.VM.Types;
@@ -345,8 +346,8 @@ internal partial class MethodConvert
             if (arguments is null)
                 throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unable to analyze separator array for string.Split.");
 
-            var separatorArgument = arguments[0] as ArgumentSyntax
-                ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported argument syntax for string.Split separator.");
+            if (!TryGetArgument(model, arguments, 0, out var separatorArgument))
+                throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported argument syntax for string.Split separator.");
 
             if (!TryExtractSingleSeparator(model, separatorArgument.Expression, separatorKind, out arrayCharSeparator, out arrayStringSeparator, out var errorNode))
                 throw new CompilationException(errorNode, DiagnosticId.SyntaxNotSupported, "Only single-element constant separator arrays are supported for string.Split.");
@@ -366,11 +367,9 @@ internal partial class MethodConvert
 
         methodConvert.AccessSlot(OpCode.STLOC, strSlot);
         if (hasOptions)
-        {
             methodConvert.AccessSlot(OpCode.STLOC, optionsSlot);
-            if (hasCount)
-                methodConvert.AccessSlot(OpCode.STLOC, countSlot);
-        }
+        if (hasCount)
+            methodConvert.AccessSlot(OpCode.STLOC, countSlot);
         methodConvert.AccessSlot(OpCode.STLOC, separatorSlot);
 
         if (substituteArraySeparator)
@@ -391,7 +390,7 @@ internal partial class MethodConvert
         methodConvert.AccessSlot(OpCode.STLOC, strSlot);
         if (separatorKind == SplitSeparatorKind.Char && !substituteArraySeparator)
         {
-            var separatorConstant = TryGetArgument(arguments, 0, out var charSeparatorSyntax)
+            var separatorConstant = TryGetArgument(model, arguments, 0, out var charSeparatorSyntax)
                 ? model.GetConstantValue(charSeparatorSyntax.Expression)
                 : default;
             if (separatorConstant.HasValue && separatorConstant.Value is char constantChar)
@@ -412,6 +411,13 @@ internal partial class MethodConvert
             methodConvert.AccessSlot(OpCode.STLOC, separatorSlot);
         }
 
+        if (hasCount && TryGetArgument(model, arguments, countParameterIndex, out var countSyntax))
+        {
+            var countValue = model.GetConstantValue(countSyntax.Expression);
+            if (!countValue.HasValue || countValue.Value is not int countInt || countInt != int.MaxValue)
+                throw new CompilationException(countSyntax, DiagnosticId.SyntaxNotSupported, "Only the default count value is supported for string.Split.");
+        }
+
         if (!hasOptions)
         {
             methodConvert.AccessSlot(OpCode.LDLOC, separatorSlot);
@@ -421,7 +427,7 @@ internal partial class MethodConvert
         }
 
         bool removeEmptyEntries = false;
-        if (hasOptions && TryGetArgument(arguments, optionsParameterIndex, out var optionSyntax))
+        if (hasOptions && TryGetArgument(model, arguments, optionsParameterIndex, out var optionSyntax))
         {
             var constantValue = model.GetConstantValue(optionSyntax.Expression);
             if (!constantValue.HasValue)
@@ -441,13 +447,6 @@ internal partial class MethodConvert
             removeEmptyEntries = options.HasFlag(StringSplitOptions.RemoveEmptyEntries);
         }
 
-        if (hasCount && TryGetArgument(arguments, countParameterIndex, out var countSyntax))
-        {
-            var countValue = model.GetConstantValue(countSyntax.Expression);
-            if (!countValue.HasValue || countValue.Value is not int countInt || countInt != int.MaxValue)
-                throw new CompilationException(countSyntax, DiagnosticId.SyntaxNotSupported, "Only the default count value is supported for string.Split.");
-        }
-
         if (removeEmptyEntries)
             methodConvert.PushT();
         else
@@ -457,12 +456,20 @@ internal partial class MethodConvert
         methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
         methodConvert.CallContractMethod(NativeContract.StdLib.Hash, "stringSplit", 3, true);
 
-        static bool TryGetArgument(IReadOnlyList<SyntaxNode>? args, int index, out ArgumentSyntax argument)
+        static bool TryGetArgument(SemanticModel semanticModel, IReadOnlyList<SyntaxNode>? args, int index, out ArgumentSyntax argument)
         {
-            if (args is not null && index >= 0 && index < args.Count && args[index] is ArgumentSyntax argSyntax)
+            if (args is not null)
             {
-                argument = argSyntax;
-                return true;
+                foreach (SyntaxNode syntax in args)
+                {
+                    if (syntax is ArgumentSyntax argSyntax
+                        && semanticModel.GetOperation(argSyntax) is IArgumentOperation { Parameter: { } parameter }
+                        && parameter.Ordinal == index)
+                    {
+                        argument = argSyntax;
+                        return true;
+                    }
+                }
             }
             argument = null!;
             return false;
@@ -629,57 +636,50 @@ internal partial class MethodConvert
     /// <remarks>
     /// The native SUBSTR opcode raises a non-catchable engine fault for an out-of-range
     /// start or length, so a C# catch block would never observe the
-    /// <see cref="ArgumentOutOfRangeException"/> that .NET requires. The operands are
-    /// normalized to slots and checked (startIndex &gt;= 0, length &gt;= 0,
-    /// startIndex + length &lt;= size); a violation throws through the catchable THROW
-    /// path, mirroring the division guard. In-range calls keep the native lowering.
+    /// <see cref="ArgumentOutOfRangeException"/> that .NET requires.
     /// </remarks>
     private static void HandleStringSubstring(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
-        using var tempScope = methodConvert.PreserveAnonymousVariables();
-
         if (instanceExpression is not null)
             methodConvert.ConvertExpression(model, instanceExpression);
         if (arguments is not null)
             methodConvert.PrepareArgumentsForMethod(model, symbol, arguments, CallingConvention.StdCall);
 
+        using var tempScope = methodConvert.PreserveAnonymousVariables();
         byte lengthSlot = methodConvert.AddAnonymousVariable();
         byte startSlot = methodConvert.AddAnonymousVariable();
         byte sourceSlot = methodConvert.AddAnonymousVariable();
-        byte sizeSlot = methodConvert.AddAnonymousVariable();
-        methodConvert.AccessSlot(OpCode.STLOC, lengthSlot);       // [source, startIndex]
-        methodConvert.AccessSlot(OpCode.STLOC, startSlot);        // [source]
-        methodConvert.AccessSlot(OpCode.STLOC, sourceSlot);       // []
-        methodConvert.AccessSlot(OpCode.LDLOC, sourceSlot);
-        methodConvert.Size();
-        methodConvert.AccessSlot(OpCode.STLOC, sizeSlot);
+        methodConvert.StLoc(lengthSlot);       // [source, startIndex]
+        methodConvert.StLoc(startSlot);        // [source]
+        methodConvert.StLoc(sourceSlot);       // []
 
         JumpTarget startOk = new();
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
+        methodConvert.LdLoc(startSlot);
         methodConvert.Push(0);
         methodConvert.JumpIfGreaterOrEqual(startOk);
         EmitSubstringThrow(methodConvert, "startIndex");
         startOk.Instruction = methodConvert.Nop();
 
-        JumpTarget lengthOk = new();
-        methodConvert.AccessSlot(OpCode.LDLOC, lengthSlot);
+        JumpTarget lengthFailed = new();
+        methodConvert.LdLoc(lengthSlot);
         methodConvert.Push(0);
-        methodConvert.JumpIfGreaterOrEqual(lengthOk);
-        EmitSubstringThrow(methodConvert, "length");
-        lengthOk.Instruction = methodConvert.Nop();
+        methodConvert.JumpIfLess(lengthFailed);
 
         JumpTarget rangeOk = new();
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, lengthSlot);
+        methodConvert.LdLoc(sourceSlot);
+        methodConvert.Size();
+        methodConvert.LdLoc(startSlot);
+        methodConvert.LdLoc(lengthSlot);
         methodConvert.Add();
-        methodConvert.AccessSlot(OpCode.LDLOC, sizeSlot);
-        methodConvert.JumpIfLessOrEqual(rangeOk);
+        methodConvert.JumpIfGreaterOrEqual(rangeOk);               // size >= startIndex + length
+
+        lengthFailed.Instruction = methodConvert.Nop();
         EmitSubstringThrow(methodConvert, "length");
         rangeOk.Instruction = methodConvert.Nop();
 
-        methodConvert.AccessSlot(OpCode.LDLOC, sourceSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, startSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, lengthSlot);
+        methodConvert.LdLoc(sourceSlot);
+        methodConvert.LdLoc(startSlot);
+        methodConvert.LdLoc(lengthSlot);
         methodConvert.SubStr();
         methodConvert.ChangeType(StackItemType.ByteString);        // Convert to ByteString
     }
@@ -1797,44 +1797,62 @@ internal partial class MethodConvert
             methodConvert.ConvertExpression(model, instanceExpression);
 
         var stringIndex = methodConvert.AddAnonymousVariable();
-        var lengthIndex = methodConvert.AddAnonymousVariable();
-        var startIndex = methodConvert.AddAnonymousVariable();
         var endIndex = methodConvert.AddAnonymousVariable();
 
-        methodConvert.AccessSlot(OpCode.STLOC, stringIndex);       // Store string
-        InitStringLength(methodConvert, stringIndex, lengthIndex); // strLen = string.Length
-        InitStartIndex(methodConvert, startIndex);                 // startIndex = 0
-        InitEndIndex(methodConvert, endIndex, lengthIndex);        // endIndex = string.Length - 1
+        methodConvert.StLoc(stringIndex);       // Store string
+        methodConvert.LdLoc(stringIndex);
+        methodConvert.Dup();
+        methodConvert.Size();
+        methodConvert.StLoc(endIndex);          // [string, endIndex = string.Length]
+        methodConvert.Push0();                  // [string, start]
 
-        // Loop to trim leading whitespace
-        var loopStart = new JumpTarget();
-        var loopEnd = new JumpTarget();
-        loopStart.Instruction = methodConvert.Nop();                       // Loop start marker
-        CheckStartIndex(methodConvert, loopEnd, startIndex, lengthIndex);
-        PickCharStart(methodConvert, stringIndex, startIndex);             // Pick character to check
-        CheckIsWhiteSpaceByte(methodConvert, loopEnd);
-        MoveStartIndexAndLoop(methodConvert, loopStart, startIndex);
-        loopEnd.Instruction = methodConvert.Nop();                 // Loop end marker
+        // Keep start on the evaluation stack. Only the source and end are locals.
+        var loopLeft = new JumpTarget();
+        var leadingDoneTarget = new JumpTarget();
+        loopLeft.Instruction = methodConvert.Nop();                 // [start]
+        methodConvert.Dup();                                        // [start, start]
+        methodConvert.LdLoc(endIndex);                              // [start, start, end]
+        methodConvert.JumpIfGreaterOrEqual(leadingDoneTarget);      // [start]
+        methodConvert.LdLoc(stringIndex);                           // [start, source]
+        methodConvert.Over();                                       // [start, source, start]
+        methodConvert.PickItem();                                   // [start, byte]
+        methodConvert.Push(WhiteSpaceByteMask);
+        methodConvert.Swap();
+        methodConvert.ShR();
+        methodConvert.Push1();
+        methodConvert.And();
+        methodConvert.JumpIfFalse(leadingDoneTarget);               // [start]
+        methodConvert.Inc();                                        // [start + 1]
+        methodConvert.JumpAlways(loopLeft);
 
-        // Process trailing whitespace
-        var loopStart2 = new JumpTarget();
-        var loopEnd2 = new JumpTarget();
-        loopStart2.Instruction = methodConvert.Nop();                 // Second loop start
-        CheckEndIndex(methodConvert, loopEnd2, endIndex, startIndex);
-        PickCharEnd(methodConvert, stringIndex, endIndex);            // Pick character to check
-        CheckIsWhiteSpaceByte(methodConvert, loopEnd2);
-        MoveEndIndexAndLoop(methodConvert, loopStart2, endIndex);
-        loopEnd2.Instruction = methodConvert.Nop();                // Second loop end
+        leadingDoneTarget.Instruction = methodConvert.Nop();        // [start]
+        methodConvert.LdLoc(endIndex);                              // [start, end]
 
-        // Extract the trimmed substring
-        methodConvert.AccessSlot(OpCode.LDLOC, stringIndex);       // Load string
-        GetStartIndex(methodConvert, startIndex);                  // Get start position
-        GetEndIndex(methodConvert, endIndex);                      // Get end position
-        GetStartIndex(methodConvert, startIndex);                  // Get start for calculation
-        methodConvert.Sub();                                       // Calculate length
-        methodConvert.Inc();                                       // Increment for inclusive end
-        methodConvert.SubStr();                                    // Extract substring
-        methodConvert.ChangeType(StackItemType.ByteString);        // The SUBSTR result is a buffer, so add CONVERT opcode.
+        // Scan from the right while preserving both boundaries for SUBSTR.
+        var loopRight = new JumpTarget();
+        var trailingDoneTarget = new JumpTarget();
+        loopRight.Instruction = methodConvert.Nop();                // [start, end]
+        methodConvert.Dec();                                        // [start, end - 1]
+        methodConvert.Over();                                       // [start, end, start]
+        methodConvert.Over();                                       // [start, end, start, end]
+        methodConvert.JumpIfGreaterOrEqual(trailingDoneTarget);     // [start, end]
+        methodConvert.LdLoc(stringIndex);                           // [start, end, source]
+        methodConvert.Over();                                       // [start, end, source, end]
+        methodConvert.PickItem();                                   // [start, end, byte]
+        methodConvert.Push(WhiteSpaceByteMask);
+        methodConvert.Swap();
+        methodConvert.ShR();
+        methodConvert.Push1();
+        methodConvert.And();
+        methodConvert.JumpIfFalse(trailingDoneTarget);              // [start, end]
+        methodConvert.JumpAlways(loopRight);
+
+        trailingDoneTarget.Instruction = methodConvert.Nop();       // [string, start, end]
+        methodConvert.Over();                                       // [string, start, end, start]
+        methodConvert.Sub();                                        // [string, start, count - 1]
+        methodConvert.Inc();                                        // [string, start, count]
+        methodConvert.SubStr();
+        methodConvert.ChangeType(StackItemType.ByteString);
     }
 
     /// <summary>
@@ -1953,49 +1971,44 @@ internal partial class MethodConvert
             methodConvert.ConvertExpression(model, instanceExpression);
 
         var lengthIndex = methodConvert.AddAnonymousVariable();
-        var startIndex = methodConvert.AddAnonymousVariable();
+        var loopStart = new JumpTarget();
+        var loopEndTarget = new JumpTarget();
+        var unchangedTarget = new JumpTarget();
+        var endTarget = new JumpTarget();
         methodConvert.Dup();
         methodConvert.Size();
-        methodConvert.StLoc(lengthIndex);                          // [string]
-        methodConvert.Push0();
-        methodConvert.StLoc(startIndex);                           // [string]
+        methodConvert.Dup();
+        methodConvert.StLoc(lengthIndex);                 // [source]
+        methodConvert.JumpIfFalse(endTarget);             // [source]
+        methodConvert.Push0();                            // [source, start]
 
-        var sliceTarget = new JumpTarget();
-        var nonWhiteSpaceTarget = new JumpTarget();
-        var endTarget = new JumpTarget();
-
-        var loopStart = new JumpTarget();
-        loopStart.Instruction = methodConvert.Nop();
-        methodConvert.LdLoc(startIndex);                 // [string, index]
-        methodConvert.LdLoc(lengthIndex);                // [string, index, length]
-        methodConvert.JumpIfGreaterOrEqual(sliceTarget); // [string]
-        methodConvert.Dup();                             // [string, string]
-        methodConvert.LdLoc(startIndex);                 // [string, string, index]
-        methodConvert.PickItem();                        // [string, byte]
+        loopStart.Instruction = methodConvert.Nop();      // [source, start]
+        methodConvert.Over();                             // [source, start, source]
+        methodConvert.Over();                             // [source, start, source, start]
+        methodConvert.PickItem();                         // [source, start, byte]
         methodConvert.Push(WhiteSpaceByteMask);
         methodConvert.Swap();
         methodConvert.ShR();
         methodConvert.Push1();
         methodConvert.And();
-        methodConvert.JumpIfFalse(nonWhiteSpaceTarget); // [string]
-        methodConvert.LdLoc(startIndex);
-        methodConvert.Inc();
-        methodConvert.StLoc(startIndex);
-        methodConvert.JumpAlways(loopStart);
+        methodConvert.JumpIfFalse(loopEndTarget);         // [source, start]
+        methodConvert.Inc();                              // [source, start + 1]
+        methodConvert.Dup();                              // [source, start', start]
+        methodConvert.LdLoc(lengthIndex);                 // [source, start', start', length]
+        methodConvert.JumpIfLess(loopStart);          // [source, start']
 
-        nonWhiteSpaceTarget.Instruction = methodConvert.Nop();
-        methodConvert.LdLoc(startIndex);
-        methodConvert.JumpIfTrue(sliceTarget);  // [string]
-        methodConvert.JumpAlways(endTarget);
-
-        sliceTarget.Instruction = methodConvert.Nop();
-        methodConvert.LdLoc(lengthIndex);              // [string, length]
-        methodConvert.LdLoc(startIndex);               // [string, length, index]
-        methodConvert.Sub();                           // [string, length - index]
+        loopEndTarget.Instruction = methodConvert.Nop();  // [source, start]
+        methodConvert.Dup();                              // [source, start, start]
+        methodConvert.JumpIfFalse(unchangedTarget);       // [source, start]
+        methodConvert.LdLoc(lengthIndex);                 // [source, start, length]
+        methodConvert.Swap();
+        methodConvert.Sub();
         methodConvert.Right(null);
         methodConvert.ChangeType(StackItemType.ByteString);
         methodConvert.JumpAlways(endTarget);
 
+        unchangedTarget.Instruction = methodConvert.Nop(); // [source, 0]
+        methodConvert.Drop();
         endTarget.Instruction = methodConvert.Nop();
     }
 
@@ -2069,7 +2082,42 @@ internal partial class MethodConvert
     }
 
     private static void HandleStringTrimEnd(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
-        => HandleStringTrimEndInternal(methodConvert, model, symbol, instanceExpression, arguments, useTrimChar: false, constantTrimChar: null);
+    {
+        using var tempScope = methodConvert.PreserveAnonymousVariables();
+
+        if (instanceExpression is not null)
+            methodConvert.ConvertExpression(model, instanceExpression);
+
+        var stringIndex = methodConvert.AddAnonymousVariable();
+        methodConvert.Dup();                                        // [source, source]
+        methodConvert.StLoc(stringIndex);                           // [source]
+        methodConvert.Dup();                                        // [source, source]
+        methodConvert.Size();                                       // [source, length]
+
+        var loopStart = new JumpTarget();
+        var trimmedTarget = new JumpTarget();
+        var emptyTarget = new JumpTarget();
+        loopStart.Instruction = methodConvert.Nop();            // [source, count]
+        methodConvert.Dup();                                    // [source, count, count]
+        methodConvert.JumpIfFalse(emptyTarget);                 // [source, count]
+        methodConvert.Dec();                                    // [source, index]
+        methodConvert.LdLoc(stringIndex);                       // [source, index, source]
+        methodConvert.Over();                                   // [source, index, source, index]
+        methodConvert.PickItem();                               // [source, index, byte]
+        methodConvert.Push(WhiteSpaceByteMask);
+        methodConvert.Swap();
+        methodConvert.ShR();
+        methodConvert.Push1();
+        methodConvert.And();
+        methodConvert.JumpIfFalse(trimmedTarget);               // [source, index]
+        methodConvert.JumpAlways(loopStart);
+
+        trimmedTarget.Instruction = methodConvert.Nop();        // [source, index]
+        methodConvert.Inc();                                    // [source, count]
+        emptyTarget.Instruction = methodConvert.Nop();          // [source, 0]
+        methodConvert.Left(null);
+        methodConvert.ChangeType(StackItemType.ByteString);
+    }
 
     private static void HandleStringTrimEndChar(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {

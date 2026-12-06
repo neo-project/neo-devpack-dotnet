@@ -158,10 +158,8 @@ internal partial class MethodConvert
                     }
                     else
                     {
-                        // A struct's default is a struct whose fields are themselves default-initialized
-                        // (the same shape as new T()). Emitting NEWSTRUCT0 produced a zero-field struct that
-                        // faulted on any later field access.
-                        CreateObject(model, type);
+                        // Keep the struct's field layout without running field initializers.
+                        CreateDefaultStruct(type);
                     }
                 }
                 else

@@ -260,5 +260,31 @@ namespace Neo.Compiler.CSharp.TestContracts
             matrix[0, 1].amount = 7;
             return matrix[0, 0].amount + matrix[0, 1].amount;
         }
+
+        public static int ReadOutOfBounds()
+        {
+            var arr = new int[3] { 1, 2, 3 };
+            return arr[5];
+        }
+
+        public static int WriteOutOfBounds(int value)
+        {
+            var arr = new int[3] { 1, 2, 3 };
+            arr[5] = value;
+            return 0;
+        }
+
+        public static int ReadNegativeIndex()
+        {
+            var arr = new int[3] { 1, 2, 3 };
+            return arr[-1];
+        }
+
+        public static int WriteNegativeIndex(int value)
+        {
+            var arr = new int[3] { 1, 2, 3 };
+            arr[-1] = value;
+            return 0;
+        }
     }
 }
