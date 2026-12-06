@@ -104,6 +104,45 @@ namespace Neo.Compiler.CSharp.TestContracts
             return GetStringRangeReceiver()[GetRangeStart()..GetRangeEnd()];
         }
 
+        public static string TestStringFullRange(string value) => value[..];
+
+        public static int TestStringFullRangeLength(string value) => value[..].Length;
+
+        public static int TestStringRangeLength(string value, int start, int end) => value[start..end].Length;
+
+        public static int TestConstantRangeLength(byte[] value) => value[1..3].Length;
+
+        public static string TestConstantStringRange() => "abcdef"[1..3];
+
+        public static string TestConstantFromEndStringRange() => "abcdef"[^3..^1];
+
+        public static bool TestInvalidConstantStringRangeThrows()
+        {
+            try
+            {
+                _ = "abc"[2..1];
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        public static bool TestNullStringFullRangeThrows()
+        {
+            string? value = null;
+            try
+            {
+                _ = value![..];
+                return false;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         public static void TestNullLeftFromEndRangeEvaluationOrder()
         {
             byte[]? receiver = null;

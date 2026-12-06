@@ -125,7 +125,9 @@ namespace Neo.Compiler.CSharp.TestContracts
 
         public struct TestStruct
         {
-            public int Value;
+            public int Value = 7;
+
+            public TestStruct() { }
         }
 
         public enum TestEnum

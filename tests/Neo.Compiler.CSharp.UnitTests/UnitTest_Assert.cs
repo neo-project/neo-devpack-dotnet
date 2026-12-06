@@ -25,6 +25,13 @@ namespace Neo.Compiler.CSharp.UnitTests
     {
         private readonly JObject _debugInfo;
 
+        [TestMethod]
+        public void Test_NamedAssert()
+        {
+            Assert.AreEqual(true, Contract.TestNamedAssert(true));
+            Assert.ThrowsExactly<TestException>(() => Contract.TestNamedAssert(false));
+        }
+
         public UnitTest_Assert()
         {
             var contract = TestCleanup.EnsureArtifactUpToDateInternal(nameof(Contract_Assert));
