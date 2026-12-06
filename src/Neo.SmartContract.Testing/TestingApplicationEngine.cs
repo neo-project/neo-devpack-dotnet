@@ -209,7 +209,9 @@ namespace Neo.SmartContract.Testing
                     {
                         if (CurrentContext!.EvaluationStack.Count >= 2)
                         {
-                            BranchPath = Peek(0).GetInteger() > Peek(1).GetInteger();
+                            var x2 = Peek(0).GetInteger();
+                            var x1 = Peek(1).GetInteger();
+                            BranchPath = x1 > x2;
                         }
                         break;
                     }
@@ -218,7 +220,9 @@ namespace Neo.SmartContract.Testing
                     {
                         if (CurrentContext!.EvaluationStack.Count >= 2)
                         {
-                            BranchPath = Peek(0).GetInteger() >= Peek(1).GetInteger();
+                            var x2 = Peek(0).GetInteger();
+                            var x1 = Peek(1).GetInteger();
+                            BranchPath = x1 >= x2;
                         }
                         break;
                     }
@@ -227,7 +231,9 @@ namespace Neo.SmartContract.Testing
                     {
                         if (CurrentContext!.EvaluationStack.Count >= 2)
                         {
-                            BranchPath = Peek(0).GetInteger() < Peek(1).GetInteger();
+                            var x2 = Peek(0).GetInteger();
+                            var x1 = Peek(1).GetInteger();
+                            BranchPath = x1 < x2;
                         }
                         break;
                     }
@@ -236,7 +242,9 @@ namespace Neo.SmartContract.Testing
                     {
                         if (CurrentContext!.EvaluationStack.Count >= 2)
                         {
-                            BranchPath = Peek(0).GetInteger() <= Peek(1).GetInteger();
+                            var x2 = Peek(0).GetInteger();
+                            var x1 = Peek(1).GetInteger();
+                            BranchPath = x1 <= x2;
                         }
                         break;
                     }
