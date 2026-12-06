@@ -16,6 +16,15 @@ namespace Neo.Compiler.CSharp.TestContracts;
 
 public class Contract_Out : SmartContract.Framework.SmartContract
 {
+    public static int TestRefCapturedLocal()
+    {
+        int value = 5;
+        Func<int> read = () => value;
+        ref int alias = ref value;
+        alias += 3;
+        return read() * 10 + value;
+    }
+
     private sealed class Holder
     {
         public int Value;

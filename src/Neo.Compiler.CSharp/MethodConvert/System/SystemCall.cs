@@ -13,6 +13,7 @@ extern alias scfx;
 using System;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using System.Linq.Expressions;
 using Neo.VM;
 using System.Collections.Generic;
@@ -323,12 +324,16 @@ internal partial class MethodConvert
             JumpTarget continueExecution = new();
 
             byte conditionSlot = AddAnonymousVariable();
-            ConvertExpression(model, ExtractExpression(arguments![0]));
-            AccessSlot(OpCode.STLOC, conditionSlot);
-
             byte messageSlot = AddAnonymousVariable();
-            ConvertExpression(model, ExtractExpression(arguments[1]));
-            AccessSlot(OpCode.STLOC, messageSlot);
+            foreach (SyntaxNode argument in arguments!)
+            {
+                if (model.GetOperation(argument) is not IArgumentOperation { Parameter: { } parameter }
+                    || parameter.Ordinal is < 0 or > 1)
+                    throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unable to bind Assert argument.");
+
+                ConvertExpression(model, ExtractExpression(argument));
+                AccessSlot(OpCode.STLOC, parameter.Ordinal == 0 ? conditionSlot : messageSlot);
+            }
 
             AccessSlot(OpCode.LDLOC, conditionSlot);
             Jump(OpCode.JMPIF_L, continueExecution);
