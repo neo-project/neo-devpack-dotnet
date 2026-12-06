@@ -11,6 +11,7 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
+using Neo.SmartContract.Testing.Exceptions;
 using System.Numerics;
 
 namespace Neo.Compiler.CSharp.UnitTests
@@ -33,7 +34,7 @@ namespace Neo.Compiler.CSharp.UnitTests
         [TestMethod]
         public void IfNull()
         {
-            Assert.IsFalse(Contract.IfNull(null));
+            Assert.ThrowsExactly<TestException>(() => Contract.IfNull(null));
         }
 
         [TestMethod]

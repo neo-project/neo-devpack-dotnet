@@ -15,6 +15,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
+using Neo.VM.Types;
 
 namespace Neo.Compiler;
 
@@ -107,6 +108,8 @@ internal partial class MethodConvert
             sType = sEnum.EnumUnderlyingType;
         if (tType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } tEnum)
             tType = tEnum.EnumUnderlyingType;
+        if (sType.SpecialType == SpecialType.System_Object)
+            GuardObjectCast(tType, IsNullableValueType(model.GetTypeInfo(expression.Type).Type));
         switch ((sType.Name, tType.Name))
         {
             case ("ByteString", "ECPoint"):
@@ -213,6 +216,57 @@ internal partial class MethodConvert
 
         if (nullableEnd is not null)
             nullableEnd.Instruction = AddInstruction(OpCode.NOP);
+    }
+
+    private void GuardObjectCast(ITypeSymbol targetType, bool nullableTarget)
+    {
+        bool integer = targetType.Name is "SByte" or "Byte" or "Int16" or "UInt16" or "Int32" or "UInt32" or "Int64" or "UInt64" or "Char" or "BigInteger";
+        bool boolean = targetType.SpecialType == SpecialType.System_Boolean;
+        int byteLength = targetType.Name switch
+        {
+            "UInt160" => 20,
+            "UInt256" => 32,
+            "ECPoint" => 33,
+            _ => 0
+        };
+        if (!integer && !boolean && byteLength == 0) return;
+
+        // A nullable value may be unboxed from null; reference casts may also retain null.
+        JumpTarget? nullTarget = null;
+        if (nullableTarget || targetType.IsReferenceType)
+        {
+            nullTarget = new JumpTarget();
+            Dup();
+            AddInstruction(OpCode.ISNULL);
+            Jump(OpCode.JMPIF_L, nullTarget);
+        }
+
+        Dup();
+        IsType(integer ? StackItemType.Integer : boolean ? StackItemType.Boolean : StackItemType.ByteString);
+        JumpTarget typeMatches = new();
+        Jump(OpCode.JMPIF_L, typeMatches);
+        Throw();
+        typeMatches.Instruction = Nop();
+
+        if (integer && targetType.Name != "BigInteger")
+        {
+            _checkedStack.Push(true);
+            try { EnsureIntegerInRange(targetType); }
+            finally { _checkedStack.Pop(); }
+        }
+        else if (byteLength != 0)
+        {
+            Dup();
+            Size();
+            Push(byteLength);
+            JumpTarget lengthMatches = new();
+            Jump(OpCode.JMPEQ_L, lengthMatches);
+            Throw();
+            lengthMatches.Instruction = Nop();
+        }
+
+        if (nullTarget is not null)
+            nullTarget.Instruction = Nop();
     }
 
     private void ConvertMethodBackedCast(SemanticModel model, ExpressionSyntax operand,
