@@ -124,6 +124,43 @@ public class CoverletBranchTests
         finally { File.Delete(path); }
     }
 
+    [TestMethod]
+    [DataRow(OpCode.JMPGT)]
+    [DataRow(OpCode.JMPGT_L)]
+    [DataRow(OpCode.JMPGE)]
+    [DataRow(OpCode.JMPGE_L)]
+    [DataRow(OpCode.JMPLT)]
+    [DataRow(OpCode.JMPLT_L)]
+    [DataRow(OpCode.JMPLE)]
+    [DataRow(OpCode.JMPLE_L)]
+    public void InequalityJumpCoverageMatchesActualVmBranchDirection(OpCode opCode)
+    {
+        bool isLong = opCode is OpCode.JMPGT_L or OpCode.JMPGE_L or OpCode.JMPLT_L or OpCode.JMPLE_L;
+        foreach (var (x1, x2) in new[] { (10, 5), (5, 5), (1, 5) })
+        {
+            using var sb = new ScriptBuilder();
+            sb.EmitPush(x1);
+            sb.EmitPush(x2);
+            // Jump over PUSH0 (1 byte) + RET (1 byte) = +4 (short) or +7 (long)
+            if (isLong)
+                sb.Emit(opCode, BitConverter.GetBytes(7));
+            else
+                sb.Emit(opCode, new byte[] { 4 });
+            sb.Emit(OpCode.PUSH0);
+            sb.Emit(OpCode.RET);
+            sb.Emit(OpCode.PUSH1);
+            sb.Emit(OpCode.RET);
+
+            byte[] script = sb.ToArray();
+            var engine = new TestEngine(true);
+            bool jumpTaken = engine.Execute(script).GetBoolean();
+
+            var branch = engine.Coverage[script.ToScriptHash()].Branches.Single();
+            Assert.AreEqual(jumpTaken ? 1 : 0, branch.HitsPath1, $"{opCode}({x1}, {x2}) HitsPath1 mismatch");
+            Assert.AreEqual(jumpTaken ? 0 : 1, branch.HitsPath2, $"{opCode}({x1}, {x2}) HitsPath2 mismatch");
+        }
+    }
+
     private static NeoDebugInfo.SequencePoint Point(int address, int document, int line) => new(address, document, (line, 1), (line, 5));
     private static NeoDebugInfo Info(NeoDebugInfo.SequencePoint[] points, int end = 7) =>
         new(UInt160.Zero, "", ["Contract.cs"], [new("0", "Contract", "run", (0, end), [], points)]);
