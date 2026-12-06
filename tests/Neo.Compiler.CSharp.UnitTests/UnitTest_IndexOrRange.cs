@@ -10,8 +10,10 @@
 // modifications are permitted.
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Optimizer;
 using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Exceptions;
+using Neo.VM;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -95,6 +97,19 @@ namespace Neo.Compiler.CSharp.UnitTests
         {
             Assert.AreEqual("234", Contract.TestStringRangeEvaluationOrder());
             AssertLogs("string receiver", "start", "end");
+        }
+
+        [TestMethod]
+        public void Test_StringRangeFastPaths()
+        {
+            Assert.AreEqual("12345", Contract.TestStringFullRange("12345"));
+            Assert.AreEqual(new BigInteger(5), Contract.TestStringFullRangeLength("12345"));
+            Assert.AreEqual(new BigInteger(2), Contract.TestStringRangeLength("12345", 1, 3));
+            Assert.AreEqual(new BigInteger(2), Contract.TestConstantRangeLength([1, 2, 3, 4]));
+            Assert.AreEqual("bc", Contract.TestConstantStringRange());
+            Assert.AreEqual("de", Contract.TestConstantFromEndStringRange());
+            Assert.IsTrue(Contract.TestInvalidConstantStringRangeThrows());
+            Assert.IsTrue(Contract.TestNullStringFullRangeThrows());
         }
 
         [TestMethod]

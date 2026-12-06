@@ -19,6 +19,24 @@ namespace Neo.Compiler.CSharp.UnitTests
     public class UnitTest_CheckedUnchecked : DebugAndTestBase<Contract_CheckedUnchecked>
     {
         [TestMethod]
+        public void TestUnboxUnsignedValues()
+        {
+            Assert.AreEqual(42, Contract.UnboxUInt(42));
+            Assert.ThrowsExactly<TestException>(() => Contract.UnboxUInt(-1));
+            Assert.ThrowsExactly<TestException>(() => Contract.UnboxUInt((ulong)uint.MaxValue + 1));
+            Assert.AreEqual(42, Contract.UnboxULong(42));
+            Assert.ThrowsExactly<TestException>(() => Contract.UnboxULong(-1));
+        }
+
+        [TestMethod]
+        public void TestUnboxUInt160Length()
+        {
+            Assert.AreEqual(true, Contract.UnboxUInt160(Neo.UInt160.Parse("0x0000000000000000000000000000000000000001")));
+            Assert.ThrowsExactly<TestException>(() => Contract.UnboxUInt160(new byte[1]));
+            Assert.ThrowsExactly<TestException>(() => Contract.UnboxUInt160(new byte[21]));
+        }
+
+        [TestMethod]
         public void TestAddChecked()
         {
             Assert.ThrowsExactly<TestException>(() => Contract.AddChecked(int.MaxValue, 1));
