@@ -3,5 +3,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_AssertInCatch#1": 271645,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_AssertInFinally#1": 271379,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_AssertInFunction#1": 271059,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_AssertInTry#1": 271228
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_AssertInTry#1": 271228,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_NamedAssert#1": 270861,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Assert.Test_NamedAssert#2": 270829
 }

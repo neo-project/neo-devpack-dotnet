@@ -13,7 +13,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
-using Neo.VM.Types;
 
 namespace Neo.Compiler
 {
@@ -94,14 +93,12 @@ namespace Neo.Compiler
             if (!IsPreEvaluatedInstanceExpression(syntax, out var _) &&
                 syntax is BinaryExpressionSyntax expr && expr.Kind() == syntaxKind)
             {
-                if (HasNullableOperand(model, expr)) return false;
-
-                var type = model.GetTypeInfo(expr).Type!.GetStackItemType();
-                if (type != StackItemType.Integer && type != StackItemType.Boolean) return false;
+                if (model.GetSymbolInfo(expr).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
+                    return false;
 
                 var leftIs0 = TryGetIntegerConstant(model, expr.Left, out var left) && left.IsZero;
                 var rightIs0 = TryGetIntegerConstant(model, expr.Right, out var right) && right.IsZero;
-                if (leftIs0 || rightIs0)
+                if ((leftIs0 || rightIs0) && IsIntegerBinaryOperator(model, expr))
                 {
                     ConvertExpression(model, leftIs0 ? expr.Right : expr.Left);
                     return true;
@@ -109,7 +106,7 @@ namespace Neo.Compiler
 
                 var leftIsFalse = TryGetBoolConstant(model, expr.Left, out bool leftBool) && !leftBool;
                 var rightIsFalse = TryGetBoolConstant(model, expr.Right, out bool rightBool) && !rightBool;
-                if (leftIsFalse || rightIsFalse)
+                if ((leftIsFalse || rightIsFalse) && IsBoolBinaryOperator(model, expr))
                 {
                     ConvertExpression(model, leftIsFalse ? expr.Right : expr.Left);
                     return true;
