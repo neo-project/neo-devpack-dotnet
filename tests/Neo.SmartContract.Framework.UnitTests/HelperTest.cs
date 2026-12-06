@@ -111,6 +111,15 @@ namespace Neo.SmartContract.Framework.UnitTests
         }
 
         [TestMethod]
+        public void Test_ByteToByteArrayRemainsMutable()
+        {
+            // The result must stay a mutable Buffer, as before this method was fixed, so contracts
+            // that write into the returned array keep working.
+            CollectionAssert.AreEqual(new byte[] { 0x2A }, Contract.TestByteToByteArrayMutation(0x01));
+            CollectionAssert.AreEqual(new byte[] { 0x2A, 0x00 }, Contract.TestByteToByteArrayMutation(200));
+        }
+
+        [TestMethod]
         public void Test_Reverse()
         {
             CollectionAssert.AreEqual(new byte[] { 0x03, 0x02, 0x01 }, Contract.TestReverse());
