@@ -406,11 +406,11 @@ internal partial class MethodConvert
         }
 
         if (symbol.Name == "Equals" && symbol.ContainingType.SpecialType == SpecialType.System_ValueType
-            && instanceExpression is not null && arguments is [ArgumentSyntax argument]
+            && instanceExpression is not null && arguments is [ArgumentSyntax equalsArgument]
             && model.GetTypeInfo(instanceExpression).Type is INamedTypeSymbol { IsTupleType: false } structType
             && structType.IsStructArray())
         {
-            HandleStructEquals(this, model, symbol, instanceExpression, argument, structType);
+            HandleStructEquals(this, model, symbol, instanceExpression, equalsArgument, structType);
             return true;
         }
 

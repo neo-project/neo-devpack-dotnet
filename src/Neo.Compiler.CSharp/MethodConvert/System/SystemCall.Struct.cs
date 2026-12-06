@@ -27,8 +27,9 @@ internal partial class MethodConvert
     /// <remarks>
     /// .NET compares the instance fields one by one. That is reproduced for fields whose NeoVM
     /// comparison is exact: integers and enums (NUMEQUAL), bool and string (EQUAL, as for <c>==</c>),
-    /// and nested structs of these. Other field types, and an argument whose static type is not the
-    /// same struct (NeoVM cannot tell struct types apart at runtime), still report NC1002.
+    /// and nested structs of these. Other field types, nested structs that override
+    /// <c>Equals(object)</c> (.NET calls that override for the field), and an argument whose static
+    /// type is not the same struct (NeoVM cannot tell struct types apart at runtime), still report NC1002.
     /// </remarks>
     private static void HandleStructEquals(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax instanceExpression, ArgumentSyntax argument, INamedTypeSymbol structType)
@@ -39,7 +40,7 @@ internal partial class MethodConvert
                 $"Unsupported value type method: {symbol} with a {argumentType?.ToString() ?? "null"} argument. Only arguments of the same struct type are supported.");
         if (!IsStructEqualsSupported(structType))
             throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod,
-                $"Unsupported value type method: {symbol} on {structType}. Only structs whose fields are integers, enums, bool, string or such structs are supported.");
+                $"Unsupported value type method: {symbol} on {structType}. Only structs whose fields are integers, enums, bool, string or such structs without an Equals override are supported.");
 
         methodConvert.ConvertExpression(model, instanceExpression);
         methodConvert.PrepareArgumentsForMethod(model, symbol, [argument], CallingConvention.StdCall);
@@ -49,11 +50,17 @@ internal partial class MethodConvert
     private static bool IsStructEqualsSupported(ITypeSymbol type) => type switch
     {
         INamedTypeSymbol { IsTupleType: true } => false,
-        _ when type.IsStructArray() => type.GetFields().All(f => IsStructEqualsSupported(f.Type)),
+        _ when type.IsStructArray() => type.GetFields().All(f => !OverridesObjectEquals(f.Type) && IsStructEqualsSupported(f.Type)),
         { TypeKind: TypeKind.Enum } => true,
         { SpecialType: SpecialType.System_Boolean or SpecialType.System_String } => true,
         _ => type.GetStackItemType() == StackItemType.Integer
     };
+
+    // ValueType.Equals compares a nested struct field through its Equals(object) override,
+    // which the field-by-field comparison below would not reproduce.
+    private static bool OverridesObjectEquals(ITypeSymbol type) =>
+        type.IsStructArray() && type.GetMembers(nameof(Equals)).OfType<IMethodSymbol>().Any(m =>
+            m.IsOverride && m.Parameters is [{ Type.SpecialType: SpecialType.System_Object }]);
 
     /// <summary>
     /// Compares the two structs on top of the stack field by field.
