@@ -53,7 +53,7 @@
   "Neo.SmartContract.Framework.UnitTests.HelperTest.TestToBigInteger#1": 270655,
   "Neo.SmartContract.Framework.UnitTests.HelperTest.TestToBigInteger#2": 270673,
   "Neo.SmartContract.Framework.UnitTests.HelperTest.TestToBigInteger#3": 270673,
-  "Neo.SmartContract.Framework.UnitTests.HelperTest.Test_ByteToByteArray#1": 270908,
+  "Neo.SmartContract.Framework.UnitTests.HelperTest.Test_ByteToByteArray#1": 270858,
   "Neo.SmartContract.Framework.UnitTests.HelperTest.Test_ByteToByteArray#2": 270760,
   "Neo.SmartContract.Framework.UnitTests.HelperTest.Test_ByteToByteArray#3": 270778,
   "Neo.SmartContract.Framework.UnitTests.HelperTest.Test_ByteToByteArray#4": 270780,

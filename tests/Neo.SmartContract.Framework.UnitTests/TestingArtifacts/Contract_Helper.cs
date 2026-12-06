@@ -18,7 +18,7 @@ public abstract class Contract_Helper(Neo.SmartContract.Testing.SmartContractIni
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHA7znO4OTpJcbCoGp54UQN2G/OrARhdG9pAQABBQAA/XcBDAYKCwwNDg9AVwIBeHAMDFVULUVSUk9SLTEyM3FoJARp4BVAVwABeNshQFcAAnh5s0BXAAJ4ebRAVwADeHl6pUBXAAJ5eDQDQFcAAngPeaZAVwADeHl6pkBXAAF42yhK2CYFRRBA2yFAVwABeDcAAEBXAAF4OUBXAAF4SiQGRQwBANswQFcBAAwDAQID2zBK0XBoQFcAAXhKJAZFDAEAEY1AVwIADAtoZWxsbyB3b3JsZHBo2zBxaUBXAwAMAwECA9swcAwDBAUG2zBxaGmLcmpAVwIADAMBAgPbMHBoERGMcWlAVwIADAMBAgPbMHBoEo1xaUBXAgAMAwECA9swcGgSjnFpQAwUAQIDBAUGBwgJCgsMDQ4PqrvM3e5AVwABeErKEbY5QFcAAXhKyhG2OUBXAAF4SgCAAYAAuzlAVwABeEoAgAEAAbs5SgB/MgYBAAGfQFcAAXhKAIABAAG7OUoAfzIGAQABn0BXAAF4SgCAAYAAuzlAU4p6mg==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHA7znO4OTpJcbCoGp54UQN2G/OrARhdG9pAQABBQAA/XcBDAYKCwwNDg9AVwIBeHAMDFVULUVSUk9SLTEyM3FoJARp4BVAVwABeNshQFcAAnh5s0BXAAJ4ebRAVwADeHl6pUBXAAJ5eDQDQFcAAngPeaZAVwADeHl6pkBXAAF42yhK2CYFRRBA2yFAVwABeDcAAEBXAAF4OUBXAAF4SiQGRQwBANsoQFcBAAwDAQID2zBK0XBoQFcAAXhKJAZFDAEAEY1AVwIADAtoZWxsbyB3b3JsZHBo2zBxaUBXAwAMAwECA9swcAwDBAUG2zBxaGmLcmpAVwIADAMBAgPbMHBoERGMcWlAVwIADAMBAgPbMHBoEo1xaUBXAgAMAwECA9swcGgSjnFpQAwUAQIDBAUGBwgJCgsMDQ4PqrvM3e5AVwABeErKEbY5QFcAAXhKyhG2OUBXAAF4SgCAAYAAuzlAVwABeEoAgAEAAbs5SgB/MgYBAAGfQFcAAXhKAIABAAG7OUoAfzIGAQABn0BXAAF4SgCAAYAAuzlAX81njw==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -237,14 +237,14 @@ public abstract class Contract_Helper(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwABeEokBkUMAQDbMEA=
+    /// Script: VwABeEokBkUMAQDbKEA=
     /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
     /// JMPIF 06 [2 datoshi]
     /// DROP [2 datoshi]
     /// PUSHDATA1 00 [8 datoshi]
-    /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// CONVERT 28 'ByteString' [8192 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testByteToByteArray")]
