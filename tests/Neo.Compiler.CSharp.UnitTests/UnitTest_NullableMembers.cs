@@ -43,6 +43,8 @@ public class UnitTest_NullableMembers
 
                 private static Point? MakePoint(bool has) => has ? new Point { X = 3, Y = 4 } : null;
 
+                private static T OrDefault<T>(T? value) where T : struct => value.GetValueOrDefault();
+
                 [DisplayName("enumHasValue")]
                 public static bool EnumHasValue(bool has) => MakeColor(has).HasValue;
 
@@ -120,6 +122,18 @@ public class UnitTest_NullableMembers
                     int result = value.GetValueOrDefault(++calls);
                     return result * 10 + calls;
                 }
+
+                [DisplayName("genericIntOrDefault")]
+                public static int GenericIntOrDefault(bool has) => OrDefault(has ? 4 : (int?)null);
+
+                [DisplayName("genericBoolOrDefault")]
+                public static bool GenericBoolOrDefault(bool has) => OrDefault(has ? true : (bool?)null);
+
+                [DisplayName("genericEnumOrDefault")]
+                public static int GenericEnumOrDefault(bool has) => (int)OrDefault(MakeColor(has));
+
+                [DisplayName("genericPointOrDefault")]
+                public static int GenericPointOrDefault(bool has) => OrDefault(MakePoint(has)).Y;
             }
             """;
 
@@ -160,6 +174,15 @@ public class UnitTest_NullableMembers
         Assert.IsFalse(contract.BoolOrTrue(true));
         Assert.IsTrue(contract.BoolOrTrue(false));
         Assert.AreEqual(11, (int)contract.DefaultArgumentIsEvaluated()!);
+
+        Assert.AreEqual(4, (int)contract.GenericIntOrDefault(true)!);
+        Assert.AreEqual(0, (int?)contract.GenericIntOrDefault(false));
+        Assert.IsTrue(contract.GenericBoolOrDefault(true));
+        Assert.AreEqual(false, contract.GenericBoolOrDefault(false));
+        Assert.AreEqual(6, (int)contract.GenericEnumOrDefault(true)!);
+        Assert.AreEqual(0, (int?)contract.GenericEnumOrDefault(false));
+        Assert.AreEqual(4, (int)contract.GenericPointOrDefault(true)!);
+        Assert.AreEqual(0, (int?)contract.GenericPointOrDefault(false));
     }
 
     public abstract class NullableMembersContract(SmartContractInitialize initialize)
@@ -206,5 +229,17 @@ public class UnitTest_NullableMembers
 
         [DisplayName("defaultArgumentIsEvaluated")]
         public abstract BigInteger? DefaultArgumentIsEvaluated();
+
+        [DisplayName("genericIntOrDefault")]
+        public abstract BigInteger? GenericIntOrDefault(bool? has);
+
+        [DisplayName("genericBoolOrDefault")]
+        public abstract bool? GenericBoolOrDefault(bool? has);
+
+        [DisplayName("genericEnumOrDefault")]
+        public abstract BigInteger? GenericEnumOrDefault(bool? has);
+
+        [DisplayName("genericPointOrDefault")]
+        public abstract BigInteger? GenericPointOrDefault(bool? has);
     }
 }
