@@ -409,7 +409,8 @@ internal partial class MethodConvert
         switch (symbol.ContainingType.SpecialType)
         {
             case SpecialType.System_Boolean:
-                methodConvert.ChangeType(VM.Types.StackItemType.Integer);
+                methodConvert.Push0();
+                methodConvert.Add();
                 break;
             case SpecialType.System_Char:
                 methodConvert.Dup();
