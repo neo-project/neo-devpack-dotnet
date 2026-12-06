@@ -4,7 +4,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignment#1": 280638,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignmentAppliesOutConversion#1": 276415,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignmentOnElement#1": 280353,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_EqualityUsesOperatorBody#1": 274957,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_EqualityUsesOperatorBody#1": 282190,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ExplicitConversionCallsOperator#1": 273628,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ImplicitConversionCallsOperator#1": 274514,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_IncrementDecrement#1": 282117,
