@@ -15,6 +15,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.SmartContract.Native;
 using Neo.VM;
 using Neo.VM.Types;
@@ -345,8 +346,8 @@ internal partial class MethodConvert
             if (arguments is null)
                 throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unable to analyze separator array for string.Split.");
 
-            var separatorArgument = arguments[0] as ArgumentSyntax
-                ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported argument syntax for string.Split separator.");
+            if (!TryGetArgument(model, arguments, 0, out var separatorArgument))
+                throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported argument syntax for string.Split separator.");
 
             if (!TryExtractSingleSeparator(model, separatorArgument.Expression, separatorKind, out arrayCharSeparator, out arrayStringSeparator, out var errorNode))
                 throw new CompilationException(errorNode, DiagnosticId.SyntaxNotSupported, "Only single-element constant separator arrays are supported for string.Split.");
@@ -366,11 +367,9 @@ internal partial class MethodConvert
 
         methodConvert.AccessSlot(OpCode.STLOC, strSlot);
         if (hasOptions)
-        {
             methodConvert.AccessSlot(OpCode.STLOC, optionsSlot);
-            if (hasCount)
-                methodConvert.AccessSlot(OpCode.STLOC, countSlot);
-        }
+        if (hasCount)
+            methodConvert.AccessSlot(OpCode.STLOC, countSlot);
         methodConvert.AccessSlot(OpCode.STLOC, separatorSlot);
 
         if (substituteArraySeparator)
@@ -391,7 +390,7 @@ internal partial class MethodConvert
         methodConvert.AccessSlot(OpCode.STLOC, strSlot);
         if (separatorKind == SplitSeparatorKind.Char && !substituteArraySeparator)
         {
-            var separatorConstant = TryGetArgument(arguments, 0, out var charSeparatorSyntax)
+            var separatorConstant = TryGetArgument(model, arguments, 0, out var charSeparatorSyntax)
                 ? model.GetConstantValue(charSeparatorSyntax.Expression)
                 : default;
             if (separatorConstant.HasValue && separatorConstant.Value is char constantChar)
@@ -412,6 +411,13 @@ internal partial class MethodConvert
             methodConvert.AccessSlot(OpCode.STLOC, separatorSlot);
         }
 
+        if (hasCount && TryGetArgument(model, arguments, countParameterIndex, out var countSyntax))
+        {
+            var countValue = model.GetConstantValue(countSyntax.Expression);
+            if (!countValue.HasValue || countValue.Value is not int countInt || countInt != int.MaxValue)
+                throw new CompilationException(countSyntax, DiagnosticId.SyntaxNotSupported, "Only the default count value is supported for string.Split.");
+        }
+
         if (!hasOptions)
         {
             methodConvert.AccessSlot(OpCode.LDLOC, separatorSlot);
@@ -421,7 +427,7 @@ internal partial class MethodConvert
         }
 
         bool removeEmptyEntries = false;
-        if (hasOptions && TryGetArgument(arguments, optionsParameterIndex, out var optionSyntax))
+        if (hasOptions && TryGetArgument(model, arguments, optionsParameterIndex, out var optionSyntax))
         {
             var constantValue = model.GetConstantValue(optionSyntax.Expression);
             if (!constantValue.HasValue)
@@ -441,13 +447,6 @@ internal partial class MethodConvert
             removeEmptyEntries = options.HasFlag(StringSplitOptions.RemoveEmptyEntries);
         }
 
-        if (hasCount && TryGetArgument(arguments, countParameterIndex, out var countSyntax))
-        {
-            var countValue = model.GetConstantValue(countSyntax.Expression);
-            if (!countValue.HasValue || countValue.Value is not int countInt || countInt != int.MaxValue)
-                throw new CompilationException(countSyntax, DiagnosticId.SyntaxNotSupported, "Only the default count value is supported for string.Split.");
-        }
-
         if (removeEmptyEntries)
             methodConvert.PushT();
         else
@@ -457,12 +456,20 @@ internal partial class MethodConvert
         methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
         methodConvert.CallContractMethod(NativeContract.StdLib.Hash, "stringSplit", 3, true);
 
-        static bool TryGetArgument(IReadOnlyList<SyntaxNode>? args, int index, out ArgumentSyntax argument)
+        static bool TryGetArgument(SemanticModel semanticModel, IReadOnlyList<SyntaxNode>? args, int index, out ArgumentSyntax argument)
         {
-            if (args is not null && index >= 0 && index < args.Count && args[index] is ArgumentSyntax argSyntax)
+            if (args is not null)
             {
-                argument = argSyntax;
-                return true;
+                foreach (SyntaxNode syntax in args)
+                {
+                    if (syntax is ArgumentSyntax argSyntax
+                        && semanticModel.GetOperation(argSyntax) is IArgumentOperation { Parameter: { } parameter }
+                        && parameter.Ordinal == index)
+                    {
+                        argument = argSyntax;
+                        return true;
+                    }
+                }
             }
             argument = null!;
             return false;

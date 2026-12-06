@@ -3,5 +3,5 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_ByteArrayAssignment.Test_ByteArrayAssignmentDynamic#1": 271290,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_ByteArrayAssignment.Test_ByteArrayAssignmentOutOfBounds#1": 271090,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_ByteArrayAssignment.Test_ByteArrayAssignmentOverflow#1": 271200,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_ByteArrayAssignment.Test_ByteArrayAssignmentWrongCasting#1": 270916
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_ByteArrayAssignment.Test_ByteArrayAssignmentWrongCasting#1": 271003
 }
