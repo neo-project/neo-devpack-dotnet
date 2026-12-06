@@ -20,8 +20,9 @@ The inherited `Equals` of a struct declared in the contract is supported when
 the argument has the same struct type and every instance field is an integer,
 an enum, a `bool`, a `string`, or a struct of these. The fields are compared one
 by one, with the .NET result. Other field types (nullable values, tuples,
-classes, `object`) and an argument typed as `object` or as the nullable struct
-report `NC1002`. `GetHashCode` on structs still reports `NC1002`.
+classes, `object`, and nested structs that override `Equals(object)`, which .NET
+would call for that field) and an argument typed as `object` or as the nullable
+struct report `NC1002`. `GetHashCode` on structs still reports `NC1002`.
 
 ## Exception handling
 
