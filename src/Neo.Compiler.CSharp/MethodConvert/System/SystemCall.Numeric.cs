@@ -396,4 +396,42 @@ internal partial class MethodConvert
         EmitSignedRotateResult(methodConvert, bitWidth);
     }
 
+    /// <summary>
+    /// Emits the .NET GetHashCode result of a bool, char or fixed-width integer. These hashes are
+    /// deterministic in .NET: bool is 1 or 0, char is c | (c &lt;&lt; 16), types up to 32 bits hash to
+    /// their value (reinterpreted as int for uint), and 64-bit types to (int)v ^ (int)(v &gt;&gt; 32).
+    /// </summary>
+    private static void HandlePrimitiveGetHashCode(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
+    {
+        if (instanceExpression is not null)
+            methodConvert.ConvertExpression(model, instanceExpression);
+
+        switch (symbol.ContainingType.SpecialType)
+        {
+            case SpecialType.System_Boolean:
+                methodConvert.Push0();
+                methodConvert.Add();
+                break;
+            case SpecialType.System_Char:
+                methodConvert.Dup();
+                methodConvert.Push(16);
+                methodConvert.ShL();
+                methodConvert.Or();
+                EmitSignedRotateResult(methodConvert, 32);
+                break;
+            case SpecialType.System_UInt32:
+                EmitSignedRotateResult(methodConvert, 32);
+                break;
+            case SpecialType.System_Int64:
+            case SpecialType.System_UInt64:
+                methodConvert.Dup();
+                methodConvert.Push(32);
+                methodConvert.ShR();
+                methodConvert.Xor();
+                methodConvert.Push(uint.MaxValue);
+                methodConvert.And();
+                EmitSignedRotateResult(methodConvert, 32);
+                break;
+        }
+    }
 }
