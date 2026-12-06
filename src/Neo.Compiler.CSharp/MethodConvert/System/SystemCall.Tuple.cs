@@ -15,7 +15,6 @@ using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
-using Neo.VM.Types;
 
 namespace Neo.Compiler;
 
@@ -47,7 +46,9 @@ internal partial class MethodConvert
         INamedTypeSymbol { IsTupleType: true } tuple => tuple.TupleElements.All(e => IsTupleEqualsSupported(e.Type)),
         { TypeKind: TypeKind.Enum } => true,
         { SpecialType: SpecialType.System_Boolean or SpecialType.System_String } => true,
-        _ => type.GetStackItemType() == StackItemType.Integer
+        // GetStackItemType() matches BigInteger by name, which a user struct can share.
+        { SpecialType: >= SpecialType.System_Char and <= SpecialType.System_UInt64 } => true,
+        _ => type.ToString() == "System.Numerics.BigInteger"
     };
 
     /// <summary>
