@@ -960,7 +960,9 @@ internal partial class MethodConvert
                 EmitIf(() => { Dup(); IsNull(); }, () => Throw());
                 return true;
             case ("GetValueOrDefault", 0):
-                EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(symbol.ContainingType.TypeArguments[0]); });
+                // In a generic method T is a type parameter; its default depends on the type argument.
+                ITypeSymbol valueType = ResolveTypeParameters(model, symbol.ContainingType.TypeArguments[0]);
+                EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(valueType); });
                 return true;
             default:
                 PrepareArgumentsForMethod(model, symbol, arguments!);
