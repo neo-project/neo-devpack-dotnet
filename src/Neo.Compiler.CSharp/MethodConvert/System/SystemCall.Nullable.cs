@@ -945,7 +945,7 @@ internal partial class MethodConvert
         // Only HasValue, Value and GetValueOrDefault are handled here; they are instance
         // members, so the receiver is always present. Equals, GetHashCode and ToString
         // never reach this point (they are rejected or handled earlier).
-        if (symbol.ContainingType is not { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable
+        if (!IsNullableValueType(symbol.ContainingType)
             || symbol.Name is not ("get_HasValue" or "get_Value" or "GetValueOrDefault"))
             return false;
 
@@ -960,7 +960,7 @@ internal partial class MethodConvert
                 EmitIf(() => { Dup(); IsNull(); }, () => Throw());
                 return true;
             case ("GetValueOrDefault", 0):
-                EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(nullable.TypeArguments[0]); });
+                EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(symbol.ContainingType.TypeArguments[0]); });
                 return true;
             default:
                 PrepareArgumentsForMethod(model, symbol, arguments!);
