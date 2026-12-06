@@ -303,6 +303,29 @@ namespace Neo.Optimizer
                         _ => null
                     };
                     return replacement is not null;
+                case OpCode.ROLL:
+                    switch (immediate)
+                    {
+                        case 1: replacement = OpCode.SWAP; return true;
+                        case 2: replacement = OpCode.ROT; return true;
+                        default: return false;
+                    }
+                case OpCode.XDROP:
+                    switch (immediate)
+                    {
+                        case 0: replacement = OpCode.DROP; return true;
+                        case 1: replacement = OpCode.NIP; return true;
+                        default: return false;
+                    }
+                case OpCode.REVERSEN:
+                    switch (immediate)
+                    {
+                        case 0: replacement = null; return true;
+                        case 2: replacement = OpCode.SWAP; return true;
+                        case 3: replacement = OpCode.REVERSE3; return true;
+                        case 4: replacement = OpCode.REVERSE4; return true;
+                        default: return false;
+                    }
                 default:
                     return false;
             }
