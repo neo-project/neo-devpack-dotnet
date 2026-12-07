@@ -362,20 +362,26 @@ namespace Neo.SmartContract.Testing
 
             if (initializeNativeContracts)
             {
-                var (checkpoint, genesis) = _nativeInitCache.GetOrAdd(settings, static s =>
+                var (checkpoint, genesis) = _nativeInitCache.GetOrAdd(settings, static (_, engine) =>
                     new Lazy<(Storage.EngineCheckpoint, Block)>(() =>
                     {
-                        var seedEngine = new TestEngine(new Storage.EngineStorage(new MemoryStore()), s, initializeNativeContracts: false)
+                        var callerStorage = engine.Storage;
+                        var seedStorage = new Storage.EngineStorage(new MemoryStore());
+                        try
                         {
-                            EnableCoverageCapture = false
-                        };
-                        var block = seedEngine.Native.Initialize(false);
-                        // Materialize the resulting data into a fully independent copy (an
-                        // EngineCheckpoint just enumerates key/value pairs into plain arrays).
-                        // Seeding in an isolated engine ensures caller-supplied storage entries
-                        // never leak into the shared cache.
-                        return (new Storage.EngineCheckpoint(seedEngine.Storage.Snapshot), block);
-                    }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+                            // Temporarily swap to an isolated storage while seeding so
+                            // caller-supplied entries never leak into the shared cache.
+                            engine.Storage = seedStorage;
+                            var block = engine.Native.Initialize(false);
+                            // Materialize the resulting data into a fully independent copy (an
+                            // EngineCheckpoint just enumerates key/value pairs into plain arrays).
+                            return (new Storage.EngineCheckpoint(seedStorage.Snapshot), block);
+                        }
+                        finally
+                        {
+                            engine.Storage = callerStorage;
+                        }
+                    }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication), this).Value;
 
                 // Merge the cached, frozen native-contract data into this engine's snapshot. The
                 // storage passed to the constructor is caller-supplied and may already contain

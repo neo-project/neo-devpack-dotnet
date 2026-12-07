@@ -383,6 +383,7 @@ namespace Neo.SmartContract.Testing.UnitTests
             storage.Snapshot.Add(appKey, new StorageItem([0xCD]));
 
             var engine1 = new TestEngine(storage, settings, initializeNativeContracts: true);
+            Assert.AreSame(storage, engine1.Storage);
             Assert.IsTrue(engine1.Storage.Snapshot.Contains(appKey));
             Assert.AreEqual("NEO", engine1.Native.NEO.Symbol);
 
