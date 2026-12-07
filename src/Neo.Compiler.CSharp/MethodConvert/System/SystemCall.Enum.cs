@@ -611,6 +611,45 @@ internal partial class MethodConvert
             methodConvert.Equal();
     }
 
+    private static void HandleEnumGetHashCode(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
+    {
+        if (instanceExpression is null)
+            throw new CompilationException(symbol, DiagnosticId.InvalidArgument, "Enum.GetHashCode requires an instance.");
+
+        var receiverType = model.GetTypeInfo(instanceExpression).Type;
+        if (receiverType is not INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlyingType })
+            throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod,
+                $"Unsupported value type method: {symbol} on a {receiverType?.ToString() ?? "null"} receiver. Only receivers of a concrete enum type are supported.");
+
+        methodConvert.ConvertExpression(model, instanceExpression);
+
+        // .NET hashes an enum as its underlying value: the value itself for types up to 32 bits
+        // (reinterpreted as int for uint), and (int)value ^ (int)(value >> 32) for 64-bit types.
+        // All of these are deterministic, so the result matches .NET.
+        bool is64Bit = underlyingType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
+        if (is64Bit)
+        {
+            methodConvert.Dup();
+            methodConvert.Push(32);
+            methodConvert.ShR();
+            methodConvert.Xor();
+            methodConvert.Push(uint.MaxValue);
+            methodConvert.And();
+        }
+        if (is64Bit || underlyingType.SpecialType == SpecialType.System_UInt32)
+        {
+            // Reinterpret the low 32 bits as a signed int.
+            JumpTarget endTarget = new();
+            methodConvert.Dup();
+            methodConvert.Push(int.MaxValue);
+            methodConvert.JumpIfLessOrEqual(endTarget);
+            methodConvert.Push(BigInteger.One << 32);
+            methodConvert.Sub();
+            endTarget.Instruction = methodConvert.Nop();
+        }
+    }
+
     private static void HandleEnumParseGeneric(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
