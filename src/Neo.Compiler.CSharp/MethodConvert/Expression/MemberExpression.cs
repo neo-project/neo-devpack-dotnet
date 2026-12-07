@@ -14,6 +14,7 @@ extern alias scfx;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 using System;
 
@@ -143,6 +144,15 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.PICKITEM);
                 break;
             case IPropertySymbol property:
+                if (property.ContainingType.SpecialType == SpecialType.System_Array &&
+                    property.Name == nameof(Array.Length) &&
+                    model.GetOperation(expression) is IPropertyReferenceOperation { Instance.Type: IArrayTypeSymbol { Rank: > 1 } arrayType })
+                {
+                    EmitMultiDimensionalArrayLength(this, arrayType.Rank);
+                    break;
+                }
+                if (!property.GetMethod!.IsStatic && !property.GetMethod!.IsVirtualMethod() && !NeedInstanceConstructor(property.GetMethod!))
+                    AddInstruction(OpCode.DROP);
                 CallMethodWithConvention(model, property.GetMethod!);
                 break;
             default:
