@@ -113,7 +113,7 @@ namespace Neo.SmartContract.Framework
         /// <returns>The converted address.</returns>
         public string ToAddress(byte version)
         {
-            return StdLib.Base58CheckEncode(Helper.Concat(version.ToByteArray(), this));
+            return StdLib.Base58CheckEncode(Helper.Concat(new byte[] { version }, this));
         }
 
         /// <summary>
