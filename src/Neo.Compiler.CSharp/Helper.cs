@@ -302,19 +302,12 @@ namespace Neo.Compiler
 
         public static bool InheritsFrom(INamedTypeSymbol child, INamedTypeSymbol parent)
         {
-            string? parentString = parent.ToString();
-            if (parentString == null)
-                return false;
-            while (true)
+            var current = child.BaseType;
+            while (current is not null)
             {
-                if (child.ToString() == parentString)
+                if (SymbolEqualityComparer.Default.Equals(current, parent))
                     return true;
-                if (child.BaseType != null)
-                {
-                    child = child.BaseType;
-                    continue;
-                }
-                break;
+                current = current.BaseType;
             }
             return false;
         }
