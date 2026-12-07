@@ -234,10 +234,16 @@ public class Contract : SmartContract
                 public int Prop => 42;
                 public int ZeroArg() => 7;
                 public int Double(int x) => x * 2;
+                public virtual int VirtualProp => 1;
+                public virtual int VirtualDouble(int x) => x;
+                public virtual void VirtualIncrement() { }
+                public int SelfConditionalVirtual(int x) => (this?.VirtualProp ?? -1) + (this?.VirtualDouble(x) ?? -1);
                 public void Increment() { _counter++; }
                 public int this[int index] => index + 10;
 
                 public int SelfConditional(int x) => (this?.Prop ?? -1) + (this?.Double(x) ?? -1);
+                public int SelfConditionalVirtualProp() => this?.VirtualProp ?? -1;
+                public void SelfConditionalVirtualVoid() { _counter++; this?.VirtualIncrement(); }
 
                 [DisplayName("testProp")]
                 public static int TestProp(bool present)
@@ -279,6 +285,27 @@ public class Contract : SmartContract
 
                 [DisplayName("testThis")]
                 public static int TestThis(int x) => new StatelessContract().SelfConditional(x);
+
+                [DisplayName("testThisVirtualProp")]
+                public static int TestThisVirtualProp() => new StatelessContract().SelfConditionalVirtualProp();
+
+                [DisplayName("testThisVirtual")]
+                public static int TestThisVirtual(int x) => new StatelessContract().SelfConditionalVirtual(x);
+
+                [DisplayName("testThisVirtualVoid")]
+                public static int TestThisVirtualVoid()
+                {
+                    _counter = 0;
+                    new StatelessContract().SelfConditionalVirtualVoid();
+                    return _counter;
+                }
+
+                [DisplayName("testReceiverVirtual")]
+                public static int TestReceiverVirtual(bool present, int x)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return c?.VirtualDouble(x) ?? -1;
+                }
             }
             """;
 
@@ -301,6 +328,13 @@ public class Contract : SmartContract
         Assert.AreEqual(new BigInteger(-2), contract.TestVirtual(false, 5));
         Assert.AreEqual(new BigInteger(36), contract.TestVirtual(true, 5));
         Assert.AreEqual(new BigInteger(54), contract.TestThis(6));
+
+        // Virtual members on a receiverless contract need a receiver that carries the vtable.
+        Assert.AreEqual(new BigInteger(1), contract.TestThisVirtualProp());
+        Assert.AreEqual(new BigInteger(6), contract.TestThisVirtual(5));
+        Assert.AreEqual(BigInteger.One, contract.TestThisVirtualVoid());
+        Assert.AreEqual(new BigInteger(-1), contract.TestReceiverVirtual(false, 5));
+        Assert.AreEqual(new BigInteger(5), contract.TestReceiverVirtual(true, 5));
     }
 
     [TestMethod]
@@ -414,6 +448,10 @@ public class Contract : SmartContract
         [DisplayName("testIndex")] public abstract BigInteger? TestIndex(bool present, int index);
         [DisplayName("testVirtual")] public abstract BigInteger? TestVirtual(bool present, int x);
         [DisplayName("testThis")] public abstract BigInteger? TestThis(int x);
+        [DisplayName("testThisVirtualProp")] public abstract BigInteger? TestThisVirtualProp();
+        [DisplayName("testThisVirtual")] public abstract BigInteger? TestThisVirtual(int x);
+        [DisplayName("testThisVirtualVoid")] public abstract BigInteger? TestThisVirtualVoid();
+        [DisplayName("testReceiverVirtual")] public abstract BigInteger? TestReceiverVirtual(bool present, int x);
     }
 
     public abstract class MatrixLengthContract(SmartContractInitialize initialize)

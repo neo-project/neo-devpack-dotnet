@@ -67,7 +67,9 @@ internal partial class MethodConvert
         if (!NeedInstanceConstructor(Symbol) &&
             UnwrapIdentityReceiver(model, expression.Expression) is ThisExpressionSyntax)
         {
-            AddInstruction(OpCode.NEWARRAY0);
+            // The enclosing method has no `this` argument (field-less contract), so materialize
+            // the receiver here. CreateObject includes the vtable when the type has virtual members.
+            CreateObject(model, Symbol.ContainingType);
         }
         else
         {
