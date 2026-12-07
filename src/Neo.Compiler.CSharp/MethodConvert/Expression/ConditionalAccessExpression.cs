@@ -64,7 +64,17 @@ internal partial class MethodConvert
 
         ITypeSymbol type = model.GetTypeInfo(expression).Type!;
         JumpTarget nullTarget = new();
-        ConvertExpression(model, expression.Expression);
+        if (!NeedInstanceConstructor(Symbol) &&
+            UnwrapIdentityReceiver(model, expression.Expression) is ThisExpressionSyntax)
+        {
+            // The enclosing method has no `this` argument (field-less contract), so materialize
+            // the receiver here. CreateObject includes the vtable when the type has virtual members.
+            CreateObject(model, Symbol.ContainingType);
+        }
+        else
+        {
+            ConvertExpression(model, expression.Expression);
+        }
         AddInstruction(OpCode.DUP);
         AddInstruction(OpCode.ISNULL);
         Jump(OpCode.JMPIF_L, nullTarget);
