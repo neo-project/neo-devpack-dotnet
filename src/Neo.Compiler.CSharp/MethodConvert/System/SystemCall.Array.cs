@@ -54,27 +54,32 @@ internal partial class MethodConvert
     /// <remarks>
     /// Algorithm: Returns the size of the collection or string
     /// </remarks>
+    internal static void EmitMultiDimensionalArrayLength(MethodConvert methodConvert, int rank)
+    {
+        JumpTarget endTarget = new();
+        methodConvert.Dup();                               // [array, array]
+        methodConvert.Size();                              // [array, outer length]
+        for (int dimension = 1; dimension < rank; dimension++)
+        {
+            methodConvert.Dup();
+            methodConvert.JumpIfFalse(endTarget);          // [array, length]
+            methodConvert.Swap();                          // [length, array]
+            methodConvert.Push(0);                         // [length, array, 0]
+            methodConvert.PickItem();                      // [length, next-array]
+            methodConvert.Tuck();                          // [next-array, length, next-array]
+            methodConvert.Size();                          // [next-array, length, next-size]
+            methodConvert.Mul();                           // [next-array, length * next size]
+        }
+        endTarget.Instruction = methodConvert.Nip();       // [length]
+    }
+
     private static void HandleArrayLength(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
         if (instanceExpression is not null &&
             model.GetTypeInfo(instanceExpression).Type is IArrayTypeSymbol { Rank: > 1 } arrayType)
         {
-            JumpTarget endTarget = new();
             methodConvert.ConvertExpression(model, instanceExpression);
-            methodConvert.Dup();                               // [array, array]
-            methodConvert.Size();                              // [array, outer length]
-            for (int dimension = 1; dimension < arrayType.Rank; dimension++)
-            {
-                methodConvert.Dup();
-                methodConvert.JumpIfFalse(endTarget);          // [array, length]
-                methodConvert.Swap();                          // [length, array]
-                methodConvert.Push(0);                         // [length, array, 0]
-                methodConvert.PickItem();                      // [length, next-array]
-                methodConvert.Tuck();                          // [next-array, length, next-array]
-                methodConvert.Size();                          // [next-array, length, next-size]
-                methodConvert.Mul();                           // [next-array, length * next size]
-            }
-            endTarget.Instruction = methodConvert.Nip();       // [length]
+            EmitMultiDimensionalArrayLength(methodConvert, arrayType.Rank);
             return;
         }
 
