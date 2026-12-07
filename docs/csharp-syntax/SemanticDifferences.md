@@ -26,6 +26,14 @@ enum values as plain integers and cannot tell them apart at runtime.
 .NET value: the hash of the underlying integer, which is deterministic. Calls
 through `System.Enum` report `NC1002`.
 
+The inherited `Equals` of a struct declared in the contract is supported when
+the argument has the same struct type and every instance field is an integer,
+an enum, a `bool`, a `string`, or a struct of these. The fields are compared one
+by one, with the .NET result. Other field types (nullable values, tuples,
+classes, `object`, and nested structs that override `Equals(object)`, which .NET
+would call for that field) and an argument typed as `object` or as the nullable
+struct report `NC1002`. `GetHashCode` on structs still reports `NC1002`.
+
 ## Exception handling
 
 NeoVM exceptions carry a thrown value without a .NET exception type. A contract
