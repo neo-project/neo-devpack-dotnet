@@ -48,7 +48,9 @@ internal partial class MethodConvert
         { SpecialType: SpecialType.System_Boolean or SpecialType.System_String } => true,
         // GetStackItemType() matches BigInteger by name, which a user struct can share.
         { SpecialType: >= SpecialType.System_Char and <= SpecialType.System_UInt64 } => true,
-        _ => type.ToString() == "System.Numerics.BigInteger"
+        _ => type is INamedTypeSymbol named
+            && named.ToString() == "System.Numerics.BigInteger"
+            && named.DeclaringSyntaxReferences.IsEmpty
     };
 
     /// <summary>
