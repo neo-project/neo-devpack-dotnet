@@ -335,52 +335,22 @@ internal partial class MethodConvert
                 return;
             }
 
-            ITypeSymbol type;
-            if (initializer.Expressions.Count > 0)
-            {
-                var firstExpression = initializer.Expressions[0];
-                var typeInfo = model.GetTypeInfo(firstExpression);
-                type = typeInfo.Type!;
-            }
-            else
-            {
-                // Handle empty collection case if necessary
-                throw CompilationException.UnsupportedSyntax(initializer, "Cannot determine item type from empty collection initializer. Add at least one element or specify the type explicitly.");
-            }
+            if (initializer.Expressions.Count == 0)
+                return;
 
+            ITypeSymbol elementType = ((INamedTypeSymbol)collectionType).TypeArguments[0];
             AddInstruction(OpCode.DROP);
-            if (type.SpecialType == SpecialType.System_Byte)
-            {
-                var values = initializer.Expressions.Select(p => model.GetConstantValue(p)).ToArray();
-                if (values.Any(p => !p.HasValue))
+            // Preserve left-to-right evaluation order of the elements when they have
+            // side effects, instead of emitting them in reverse (see #1685).
+            EmitPackedItemsLeftToRight(
+                initializer.Expressions.ToArray(),
+                expression =>
                 {
-                    Push(values.Length);
-                    AddInstruction(OpCode.NEWBUFFER);
-                    for (var i = 0; i < initializer.Expressions.Count; i++)
-                    {
-                        AddInstruction(OpCode.DUP);
-                        Push(i);
-                        ConvertExpression(model, initializer.Expressions[i]);
-                        AddInstruction(OpCode.SETITEM);
-                    }
-                }
-                else
-                {
-                    var data = values.Select(p => (byte)System.Convert.ChangeType(p.Value, typeof(byte))!).ToArray();
-                    Push(data);
-                    ChangeType(VM.Types.StackItemType.Buffer);
-                }
-            }
-            else
-            {
-                // Preserve left-to-right evaluation order of the elements when they have
-                // side effects, instead of emitting them in reverse (see #1685).
-                EmitPackedItemsLeftToRight(
-                    initializer.Expressions.ToArray(),
-                    expression => ConvertExpression(model, expression),
-                    OpCode.PACK,
-                    expression => CanDeferExpressionEmission(model, expression));
-            }
+                    ConvertExpression(model, expression);
+                    CopyStructValueBeforeStore(model, elementType, expression);
+                },
+                OpCode.PACK,
+                expression => CanDeferExpressionEmission(model, expression));
             return;
         }
 
