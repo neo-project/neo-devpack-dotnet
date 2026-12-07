@@ -374,6 +374,25 @@ namespace Neo.SmartContract.Testing.UnitTests
             Assert.IsFalse(gorgonFault.Contains("negative index", StringComparison.Ordinal));
         }
 
+        [TestMethod]
+        public void NativeInitCacheDoesNotLeakCallerPreSeededStorageToSubsequentEngines()
+        {
+            var settings = TestEngine.Default with { Network = 0x51A2B3C4u };
+            var storage = new Neo.SmartContract.Testing.Storage.EngineStorage(new MemoryStore());
+            var appKey = new StorageKey { Id = 42, Key = new byte[] { 0xAB } };
+            storage.Snapshot.Add(appKey, new StorageItem([0xCD]));
+
+            var engine1 = new TestEngine(storage, settings, initializeNativeContracts: true);
+            Assert.AreSame(storage, engine1.Storage);
+            Assert.IsTrue(engine1.Storage.Snapshot.Contains(appKey));
+            Assert.AreEqual("NEO", engine1.Native.NEO.Symbol);
+
+            var engine2 = new TestEngine(settings, initializeNativeContracts: true);
+            Assert.IsFalse(engine2.Storage.Snapshot.Contains(appKey),
+                "Caller-supplied storage entries from the first engine must not leak into _nativeInitCache.");
+            Assert.AreEqual("NEO", engine2.Native.NEO.Symbol);
+        }
+
         private static JumpTable CaptureJumpTable(ProtocolSettings settings)
         {
             var engine = new TestEngine(settings, true);
