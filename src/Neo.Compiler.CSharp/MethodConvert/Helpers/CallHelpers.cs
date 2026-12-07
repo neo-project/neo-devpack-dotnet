@@ -971,10 +971,11 @@ internal partial class MethodConvert
     // Helper method to convert instance expression
     private void ConvertInstanceExpression(SemanticModel model, ExpressionSyntax? instanceExpression)
     {
-        if (instanceExpression is null)
+        if (instanceExpression is null ||
+            (!NeedInstanceConstructor(Symbol) && UnwrapIdentityReceiver(model, instanceExpression) is ThisExpressionSyntax))
         {
-            // An implicit `this` receiver for a method that takes no `this` argument
-            // (field-less contract) must be materialized; LDARG0 would read a parameter slot.
+            // A field-less contract has no `this` argument, whether the receiver is
+            // implicit or explicitly written. Materialize its vtable for virtual calls.
             if (!NeedInstanceConstructor(Symbol))
                 CreateObject(model, Symbol.ContainingType);
             else
