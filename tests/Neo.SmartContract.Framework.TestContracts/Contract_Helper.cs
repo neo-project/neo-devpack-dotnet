@@ -76,6 +76,13 @@ namespace Neo.SmartContract.Framework.UnitTests.TestClasses
             return a.ToByteArray();
         }
 
+        public static byte[] TestByteToByteArrayMutation(byte a)
+        {
+            var result = a.ToByteArray();
+            result[0] = 0x2A;
+            return result;
+        }
+
         public static byte[] testReverse()
         {
             var result = (new byte[] { 0x01, 0x02, 0x03 }).Reverse();
