@@ -46,7 +46,11 @@ namespace Neo.Compiler.CSharp.UnitTests
         [TestMethod]
         public void ToAddress_Test()
         {
-            Assert.AreEqual("NdtB8RXRmJ7Nhw1FPTm7E6HoDZGnDw37nf", Contract.ToAddress(UInt160.Parse("820944cfdc70976602d71b0091445eedbc661bc5"), 53));
+            var hash = UInt160.Parse("820944cfdc70976602d71b0091445eedbc661bc5");
+            Assert.AreEqual("NdtB8RXRmJ7Nhw1FPTm7E6HoDZGnDw37nf", Contract.ToAddress(hash, 53));
+
+            var expected = Neo.Cryptography.Base58.Base58CheckEncode(new byte[] { 200 }.Concat(hash.ToArray()).ToArray());
+            Assert.AreEqual(expected, Contract.ToAddress(hash, 200));
         }
 
         [TestMethod]

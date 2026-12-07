@@ -762,17 +762,21 @@ namespace Neo.Compiler
 
                 _className = symbol.Name;
             }
-            Dictionary<(string, int), IMethodSymbol> export = new();
-            // export methods `new`ed in child class, not those hidden in parent class
-            foreach (ISymbol member in symbol.GetAllMembers())
+            HashSet<IMethodSymbol>? exportMethods = null;
+            if (isSmartContract)
             {
-                switch (member)
+                Dictionary<(string, int), IMethodSymbol> export = new();
+                // export methods `new`ed in child class, not those hidden in parent class
+                foreach (ISymbol member in symbol.GetAllMembers())
                 {
-                    //case IEventSymbol @event when isSmartContract:
-                    //    ProcessEvent(@event);
-                    //    break;
-                    case IMethodSymbol method when method.Name != "_initialize" && method.MethodKind != MethodKind.StaticConstructor:
-                        if (method.DeclaredAccessibility == Accessibility.Public)
+                    switch (member)
+                    {
+                        //case IEventSymbol @event when isSmartContract:
+                        //    ProcessEvent(@event);
+                        //    break;
+                        case IMethodSymbol method when method.Name != "_initialize"
+                            && method.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet
+                            && method.DeclaredAccessibility == Accessibility.Public:
                             if (export.TryGetValue((method.Name, method.Parameters.Length), out IMethodSymbol? existingMethod))
                             {
                                 INamedTypeSymbol containingType = method.ContainingType;
@@ -786,10 +790,11 @@ namespace Neo.Compiler
                             }
                             else
                                 export.Add((method.Name, method.Parameters.Length), method);
-                        break;
+                            break;
+                    }
                 }
+                exportMethods = [.. export.Values];
             }
-            HashSet<IMethodSymbol> exportMethods = [.. export.Values];
             foreach (ISymbol member in symbol.GetAllMembers())
             {
                 switch (member)
@@ -798,10 +803,10 @@ namespace Neo.Compiler
                         ProcessEvent(@event);
                         break;
                     case IMethodSymbol method when method.Name != "_initialize" && method.MethodKind != MethodKind.StaticConstructor:
-                        if (method.DeclaredAccessibility != Accessibility.Public)
-                            ProcessMethod(model, method, isSmartContract);
-                        else if (exportMethods.Contains(method))
-                            ProcessMethod(model, method, isSmartContract);
+                        if (!isSmartContract || method.DeclaredAccessibility != Accessibility.Public)
+                            ProcessMethod(model, method, false);
+                        else if (exportMethods!.Contains(method))
+                            ProcessMethod(model, method, true);
                         break;
                 }
             }
