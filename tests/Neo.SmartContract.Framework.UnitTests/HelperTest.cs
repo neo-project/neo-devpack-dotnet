@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Extensions;
 using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Exceptions;
+using System.Numerics;
 using System.Reflection;
 
 namespace Neo.SmartContract.Framework.UnitTests
@@ -101,9 +102,21 @@ namespace Neo.SmartContract.Framework.UnitTests
         [TestMethod]
         public void Test_ByteToByteArray()
         {
-            CollectionAssert.AreEqual(new byte[] { 0x01 }, Contract.TestByteToByteArray(0x01));
+            foreach (byte value in new byte[] { 0, 1, 127, 128, 150, 200, 255 })
+            {
+                var result = Contract.TestByteToByteArray(value);
+                CollectionAssert.AreEqual(new BigInteger(value).ToByteArray(), result);
+                Assert.AreEqual(value, new BigInteger(result!));
+            }
+        }
 
-            CollectionAssert.AreEqual(new byte[] { 0x00 }, Contract.TestByteToByteArray(0x00));
+        [TestMethod]
+        public void Test_ByteToByteArrayRemainsMutable()
+        {
+            // The result must stay a mutable Buffer, as before this method was fixed, so contracts
+            // that write into the returned array keep working.
+            CollectionAssert.AreEqual(new byte[] { 0x2A }, Contract.TestByteToByteArrayMutation(0x01));
+            CollectionAssert.AreEqual(new byte[] { 0x2A, 0x00 }, Contract.TestByteToByteArrayMutation(200));
         }
 
         [TestMethod]

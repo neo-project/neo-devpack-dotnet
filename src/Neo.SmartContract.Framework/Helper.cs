@@ -24,8 +24,7 @@ namespace Neo.SmartContract.Framework
         [OpCode(OpCode.JMPIF, "06")]
         [OpCode(OpCode.DROP)]
         [OpCode(OpCode.PUSHDATA1, "0100")]
-        [OpCode(OpCode.PUSH1)]
-        [OpCode(OpCode.LEFT)]
+        [OpCode(OpCode.CONVERT, StackItemType.Buffer)]
         public extern static byte[] ToByteArray(this byte source);
 
         /// <summary>
