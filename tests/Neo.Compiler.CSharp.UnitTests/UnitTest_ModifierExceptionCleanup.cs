@@ -548,6 +548,53 @@ public class UnitTest_ModifierExceptionCleanup
         Assert.AreEqual("enter:A,enter:B,exit:A", c.GetTrace());
     }
 
+    [TestMethod]
+    public void NoReentrant_FirstOfTwoModifiers_BlocksCallFromSecondExit()
+    {
+        var source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using Neo.SmartContract.Framework.Services;
+            using System.ComponentModel;
+            using System.Numerics;
+
+            public class CallOnExitAttribute : ModifierAttribute
+            {
+                public override void Enter() { }
+
+                public override void Exit()
+                {
+                    // Bound the callback so an incorrect exit order cannot recurse indefinitely.
+                    if (Storage.Get(new byte[] { 0xE1 }) != null) return;
+                    Storage.Put(new byte[] { 0xE1 }, 1);
+                    Contract.Call(Runtime.ExecutingScriptHash, "increment", CallFlags.All);
+                }
+            }
+
+            [ContractPermission(Permission.Any, Method.Any)]
+            public class ExitCallbackContract : SmartContract
+            {
+                private static LocalStorageMap Values => new(0xE0);
+
+                [NoReentrant]
+                [CallOnExit]
+                [DisplayName("increment")]
+                public static void Increment() => Values.Put("count", Values.GetIntegerOrZero("count") + 1);
+
+                [Safe]
+                [DisplayName("count")]
+                public static BigInteger Count() => Values.GetIntegerOrZero("count");
+            }
+            """;
+
+        var (nef, manifest) = CompileWith(source, CompilationOptions.OptimizationType.All);
+        var contract = new TestEngine(true).Deploy<ExitCallbackProxy>(nef, manifest);
+
+        var exception = Assert.ThrowsExactly<TestException>(() => contract.Increment());
+        StringAssert.Contains(exception.Message, "Already entered");
+        Assert.AreEqual(BigInteger.Zero, contract.Count());
+    }
+
     public abstract class VaultProxy(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
@@ -639,5 +686,15 @@ public class UnitTest_ModifierExceptionCleanup
 
         [DisplayName("callCatchLifoSecondEnter")]
         public abstract bool? CallCatchLifoSecondEnter();
+    }
+
+    public abstract class ExitCallbackProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("increment")]
+        public abstract void Increment();
+
+        [DisplayName("count")]
+        public abstract BigInteger? Count();
     }
 }
