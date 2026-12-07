@@ -213,7 +213,7 @@ namespace Neo.Compiler
 
                 // Step 8: Process modifiers (exit)
                 // Handle any cleanup or additional instructions required by modifiers
-                ProcessModifiersExit(model, modifiers);
+                ProcessModifiersExit(modifiers);
             }
 
             // Step 9: Finalize the method

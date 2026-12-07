@@ -135,6 +135,16 @@ internal partial class MethodConvert
                     return;  // Do not call meaningless contructors
             }
 
+            if (instanceOnStack && convert is not null
+                && symbol.MethodKind != MethodKind.Constructor
+                && !symbol.IsStatic
+                && symbol.ReducedFrom is null
+                && !NeedInstanceConstructor(symbol))
+            {
+                AddInstruction(OpCode.DROP);
+                instanceOnStack = false;
+            }
+
             HandleConstructorDuplication(instanceOnStack, methodCallingConvention, symbol);
 
             var savedRecursiveParameters = SaveRecursiveByRefParameters(model, symbol, arguments);
@@ -870,7 +880,9 @@ internal partial class MethodConvert
     private void HandleInstanceExpression(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression,
                                         CallingConvention methodCallingConvention, bool beforeArguments)
     {
-        if (!NeedInstanceConstructor(symbol)) return;
+        // A virtual call always needs a receiver, even for a method that takes no `this`
+        // argument: CallVirtual reads the vtable from it before dropping it.
+        if (!NeedInstanceConstructor(symbol) && !symbol.IsVirtualMethod()) return;
 
         bool shouldConvert = beforeArguments ? (methodCallingConvention != CallingConvention.Cdecl)
                                              : (methodCallingConvention == CallingConvention.Cdecl);
@@ -960,7 +972,14 @@ internal partial class MethodConvert
     private void ConvertInstanceExpression(SemanticModel model, ExpressionSyntax? instanceExpression)
     {
         if (instanceExpression is null)
-            AddInstruction(OpCode.LDARG0);
+        {
+            // An implicit `this` receiver for a method that takes no `this` argument
+            // (field-less contract) must be materialized; LDARG0 would read a parameter slot.
+            if (!NeedInstanceConstructor(Symbol))
+                CreateObject(model, Symbol.ContainingType);
+            else
+                AddInstruction(OpCode.LDARG0);
+        }
         else
             ConvertExpression(model, instanceExpression);
     }
@@ -1010,6 +1029,13 @@ internal partial class MethodConvert
         {
             Push(byRefAliasIndex + 1);
             AddInstruction(OpCode.PICKITEM);
+        }
+        if (!NeedInstanceConstructor(symbol))
+        {
+            // The method takes no `this` argument, so the receiver was only needed to read
+            // the vtable. Drop it: [receiver, pointer] -> [pointer].
+            AddInstruction(OpCode.SWAP);
+            AddInstruction(OpCode.DROP);
         }
         AddInstruction(OpCode.CALLA);
     }

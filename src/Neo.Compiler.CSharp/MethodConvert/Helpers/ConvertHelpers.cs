@@ -288,15 +288,20 @@ internal partial class MethodConvert
         ? new Instruction { OpCode = OpCode.STLOC, Operand = [index] }
         : new Instruction { OpCode = OpCode.STLOC0 + index };
 
-    private void ProcessModifiersExit(SemanticModel model, (byte fieldIndex, AttributeData attribute)[] modifiers)
+    private readonly record struct ModifierCleanup(byte FieldIndex, MethodConvert ExitMethod, JumpTarget FinallyTarget);
+
+    private void ProcessModifiersExit(ModifierCleanup[] modifiers)
     {
-        foreach (var (fieldIndex, attribute) in modifiers)
+        for (int i = modifiers.Length - 1; i >= 0; i--)
         {
-            var disposeInstruction = ExitModifier(model, fieldIndex, attribute);
-            if (disposeInstruction is not null && _returnTarget.Instruction is null)
-            {
-                _returnTarget.Instruction = disposeInstruction;
-            }
+            var (fieldIndex, exitMethod, finallyTarget) = modifiers[i];
+            JumpTarget endTarget = new();
+            Instruction endTry = Jump(OpCode.ENDTRY_L, endTarget);
+            _returnTarget.Instruction ??= endTry;
+            finallyTarget.Instruction = AccessSlot(OpCode.LDSFLD, fieldIndex);
+            EmitCall(exitMethod);
+            AddInstruction(OpCode.ENDFINALLY);
+            endTarget.Instruction = AddInstruction(OpCode.NOP);
         }
     }
 
@@ -321,7 +326,7 @@ internal partial class MethodConvert
         }
     }
 
-    private IEnumerable<(byte fieldIndex, AttributeData attribute)> ConvertModifier(SemanticModel model)
+    private IEnumerable<ModifierCleanup> ConvertModifier(SemanticModel model)
     {
         foreach (var attribute in Symbol.GetAttributesWithInherited())
         {
@@ -349,20 +354,18 @@ internal partial class MethodConvert
                 .First(p => p.Name == nameof(ModifierAttribute.Enter) && p.Parameters.Length == 0);
             MethodConvert enterMethod = _context.ConvertMethod(model, enterSymbol);
             EmitCall(enterMethod);
-            yield return (fieldIndex, attribute);
-        }
-    }
 
-    private Instruction? ExitModifier(SemanticModel model, byte fieldIndex, AttributeData attribute)
-    {
-        var exitSymbol = attribute.AttributeClass!.GetAllMembers()
-            .OfType<IMethodSymbol>()
-            .First(p => p is { Name: nameof(ModifierAttribute.Exit), Parameters.Length: 0 });
-        MethodConvert exitMethod = _context.ConvertMethod(model, exitSymbol);
-        if (exitMethod.IsEmpty) return null;
-        var instruction = AccessSlot(OpCode.LDSFLD, fieldIndex);
-        EmitCall(exitMethod);
-        return instruction;
+            var exitSymbol = attribute.AttributeClass.GetAllMembers()
+                .OfType<IMethodSymbol>()
+                .First(p => p is { Name: nameof(ModifierAttribute.Exit), Parameters.Length: 0 });
+            MethodConvert exitMethod = _context.ConvertMethod(model, exitSymbol);
+            if (!exitMethod.IsEmpty)
+            {
+                JumpTarget finallyTarget = new();
+                AddInstruction(new Instruction { OpCode = OpCode.TRY_L, Target = new JumpTarget(), Target2 = finallyTarget });
+                yield return new ModifierCleanup(fieldIndex, exitMethod, finallyTarget);
+            }
+        }
     }
 
     private void CreateObject(SemanticModel model, ITypeSymbol type)

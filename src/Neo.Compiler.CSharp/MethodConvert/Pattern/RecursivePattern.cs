@@ -13,6 +13,7 @@ extern alias scfx;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 
 namespace Neo.Compiler;
@@ -124,7 +125,17 @@ internal partial class MethodConvert
         }
 
         AccessSlot(OpCode.LDLOC, localIndex);
-        CallMethodWithConvention(model, property.GetMethod);
+        if (property.ContainingType.SpecialType == SpecialType.System_Array &&
+            property.Name == nameof(System.Array.Length) &&
+            subpattern.Parent?.Parent is RecursivePatternSyntax recursivePattern &&
+            model.GetOperation(recursivePattern) is IRecursivePatternOperation { MatchedType: IArrayTypeSymbol { Rank: > 1 } arrayType })
+        {
+            EmitMultiDimensionalArrayLength(this, arrayType.Rank);
+        }
+        else
+        {
+            CallMethodWithConvention(model, property.GetMethod);
+        }
         object? constantValue = model.GetConstantValue(constantPattern.Expression).Value;
         Push(constantValue);
         AddInstruction(OpCode.EQUAL);
