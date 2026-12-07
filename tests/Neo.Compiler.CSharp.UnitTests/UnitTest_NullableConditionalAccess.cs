@@ -238,6 +238,8 @@ public class Contract : SmartContract
                 public virtual int VirtualDouble(int x) => x;
                 public virtual void VirtualIncrement() { }
                 public int SelfConditionalVirtual(int x) => (this?.VirtualProp ?? -1) + (this?.VirtualDouble(x) ?? -1);
+                public int SelfPlainVirtual(int x) => this.VirtualDouble(x);
+                public int SelfPlainVirtualProp() => this.VirtualProp;
                 public void Increment() { _counter++; }
                 public int this[int index] => index + 10;
 
@@ -292,6 +294,12 @@ public class Contract : SmartContract
                 [DisplayName("testThisVirtual")]
                 public static int TestThisVirtual(int x) => new StatelessContract().SelfConditionalVirtual(x);
 
+                [DisplayName("testPlainVirtual")]
+                public static int TestPlainVirtual(int x) => new StatelessContract().SelfPlainVirtual(x);
+
+                [DisplayName("testPlainVirtualProp")]
+                public static int TestPlainVirtualProp() => new StatelessContract().SelfPlainVirtualProp();
+
                 [DisplayName("testThisVirtualVoid")]
                 public static int TestThisVirtualVoid()
                 {
@@ -332,6 +340,8 @@ public class Contract : SmartContract
         // Virtual members on a receiverless contract need a receiver that carries the vtable.
         Assert.AreEqual(new BigInteger(1), contract.TestThisVirtualProp());
         Assert.AreEqual(new BigInteger(6), contract.TestThisVirtual(5));
+        Assert.AreEqual(new BigInteger(5), contract.TestPlainVirtual(5));
+        Assert.AreEqual(new BigInteger(1), contract.TestPlainVirtualProp());
         Assert.AreEqual(BigInteger.One, contract.TestThisVirtualVoid());
         Assert.AreEqual(new BigInteger(-1), contract.TestReceiverVirtual(false, 5));
         Assert.AreEqual(new BigInteger(5), contract.TestReceiverVirtual(true, 5));
@@ -450,6 +460,8 @@ public class Contract : SmartContract
         [DisplayName("testThis")] public abstract BigInteger? TestThis(int x);
         [DisplayName("testThisVirtualProp")] public abstract BigInteger? TestThisVirtualProp();
         [DisplayName("testThisVirtual")] public abstract BigInteger? TestThisVirtual(int x);
+        [DisplayName("testPlainVirtual")] public abstract BigInteger? TestPlainVirtual(int x);
+        [DisplayName("testPlainVirtualProp")] public abstract BigInteger? TestPlainVirtualProp();
         [DisplayName("testThisVirtualVoid")] public abstract BigInteger? TestThisVirtualVoid();
         [DisplayName("testReceiverVirtual")] public abstract BigInteger? TestReceiverVirtual(bool present, int x);
     }
