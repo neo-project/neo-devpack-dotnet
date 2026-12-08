@@ -112,10 +112,26 @@ namespace Neo.Optimizer
                     continue;
                 }
 
+                // ROT, ROT, ROT -> REVERSE3, REVERSE3, NOP
+                if (index + 2 < block.Count && rules.HasFlag(PeepholeRule.StackOpFusion)
+                    && opcodes[index] == OpCode.ROT && opcodes[index + 1] == OpCode.ROT && opcodes[index + 2] == OpCode.ROT)
+                {
+                    SetOpcode(index, OpCode.REVERSE3);
+                    SetOpcode(index + 1, OpCode.REVERSE3);
+                    SetOpcode(index + 2, OpCode.NOP);
+                    index += 2;
+                    continue;
+                }
+
                 // SWAP, DROP     -> NIP, NOP
                 // TUCK, DROP     -> SWAP, NOP
                 // SWAP, OVER     -> TUCK, NOP
                 // SWAP, ROT      -> REVERSE3, NOP
+                // DUP, SWAP      -> DUP, NOP
+                // OVER, REVERSE3 -> OVER, NOP
+                // TUCK, REVERSE3 -> TUCK, NOP
+                // SWAP, TUCK     -> OVER, NOP
+                // SWAP, REVERSE3 -> ROT, NOP
                 // ROT, REVERSE3  -> SWAP, NOP  // If the compiler has a special bug, these two sequences aren't strictly equal.
                 // PUSHn, PICK -> fixed-depth stack op or NOP
                 if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.StackOpFusion)
@@ -285,7 +301,11 @@ namespace Neo.Optimizer
                 (OpCode.TUCK, OpCode.DROP) => OpCode.SWAP,
                 (OpCode.SWAP, OpCode.OVER) => OpCode.TUCK,
                 (OpCode.SWAP, OpCode.ROT) => OpCode.REVERSE3,
-                // (OpCode.ROT, OpCode.REVERSE3) => OpCode.SWAP, // If the compiler has a special bug, these two sequences aren't strictly equal.
+                (OpCode.DUP, OpCode.SWAP) => OpCode.DUP,
+                (OpCode.OVER, OpCode.REVERSE3) => OpCode.OVER,
+                (OpCode.TUCK, OpCode.REVERSE3) => OpCode.TUCK,
+                (OpCode.SWAP, OpCode.TUCK) => OpCode.OVER,
+                (OpCode.SWAP, OpCode.REVERSE3) => OpCode.ROT,
                 _ => null
             };
             if (replacement is not null) return true;

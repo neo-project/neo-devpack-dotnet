@@ -206,6 +206,223 @@ public class Contract : SmartContract
         Assert.IsTrue(contract.InlineExtension("super_neo"));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConditionalAccessOnReceiverlessSmartContractPreservesStackAndVirtualDispatch(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class StatelessContract : SmartContract
+            {
+                private static int _counter;
+
+                public class VirtualBox
+                {
+                    public virtual int VProp => 1;
+                    public virtual int VDouble(int x) => x;
+                }
+
+                public class DerivedBox : VirtualBox
+                {
+                    public override int VProp => 21;
+                    public override int VDouble(int x) => x * 3;
+                }
+
+                public int Prop => 42;
+                public int ZeroArg() => 7;
+                public int Double(int x) => x * 2;
+                public virtual int VirtualProp => 1;
+                public virtual int VirtualDouble(int x) => x;
+                public virtual void VirtualIncrement() { }
+                public int SelfConditionalVirtual(int x) => (this?.VirtualProp ?? -1) + (this?.VirtualDouble(x) ?? -1);
+                public int SelfPlainVirtual(int x) => this.VirtualDouble(x);
+                public int SelfPlainVirtualProp() => this.VirtualProp;
+                public void Increment() { _counter++; }
+                public int this[int index] => index + 10;
+
+                public int SelfConditional(int x) => (this?.Prop ?? -1) + (this?.Double(x) ?? -1);
+                public int SelfConditionalVirtualProp() => this?.VirtualProp ?? -1;
+                public void SelfConditionalVirtualVoid() { _counter++; this?.VirtualIncrement(); }
+
+                [DisplayName("testProp")]
+                public static int TestProp(bool present)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return (c?.Prop ?? -1) + (c?.Prop ?? -1);
+                }
+
+                [DisplayName("testMethod")]
+                public static int TestMethod(bool present, int x)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return (c?.ZeroArg() ?? -1) + (c?.Double(x) ?? -1);
+                }
+
+                [DisplayName("testVoid")]
+                public static int TestVoid(bool present)
+                {
+                    _counter = 0;
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    c?.Increment();
+                    c?.Increment();
+                    return _counter;
+                }
+
+                [DisplayName("testIndex")]
+                public static int TestIndex(bool present, int index)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return c?[index] ?? -1;
+                }
+
+                [DisplayName("testVirtual")]
+                public static int TestVirtual(bool present, int x)
+                {
+                    VirtualBox? b = present ? new DerivedBox() : null;
+                    return (b?.VProp ?? -1) + (b?.VDouble(x) ?? -1);
+                }
+
+                [DisplayName("testThis")]
+                public static int TestThis(int x) => new StatelessContract().SelfConditional(x);
+
+                [DisplayName("testThisVirtualProp")]
+                public static int TestThisVirtualProp() => new StatelessContract().SelfConditionalVirtualProp();
+
+                [DisplayName("testThisVirtual")]
+                public static int TestThisVirtual(int x) => new StatelessContract().SelfConditionalVirtual(x);
+
+                [DisplayName("testPlainVirtual")]
+                public static int TestPlainVirtual(int x) => new StatelessContract().SelfPlainVirtual(x);
+
+                [DisplayName("testPlainVirtualProp")]
+                public static int TestPlainVirtualProp() => new StatelessContract().SelfPlainVirtualProp();
+
+                [DisplayName("testThisVirtualVoid")]
+                public static int TestThisVirtualVoid()
+                {
+                    _counter = 0;
+                    new StatelessContract().SelfConditionalVirtualVoid();
+                    return _counter;
+                }
+
+                [DisplayName("testReceiverVirtual")]
+                public static int TestReceiverVirtual(bool present, int x)
+                {
+                    StatelessContract? c = present ? new StatelessContract() : null;
+                    return c?.VirtualDouble(x) ?? -1;
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StatelessConditionalContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(-2), contract.TestProp(false));
+        Assert.AreEqual(new BigInteger(84), contract.TestProp(true));
+        Assert.AreEqual(new BigInteger(-2), contract.TestMethod(false, 5));
+        Assert.AreEqual(new BigInteger(17), contract.TestMethod(true, 5));
+        Assert.AreEqual(BigInteger.Zero, contract.TestVoid(false));
+        Assert.AreEqual(new BigInteger(2), contract.TestVoid(true));
+        Assert.AreEqual(new BigInteger(-1), contract.TestIndex(false, 5));
+        Assert.AreEqual(new BigInteger(15), contract.TestIndex(true, 5));
+        Assert.AreEqual(new BigInteger(-2), contract.TestVirtual(false, 5));
+        Assert.AreEqual(new BigInteger(36), contract.TestVirtual(true, 5));
+        Assert.AreEqual(new BigInteger(54), contract.TestThis(6));
+
+        // Virtual members on a receiverless contract need a receiver that carries the vtable.
+        Assert.AreEqual(new BigInteger(1), contract.TestThisVirtualProp());
+        Assert.AreEqual(new BigInteger(6), contract.TestThisVirtual(5));
+        Assert.AreEqual(new BigInteger(5), contract.TestPlainVirtual(5));
+        Assert.AreEqual(new BigInteger(1), contract.TestPlainVirtualProp());
+        Assert.AreEqual(BigInteger.One, contract.TestThisVirtualVoid());
+        Assert.AreEqual(new BigInteger(-1), contract.TestReceiverVirtual(false, 5));
+        Assert.AreEqual(new BigInteger(5), contract.TestReceiverVirtual(true, 5));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void MultidimensionalArrayLengthWorksInConditionalAccessAndPatterns(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class MatrixLengthContract : SmartContract
+            {
+                [DisplayName("matrix2D")]
+                public static int Matrix2D(bool present)
+                {
+                    int[,]? m = present ? new int[2, 3] : null;
+                    return m?.Length ?? -1;
+                }
+
+                [DisplayName("matrixChained")]
+                public static string MatrixChained(bool present)
+                {
+                    int[,]? m = present ? new int[2, 3] : null;
+                    return m?.Length.ToString() ?? "null";
+                }
+
+                [DisplayName("matrix3D")]
+                public static int Matrix3D()
+                {
+                    int[,,]? cube = new int[2, 3, 4];
+                    return cube?.Length ?? -1;
+                }
+
+                [DisplayName("zeroDims")]
+                public static int ZeroDims(bool emptyOuter)
+                {
+                    int[,]? m = emptyOuter ? new int[0, 3] : new int[2, 0];
+                    return m?.Length ?? -1;
+                }
+
+                [DisplayName("patternLength")]
+                public static bool PatternLength(int expected)
+                {
+                    int[,] m = new int[2, 3];
+                    return expected == 6 ? m is { Length: 6 } : m is { Length: 2 };
+                }
+
+                [DisplayName("jaggedAnd1D")]
+                public static int JaggedAnd1D()
+                {
+                    int[]? a = new int[5];
+                    int[][]? j = new int[2][];
+                    return (a?.Length ?? 0) * 10 + (j?.Length ?? 0);
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<MatrixLengthContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(-1), contract.Matrix2D(false));
+        Assert.AreEqual(new BigInteger(6), contract.Matrix2D(true));
+        Assert.AreEqual("null", contract.MatrixChained(false));
+        Assert.AreEqual("6", contract.MatrixChained(true));
+        Assert.AreEqual(new BigInteger(24), contract.Matrix3D());
+        Assert.AreEqual(BigInteger.Zero, contract.ZeroDims(true));
+        Assert.AreEqual(BigInteger.Zero, contract.ZeroDims(false));
+        Assert.IsTrue(contract.PatternLength(6));
+        Assert.IsFalse(contract.PatternLength(2));
+        Assert.AreEqual(new BigInteger(52), contract.JaggedAnd1D());
+    }
+
     public abstract class NullableConditionalAccessContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
@@ -230,5 +447,33 @@ public class Contract : SmartContract
         [DisplayName("hasFlag")] public abstract bool HasFlag(bool present, int mask);
         [DisplayName("append")] public abstract string Append(bool present, string suffix);
         [DisplayName("inlineExtension")] public abstract bool InlineExtension(string? value);
+    }
+
+    public abstract class StatelessConditionalContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("testProp")] public abstract BigInteger? TestProp(bool present);
+        [DisplayName("testMethod")] public abstract BigInteger? TestMethod(bool present, int x);
+        [DisplayName("testVoid")] public abstract BigInteger? TestVoid(bool present);
+        [DisplayName("testIndex")] public abstract BigInteger? TestIndex(bool present, int index);
+        [DisplayName("testVirtual")] public abstract BigInteger? TestVirtual(bool present, int x);
+        [DisplayName("testThis")] public abstract BigInteger? TestThis(int x);
+        [DisplayName("testThisVirtualProp")] public abstract BigInteger? TestThisVirtualProp();
+        [DisplayName("testThisVirtual")] public abstract BigInteger? TestThisVirtual(int x);
+        [DisplayName("testPlainVirtual")] public abstract BigInteger? TestPlainVirtual(int x);
+        [DisplayName("testPlainVirtualProp")] public abstract BigInteger? TestPlainVirtualProp();
+        [DisplayName("testThisVirtualVoid")] public abstract BigInteger? TestThisVirtualVoid();
+        [DisplayName("testReceiverVirtual")] public abstract BigInteger? TestReceiverVirtual(bool present, int x);
+    }
+
+    public abstract class MatrixLengthContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("matrix2D")] public abstract BigInteger? Matrix2D(bool present);
+        [DisplayName("matrixChained")] public abstract string? MatrixChained(bool present);
+        [DisplayName("matrix3D")] public abstract BigInteger? Matrix3D();
+        [DisplayName("zeroDims")] public abstract BigInteger? ZeroDims(bool emptyOuter);
+        [DisplayName("patternLength")] public abstract bool PatternLength(int expected);
+        [DisplayName("jaggedAnd1D")] public abstract BigInteger? JaggedAnd1D();
     }
 }
