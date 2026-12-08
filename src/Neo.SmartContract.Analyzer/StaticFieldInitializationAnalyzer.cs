@@ -116,12 +116,12 @@ namespace Neo.SmartContract.Analyzer
 
         private bool IsValidUInt256(string value)
         {
-            return Regex.IsMatch(value, "^[0-9a-fA-F]{64}$");
+            return Regex.IsMatch(value, "^(0[xX])?[0-9a-fA-F]{64}$");
         }
 
         private bool IsValidUInt160(string value)
         {
-            return Regex.IsMatch(value, "^[0-9a-fA-F]{40}$") || Regex.IsMatch(value, "^N[0-9a-zA-Z]{33}$");
+            return Regex.IsMatch(value, "^(0[xX])?[0-9a-fA-F]{40}$") || Regex.IsMatch(value, "^N[0-9a-zA-Z]{33}$");
         }
 
         private bool IsValidECPoint(string value)
