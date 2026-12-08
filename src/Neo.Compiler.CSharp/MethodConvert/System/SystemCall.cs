@@ -419,6 +419,7 @@ internal partial class MethodConvert
         if (key == "string.ToString()") key = "object.ToString()";
         if (key.StartsWith("System.Enum.GetName<")) key = "System.Enum.GetName<>()";
         if (key.StartsWith("System.Enum.GetName(")) key = "System.Enum.GetName()";
+        if (symbol.IsGenericMethod && symbol.ContainingType.SpecialType == SpecialType.System_Array) key = symbol.OriginalDefinition.ToString()!;
         if (SystemCallHandlers.TryGetValue(key, out var handler))
         {
             handler(this, model, symbol, instanceExpression, arguments);
