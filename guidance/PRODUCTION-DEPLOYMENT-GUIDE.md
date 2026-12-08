@@ -184,19 +184,19 @@ public static void Pause()
 {
     if (!IsOwner())
         throw new Exception("Only owner can pause");
-    Storage.Put(Storage.CurrentContext, new[] { Prefix_Paused }, 1);
+    Storage.Put(new[] { Prefix_Paused }, 1);
 }
 
 public static void Unpause()
 {
     if (!IsOwner())
         throw new Exception("Only owner can unpause");
-    Storage.Delete(Storage.CurrentContext, new[] { Prefix_Paused });
+    Storage.Delete(new[] { Prefix_Paused });
 }
 
 private static void RequireNotPaused()
 {
-    if (Storage.Get(Storage.CurrentContext, new[] { Prefix_Paused }) is not null)
+    if (Storage.Get(new[] { Prefix_Paused }) is not null)
         throw new Exception("Contract is paused");
 }
 ```
