@@ -425,6 +425,9 @@ internal partial class MethodConvert
             return true;
         }
 
+        if (TryProcessNullableMember(model, symbol, instanceExpression, arguments))
+            return true;
+
         // A member declared by an exception type that comes from metadata: inside a
         // contract an exception is represented by its message (a ByteString), both when
         // the contract throws it and when the VM hands it to a catch handler. Message and
