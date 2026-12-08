@@ -7,6 +7,7 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
+using Neo.SmartContract.Testing.Exceptions;
 using System;
 using System.ComponentModel;
 using System.Numerics;
@@ -27,6 +28,32 @@ public class UnitTest_StringSliceSearchMatrix
 
             [DisplayName("substringToEnd")]
             public static string SubstringToEnd(string value, int start) => value.Substring(start);
+
+            [DisplayName("constantBoundsCase")]
+            public static string ConstantBoundsCase(string value, int mode) => mode switch
+            {
+                0 => value.Substring(1, 2),
+                1 => value.Substring(1, 0),
+                2 => value.Substring(1, 3),
+                3 => value.Substring(-1, 1),
+                4 => value.Substring(1, -1),
+                _ => value.Substring(4, 0)
+            };
+
+            [DisplayName("constantStart")]
+            public static string ConstantStart(string value, int length) => value.Substring(1, length);
+
+            [DisplayName("constantNegativeStart")]
+            public static string ConstantNegativeStart(string value, int length) => value.Substring(-1, length);
+
+            [DisplayName("constantLength")]
+            public static string ConstantLength(string value, int start) => value.Substring(start, 2);
+
+            [DisplayName("constantNegativeLength")]
+            public static string ConstantNegativeLength(string value, int start) => value.Substring(start, -1);
+
+            [DisplayName("constantEmptyLength")]
+            public static string ConstantEmptyLength(string value, int start) => value.Substring(start, 0);
 
             [DisplayName("indexOf")]
             public static int IndexOf(string value, string search) => value.IndexOf(search);
@@ -77,6 +104,28 @@ public class UnitTest_StringSliceSearchMatrix
                 $"SubstringToEnd({value}, {start}), {optimization}");
         }
 
+        Assert.AreEqual("bc", contract.ConstantBoundsCase("abc", 0));
+        Assert.AreEqual("", contract.ConstantBoundsCase("abc", 1));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantBoundsCase("abc", 2));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantBoundsCase("abc", 3));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantBoundsCase("abc", 4));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantBoundsCase("abc", 5));
+
+        Assert.AreEqual("bc", contract.ConstantStart("abc", 2));
+        Assert.AreEqual("", contract.ConstantStart("abc", 0));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantStart("abc", -1));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantStart("abc", 3));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantNegativeStart("abc", 1));
+
+        Assert.AreEqual("bc", contract.ConstantLength("abc", 1));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantLength("abc", -1));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantLength("abc", 2));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantNegativeLength("abc", 1));
+
+        Assert.AreEqual("", contract.ConstantEmptyLength("abc", 3));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantEmptyLength("abc", -1));
+        Assert.ThrowsExactly<TestException>(() => contract.ConstantEmptyLength("abc", 4));
+
         foreach (var (value, search) in new[]
         {
             ("", ""),
@@ -100,6 +149,12 @@ public class UnitTest_StringSliceSearchMatrix
     {
         [DisplayName("substring")] public abstract string? Substring(string value, int start, int length);
         [DisplayName("substringToEnd")] public abstract string? SubstringToEnd(string value, int start);
+        [DisplayName("constantBoundsCase")] public abstract string? ConstantBoundsCase(string value, BigInteger? mode);
+        [DisplayName("constantStart")] public abstract string? ConstantStart(string value, BigInteger? length);
+        [DisplayName("constantNegativeStart")] public abstract string? ConstantNegativeStart(string value, BigInteger? length);
+        [DisplayName("constantLength")] public abstract string? ConstantLength(string value, BigInteger? start);
+        [DisplayName("constantNegativeLength")] public abstract string? ConstantNegativeLength(string value, BigInteger? start);
+        [DisplayName("constantEmptyLength")] public abstract string? ConstantEmptyLength(string value, BigInteger? start);
         [DisplayName("indexOf")] public abstract BigInteger? IndexOf(string value, string search);
         [DisplayName("lastIndexOf")] public abstract BigInteger? LastIndexOf(string value, string search);
     }
