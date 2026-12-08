@@ -645,6 +645,14 @@ internal partial class MethodConvert
         if (arguments is not null)
             methodConvert.PrepareArgumentsForMethod(model, symbol, arguments, CallingConvention.StdCall);
 
+        bool startIsConstant = TryGetConstantArgument(model, symbol, "startIndex", arguments, out int startIndex);
+        bool lengthIsConstant = TryGetConstantArgument(model, symbol, "length", arguments, out int length);
+        if (startIsConstant || lengthIsConstant)
+        {
+            EmitStringSubstringWithConstants(methodConvert, startIsConstant ? startIndex : null, lengthIsConstant ? length : null);
+            return;
+        }
+
         using var tempScope = methodConvert.PreserveAnonymousVariables();
         byte lengthSlot = methodConvert.AddAnonymousVariable();
         byte startSlot = methodConvert.AddAnonymousVariable();
@@ -682,6 +690,105 @@ internal partial class MethodConvert
         methodConvert.LdLoc(lengthSlot);
         methodConvert.SubStr();
         methodConvert.ChangeType(StackItemType.ByteString);        // Convert to ByteString
+    }
+
+    /// <summary>
+    /// Emits Substring when at least one bound is a compile-time constant.
+    /// </summary>
+    private static void EmitStringSubstringWithConstants(MethodConvert methodConvert, int? startIndex, int? length)
+    {
+        if (startIndex < 0)
+        {
+            methodConvert.Drop(3);
+            EmitSubstringThrow(methodConvert, "startIndex");
+            return;
+        }
+        if (length < 0)
+        {
+            methodConvert.Drop(3);
+            EmitSubstringThrow(methodConvert, "length");
+            return;
+        }
+
+        if (startIndex.HasValue && length.HasValue)
+        {
+            if (length == 0)
+            {
+                JumpTarget inRange = new();
+                methodConvert.Drop(2);
+                methodConvert.Size();                              // [size]
+                methodConvert.Push(startIndex.Value);              // [size, startIndex]
+                methodConvert.JumpIfGreaterOrEqual(inRange);       // size >= startIndex
+                EmitSubstringThrow(methodConvert, "length");
+                inRange.Instruction = methodConvert.Nop();
+                methodConvert.Push("");
+                return;
+            }
+
+            JumpTarget rangeOk = new();
+            methodConvert.Pick(2);                                 // [source, startIndex, length, source]
+            methodConvert.Size();                                  // [source, startIndex, length, size]
+            methodConvert.Push((long)startIndex.Value + length.Value); // [source, startIndex, length, size, end]
+            methodConvert.JumpIfGreaterOrEqual(rangeOk);               // size >= end
+            methodConvert.Drop(3);
+            EmitSubstringThrow(methodConvert, "length");
+
+            rangeOk.Instruction = methodConvert.Nop();
+            methodConvert.SubStr();
+            methodConvert.ChangeType(StackItemType.ByteString);
+            return;
+        }
+
+        if (startIndex.HasValue)
+        {
+            JumpTarget rangeFailed = new();
+            methodConvert.Dup();                            // [source, startIndex, length, length]
+            methodConvert.Push(0);
+            methodConvert.JumpIfLess(rangeFailed);          // length < 0
+
+            JumpTarget rangeOk = new();
+            methodConvert.Pick(2);                          // [source, startIndex, length, source]
+            methodConvert.Size();                           // [source, startIndex, length, size]
+            methodConvert.Over();                           // [source, startIndex, length, size, length]
+            methodConvert.Push(startIndex.Value);
+            methodConvert.Add();                            // [source, startIndex, length, size, startIndex + length]
+            methodConvert.JumpIfGreaterOrEqual(rangeOk);    // size >= startIndex + length
+            rangeFailed.Instruction = methodConvert.Nop();
+            methodConvert.Drop(3);
+            EmitSubstringThrow(methodConvert, "length");
+
+            rangeOk.Instruction = methodConvert.Nop();
+        }
+        else  // Only length is constant
+        {
+            JumpTarget startFailed = new();
+            methodConvert.Over();                                // [source, startIndex, length, startIndex]
+            methodConvert.Push(0);
+            methodConvert.JumpIfLess(startFailed);               // startIndex >= 0
+
+            JumpTarget constantRangeOk = new();
+            methodConvert.Pick(2);                                // [source, startIndex, length, source]
+            methodConvert.Size();                                 // [source, startIndex, length, size]
+            methodConvert.Pick(2);                                // [source, startIndex, length, size, startIndex]
+            if (length > 0)
+            {
+                methodConvert.Push(length.Value);
+                methodConvert.Add();                              // [source, startIndex, length, size, startIndex + length]
+            }
+            methodConvert.JumpIfGreaterOrEqual(constantRangeOk);  // size >= startIndex + length
+            startFailed.Instruction = methodConvert.Drop(3);
+            EmitSubstringThrow(methodConvert, "startIndex");
+
+            constantRangeOk.Instruction = methodConvert.Nop();
+            if (length == 0)
+            {
+                methodConvert.Drop(3);
+                methodConvert.Push("");
+                return;
+            }
+        }
+        methodConvert.SubStr();
+        methodConvert.ChangeType(StackItemType.ByteString);
     }
 
     /// <summary>

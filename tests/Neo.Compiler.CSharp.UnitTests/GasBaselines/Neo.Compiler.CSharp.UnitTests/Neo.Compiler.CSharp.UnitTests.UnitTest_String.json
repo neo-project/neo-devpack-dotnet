@@ -233,7 +233,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestStartsWithConstantPrefixGas#4": 271261,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestStartsWithConstantPrefixGas#5": 271261,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestStartsWithConstantPrefixGas#6": 270947,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestSubstring#1": 274588,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestSubstring#1": 274018,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestSubstringToEnd#1": 271546,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestSubstringToEnd#2": 271544,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_String.Test_TestSubstringToEnd#3": 271580,
