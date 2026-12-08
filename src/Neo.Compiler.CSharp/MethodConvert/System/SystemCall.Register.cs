@@ -498,6 +498,8 @@ internal partial class MethodConvert
     {
         RegisterHandler((Array a) => a.Length, HandleArrayLength);
         RegisterHandler((Array array) => Array.Reverse(array), HandleArrayReverse);
+        // C# binds Array.Reverse on a typed array to the generic Reverse<T>(T[]); it lowers the same way.
+        AddAlias("System.Array.Reverse<T>(T[])", HandleArrayReverse);
     }
 
     private static void RegisterObjectHandlers()
