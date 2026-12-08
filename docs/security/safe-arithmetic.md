@@ -26,6 +26,8 @@ This guide focuses on implementing safe arithmetic operations in Neo smart contr
 > The VM will throw an exception if a value exceeds this limit, providing automatic overflow protection.
 > However, we still recommend implementing explicit bounds checking for business logic validation.
 
+> **Fixed-width integers**: `int`, `long` and `uint` have no such protection. They wrap as they do in C#, unless the contract is compiled with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>` (nccs `--checked`): see [Checked and unchecked integer operations](../csharp-syntax/SemanticDifferences.md#checked-and-unchecked-integer-operations).
+
 ```csharp
 using Neo.SmartContract.Framework;
 using Neo.SmartContract.Framework.Services;
