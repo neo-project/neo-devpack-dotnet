@@ -115,6 +115,12 @@ internal partial class MethodConvert
 
             typeSymbol = GetTypeSymbol(syntaxNode, model);
 
+            // Outside field initializers (locals, assignments, returns, arguments), a constant string
+            // reaches UInt160/UInt256/ECPoint through the framework's implicit operator.
+            if (typeSymbol is null && value is string &&
+                model.GetConversion(syntax) is { IsImplicit: true, IsUserDefined: true, MethodSymbol: { } conversion })
+                typeSymbol = conversion.ContainingType;
+
             if (typeSymbol != null)
             {
                 value = ConvertComplexConstantTypes(typeSymbol, value, syntax);
