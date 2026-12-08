@@ -234,8 +234,8 @@ internal partial class MethodConvert
                 // Example: field (auto-property backing field access)
                 ConvertFieldExpression(model, expression);
                 break;
-            case IdentifierNameSyntax expression:
-                // Example: myVariable
+            case SimpleNameSyntax expression:
+                // Example: myVariable, Method<int> (generic method group)
                 ConvertIdentifierNameExpression(model, expression);
                 break;
             case ImplicitArrayCreationExpressionSyntax expression:
