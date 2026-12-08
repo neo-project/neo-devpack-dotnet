@@ -179,7 +179,9 @@ namespace Neo.Compiler.SecurityAnalyzer
 
             foreach (ContractMethodDescriptor method in methods)
             {
-                if (method.Name is "_deploy" or "_initialize")
+                // The callbacks are authenticated by the contract that calls them, which
+                // TokenCallbackAuthorizationAnalyzer checks.
+                if (method.Name is "_deploy" or "_initialize" or "onNEP17Payment" or "onNEP11Payment" or "onOracleResponse")
                     continue;
 
                 MethodAnalysisResult result = methodResults[method.Offset];

@@ -351,45 +351,57 @@ internal partial class MethodConvert
         if (typeInfo.Type == null)
             throw new CompilationException(expression, DiagnosticId.InvalidType, $"Invalid type in typeof expression: {expression.Type}");
 
-        ITypeSymbol Resolve(ITypeSymbol type)
-        {
-            if (type is ITypeParameterSymbol parameter)
-            {
-                for (ISymbol? scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
-                     scope is not null; scope = scope.ContainingSymbol)
-                {
-                    if (scope is IMethodSymbol method)
-                        for (int i = 0; i < method.TypeParameters.Length; i++)
-                            if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, method.TypeParameters[i].OriginalDefinition) &&
-                                !SymbolEqualityComparer.Default.Equals(parameter, method.TypeArguments[i]))
-                                return Resolve(method.TypeArguments[i]);
-
-                    if (scope is INamedTypeSymbol containingType)
-                        for (int i = 0; i < containingType.TypeParameters.Length; i++)
-                            if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, containingType.TypeParameters[i].OriginalDefinition) &&
-                                !SymbolEqualityComparer.Default.Equals(parameter, containingType.TypeArguments[i]))
-                                return Resolve(containingType.TypeArguments[i]);
-                }
-
-                return parameter;
-            }
-
-            if (type is IArrayTypeSymbol array)
-                return model.Compilation.CreateArrayTypeSymbol(Resolve(array.ElementType), array.Rank);
-
-            if (type is INamedTypeSymbol named && named.IsGenericType)
-            {
-                ITypeSymbol[] arguments = named.TypeArguments.Select(Resolve).ToArray();
-                return named.OriginalDefinition.Construct(arguments);
-            }
-
-            return type;
-        }
-
-        ITypeSymbol resolved = Resolve(typeInfo.Type);
+        ITypeSymbol resolved = ResolveTypeParameters(model, typeInfo.Type);
         Push(resolved is IArrayTypeSymbol or INamedTypeSymbol { IsGenericType: true }
             ? resolved.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
             : resolved.Name);
+    }
+
+    /// <summary>
+    /// Replaces the type parameters in <paramref name="type"/> with the type arguments of the method
+    /// being converted, or of its containing types.
+    /// </summary>
+    private ITypeSymbol ResolveTypeParameters(SemanticModel model, ITypeSymbol type)
+    {
+        if (type is ITypeParameterSymbol parameter)
+        {
+            for (ISymbol? scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
+                 scope is not null; scope = scope.ContainingSymbol)
+            {
+                if (scope is IMethodSymbol method)
+                {
+                    for (int i = 0; i < method.TypeParameters.Length; i++)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, method.TypeParameters[i].OriginalDefinition) &&
+                            !SymbolEqualityComparer.Default.Equals(parameter, method.TypeArguments[i]))
+                            return ResolveTypeParameters(model, method.TypeArguments[i]);
+                    }
+                }
+
+                if (scope is INamedTypeSymbol containingType)
+                {
+                    for (int i = 0; i < containingType.TypeParameters.Length; i++)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, containingType.TypeParameters[i].OriginalDefinition) &&
+                            !SymbolEqualityComparer.Default.Equals(parameter, containingType.TypeArguments[i]))
+                            return ResolveTypeParameters(model, containingType.TypeArguments[i]);
+                    }
+                }
+            }
+
+            return parameter;
+        }
+
+        if (type is IArrayTypeSymbol array)
+            return model.Compilation.CreateArrayTypeSymbol(ResolveTypeParameters(model, array.ElementType), array.Rank);
+
+        if (type is INamedTypeSymbol named && named.IsGenericType)
+        {
+            ITypeSymbol[] arguments = named.TypeArguments.Select(t => ResolveTypeParameters(model, t)).ToArray();
+            return named.OriginalDefinition.Construct(arguments);
+        }
+
+        return type;
     }
 
     private static ITypeSymbol? GetTypeSymbol(SyntaxNode? syntaxNode, SemanticModel model)

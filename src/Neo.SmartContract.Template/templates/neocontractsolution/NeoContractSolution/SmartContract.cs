@@ -50,6 +50,9 @@ namespace NeoContractSolution
         // When this contract address is included in the transaction signature,
         // this method will be triggered as a VerificationTrigger to verify that the signature is correct.
         // For example, this method needs to be called when withdrawing token from the contract.
+        // This lets the owner sign as the contract and move anything held at its address.
+        // Remove it if the contract will hold other people's assets (deposits, escrow, pools);
+        // in that case, write an explicit, limited withdraw method instead.
         [Safe]
         public static bool Verify() => IsOwner();
 

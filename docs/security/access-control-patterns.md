@@ -785,6 +785,7 @@ public class TimeBasedAccessContract : SmartContract
 ### 1. Access Control Security Checklist
 
 - ✅ **Always use `Runtime.CheckWitness()`** for cryptographic verification
+- ✅ **No owner `verify` on a contract that holds users' assets** - an owner `verify` lets the owner sign as the contract and move anything held at its address
 - ✅ **Implement fail-safe defaults** - deny access by default
 - ✅ **Use principle of least privilege** - grant minimum necessary permissions
 - ✅ **Validate all inputs** before performing authorization checks
