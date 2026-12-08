@@ -116,6 +116,63 @@ public class UnitTest_CatchDiagnostics
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
     }
 
+    [TestMethod]
+    public void ExceptionFilter_TrueRunsCatch()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using System;
+            using Neo.SmartContract.Framework;
+            public class Contract : SmartContract
+            {
+                public static int Test()
+                {
+                    try { throw new Exception("boom"); }
+                    catch (Exception e) when (e.Message.Length > 0) { return 1; }
+                    return 0;
+                }
+            }
+            """);
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<CatchFilterContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(1, contract.Test());
+    }
+
+    [TestMethod]
+    public void ExceptionFilter_FalseRethrowsToEnclosingCatch()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using System;
+            using Neo.SmartContract.Framework;
+            public class Contract : SmartContract
+            {
+                public static int Test()
+                {
+                    try
+                    {
+                        try { throw new Exception("boom"); }
+                        catch (Exception e) when (false) { return 1; }
+                    }
+                    catch (Exception) { return 2; }
+                    return 0;
+                }
+            }
+            """);
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<CatchFilterContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(2, contract.Test());
+    }
+
+    public abstract class CatchFilterContract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("test")]
+        public abstract int Test();
+    }
+
     public abstract class CatchMessageContract(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {

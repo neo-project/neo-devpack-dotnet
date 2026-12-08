@@ -4,6 +4,12 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|---------------------------------
 NC4065  | Usage    | Info     | StringConcatenationInLoopAnalyzer
 
+### Removed Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|---------------------------------
+NC4040  | Syntax   | Error    | Exception filters are now supported by the compiler.
+
 ### Changed Rules
 
 Rule ID | New Category | New Severity | Old Category | Old Severity | Notes

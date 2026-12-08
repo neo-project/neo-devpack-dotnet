@@ -53,9 +53,9 @@ public class Calculator
 
 ### exception_filter - Exception filters
 
-Status: unsupported
+Status: supported
 Scope: method
-Notes: Exception filters compile only when the compiler lowers the filter to IL; Neo does not support this lowering yet.
+Notes: Exception filters (`when` clauses) are evaluated at runtime; a filter that returns false rethrows the caught exception to the next enclosing handler.
 ```csharp
 try
 {

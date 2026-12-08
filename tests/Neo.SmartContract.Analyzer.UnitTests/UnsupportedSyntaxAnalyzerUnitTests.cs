@@ -196,7 +196,7 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task ExceptionFilter_IsFlagged()
+    public async Task ExceptionFilter_IsAllowed()
     {
         var test = """
                    using System;
@@ -208,15 +208,14 @@ public class UnsupportedSyntaxAnalyzerUnitTests
                            try
                            {
                            }
-                           catch (Exception ex) {|#0:when (ex != null)|}
+                           catch (Exception ex) when (ex != null)
                            {
                            }
                        }
                    }
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.ExceptionFilterRuleId).WithLocation(0);
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
     [TestMethod]

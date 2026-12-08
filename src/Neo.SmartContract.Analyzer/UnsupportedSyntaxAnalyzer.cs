@@ -33,7 +33,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
     public const string DynamicBindingRuleId = "NC4037";
     public const string AsyncMethodRuleId = "NC4038";
     public const string AwaitExpressionRuleId = "NC4039";
-    public const string ExceptionFilterRuleId = "NC4040";
     public const string LocalFunctionRuleId = "NC4042";
     public const string AwaitForEachRuleId = "NC4045";
     public const string NativeIntRuleId = "NC4046";
@@ -80,11 +79,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         AwaitExpressionRuleId,
         "Await expressions are not supported",
         "Await expressions are not supported by the Neo compiler.");
-
-    private static readonly DiagnosticDescriptor ExceptionFilterRule = CreateDescriptor(
-        ExceptionFilterRuleId,
-        "Exception filters are not supported",
-        "Exception filters (when clauses) are not supported by the Neo compiler.");
 
     private static readonly DiagnosticDescriptor LocalFunctionRule = CreateDescriptor(
         LocalFunctionRuleId,
@@ -160,7 +154,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         DynamicBindingRule,
         AsyncMethodRule,
         AwaitExpressionRule,
-        ExceptionFilterRule,
         LocalFunctionRule,
         AwaitForEachRule,
         NativeIntRule,
@@ -187,7 +180,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeDynamicBinding, SyntaxKind.IdentifierName);
         context.RegisterSyntaxNodeAction(AnalyzeMethodDeclaration, SyntaxKind.MethodDeclaration);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(AwaitExpressionRule), SyntaxKind.AwaitExpression);
-        context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(ExceptionFilterRule), SyntaxKind.CatchFilterClause);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(LocalFunctionRule), SyntaxKind.LocalFunctionStatement);
         context.RegisterSyntaxNodeAction(AnalyzeForEachStatement, SyntaxKind.ForEachStatement, SyntaxKind.ForEachVariableStatement);
         context.RegisterSyntaxNodeAction(AnalyzeNativeSizedIntegers, SyntaxKind.IdentifierName);

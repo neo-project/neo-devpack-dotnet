@@ -30,7 +30,6 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["dynamic_binding"] = ["NC4037"],
             ["async_method"] = ["NC4038"],
             ["await_expression"] = ["NC4039"],
-            ["exception_filter"] = ["NC4040"],
             ["local_function"] = ["NC4042"],
             ["ref_return"] = ["NC4042"],
             ["ref_argument_array_element"] = ["NC4010"],

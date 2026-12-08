@@ -95,8 +95,6 @@ namespace Neo.Compiler
             if (syntax.Catches.Count > 0)
             {
                 CatchClauseSyntax catchClause = syntax.Catches[0];
-                if (catchClause.Filter is not null)
-                    throw new CompilationException(catchClause.Filter, DiagnosticId.CatchFilter, $"Unsupported syntax: {catchClause.Filter}");
                 if (catchClause.Declaration is { } declaration &&
                     !SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(declaration.Type).Type,
                         model.Compilation.GetTypeByMetadataName("System.Exception")))
@@ -128,8 +126,23 @@ namespace Neo.Compiler
                 // exactly those leftovers while preserving a surrounding pending return.
                 RestoreMethodStackDepth(tryEntryDepthIndex);
                 _exceptionStack.Push(exceptionIndex);
+                // Catch filter (`when` clause): evaluate the condition with the exception
+                // object on the stack. If false, rethrow the exception to the next
+                // enclosing handler.
+                JumpTarget rethrowTarget = new();
+                if (catchClause.Filter is not null)
+                {
+                    using (InsertSequencePoint(catchClause.Filter.FilterExpression))
+                        ConvertExpression(model, catchClause.Filter.FilterExpression);
+                    Jump(OpCode.JMPIFNOT_L, rethrowTarget);
+                }
                 ConvertStatement(model, catchClause.Block);
                 Jump(OpCode.ENDTRY_L, endTarget);
+                if (catchClause.Filter is not null)
+                {
+                    rethrowTarget.Instruction = AccessSlot(OpCode.LDLOC, exceptionIndex);
+                    AddInstruction(OpCode.THROW);
+                }
                 if (sc.AdditionalEndTryTargetToInstruction != null)
                     // handles `break`, `continue` and `goto` in multi-layered nested try with finally
                     foreach (JumpTarget i in sc.AdditionalEndTryTargetToInstruction.Values)
