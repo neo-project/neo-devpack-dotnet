@@ -26,8 +26,9 @@ using VmInstruction = Neo.VM.Instruction;
 namespace Neo.Compiler.SecurityAnalyzer
 {
     /// <summary>
-    /// Reports NEP-17/NEP-11 payment callbacks that can write storage on behalf of a
-    /// caller that was never validated through <c>Runtime.CallingScriptHash</c>.
+    /// Reports NEP-17/NEP-11 payment callbacks and the oracle callback (<c>onOracleResponse</c>)
+    /// that can write storage on behalf of a caller that was never validated through
+    /// <c>Runtime.CallingScriptHash</c>.
     /// </summary>
     /// <remarks>
     /// A callback is vulnerable when a storage write is reachable from its entry
@@ -58,9 +59,9 @@ namespace Neo.Compiler.SecurityAnalyzer
                 if (vulnerableMethodNames.Count == 0)
                     return "";
 
-                string result = $"[SECURITY] The following token payment callbacks write storage without validating Runtime.CallingScriptHash:{Environment.NewLine}" +
+                string result = $"[SECURITY] The following callbacks write storage without validating Runtime.CallingScriptHash:{Environment.NewLine}" +
                     $"\t{string.Join(", ", vulnerableMethodNames)}{Environment.NewLine}" +
-                    $"Validate the calling token contract hash in NEP-17/NEP-11 payment callbacks before mutating state.{Environment.NewLine}";
+                    $"Validate the calling contract hash (the token contract, or the oracle contract for `onOracleResponse`) before mutating state.{Environment.NewLine}";
                 if (print)
                     Console.Write(result);
                 return result;
@@ -78,7 +79,7 @@ namespace Neo.Compiler.SecurityAnalyzer
             NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
         {
             ContractMethodDescriptor[] callbacks = manifest.Abi.Methods
-                .Where(m => IsPaymentCallback(m.Name))
+                .Where(m => IsCallback(m.Name))
                 .ToArray();
             if (callbacks.Length == 0)
                 return new TokenCallbackAuthorizationVulnerability(Array.Empty<string>(), debugInfo);
@@ -125,9 +126,12 @@ namespace Neo.Compiler.SecurityAnalyzer
             }
         }
 
-        private static bool IsPaymentCallback(string name) =>
+        // The callbacks are authenticated by the contract that calls them: the token contract
+        // for a payment callback, the oracle contract for onOracleResponse.
+        private static bool IsCallback(string name) =>
             string.Equals(name, "onNEP17Payment", StringComparison.Ordinal) ||
-            string.Equals(name, "onNEP11Payment", StringComparison.Ordinal);
+            string.Equals(name, "onNEP11Payment", StringComparison.Ordinal) ||
+            string.Equals(name, "onOracleResponse", StringComparison.Ordinal);
 
         private static bool IsStorageWrite(VmInstruction instruction) =>
             instruction.OpCode == OpCode.SYSCALL && (
