@@ -25,11 +25,16 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         [DataRow(OpCode.SWAP, OpCode.DROP, OpCode.NIP, 2)]
         [DataRow(OpCode.TUCK, OpCode.DROP, OpCode.SWAP, 2)]
         [DataRow(OpCode.SWAP, OpCode.OVER, OpCode.TUCK, 2)]
+        [DataRow(OpCode.DUP, OpCode.SWAP, OpCode.DUP, 1)]
+        [DataRow(OpCode.OVER, OpCode.REVERSE3, OpCode.OVER, 2)]
+        [DataRow(OpCode.TUCK, OpCode.REVERSE3, OpCode.TUCK, 2)]
+        [DataRow(OpCode.SWAP, OpCode.TUCK, OpCode.OVER, 2)]
+        [DataRow(OpCode.SWAP, OpCode.REVERSE3, OpCode.ROT, 3)]
         public void Fusion_RewritesEquivalentSequence(OpCode first, OpCode second, OpCode expected, int itemCount)
         {
-            byte[] prefix = itemCount == 2
-                ? [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2]
-                : [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3];
+            byte[] prefix = Enumerable.Range(1, itemCount)
+                .Select(static value => (byte)((int)OpCode.PUSH0 + value))
+                .ToArray();
             byte[] original = [.. prefix, (byte)first, (byte)second, (byte)OpCode.RET];
             byte[] optimized = Apply(original);
             byte[] expectedScript = [.. prefix, (byte)expected, (byte)OpCode.RET];
@@ -43,14 +48,31 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         [DataRow(OpCode.TUCK, OpCode.DROP, 2)]
         [DataRow(OpCode.SWAP, OpCode.OVER, 2)]
         [DataRow(OpCode.SWAP, OpCode.ROT, 3)]
+        [DataRow(OpCode.DUP, OpCode.SWAP, 1)]
+        [DataRow(OpCode.OVER, OpCode.REVERSE3, 2)]
+        [DataRow(OpCode.TUCK, OpCode.REVERSE3, 2)]
+        [DataRow(OpCode.SWAP, OpCode.TUCK, 2)]
+        [DataRow(OpCode.SWAP, OpCode.REVERSE3, 3)]
         public void Fusion_DoesNotRewriteWhenSecondInstructionIsJumpTarget(OpCode first, OpCode second, int itemCount)
         {
-            byte[] prefix = itemCount == 2
-                ? [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2]
-                : [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3];
+            byte[] prefix = Enumerable.Range(1, itemCount)
+                .Select(static value => (byte)((int)OpCode.PUSH0 + value))
+                .ToArray();
             byte[] script = [.. prefix, (byte)OpCode.JMP, 0x03, (byte)first, (byte)second, (byte)OpCode.RET];
             NefFile rewritten = Peephole.Rewrite(CreateNefFile(script), CreateManifest(), PeepholeRule.StackOpFusion);
             CollectionAssert.AreEqual(script, rewritten.Script.AsMemory().ToArray());
+        }
+
+        [TestMethod]
+        public void Fusion_RewritesTripleRotAsTwoReverses()
+        {
+            byte[] original = [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3, (byte)OpCode.ROT, (byte)OpCode.ROT, (byte)OpCode.ROT, (byte)OpCode.RET];
+            byte[] expected = [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3, (byte)OpCode.REVERSE3, (byte)OpCode.REVERSE3, (byte)OpCode.RET];
+            byte[] optimized = Apply(original);
+            CollectionAssert.AreEqual(expected, optimized);
+            Assert.IsLessThan(original.Length, optimized.Length);
+            AssertSameBehavior(original, optimized);
+            CollectionAssert.AreEqual(optimized, Apply(optimized));
         }
 
         [TestMethod]
@@ -103,11 +125,16 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         [DataRow(OpCode.TUCK, OpCode.DROP, OpCode.SWAP, 2)]
         [DataRow(OpCode.SWAP, OpCode.OVER, OpCode.TUCK, 2)]
         [DataRow(OpCode.SWAP, OpCode.ROT, OpCode.REVERSE3, 3)]
+        [DataRow(OpCode.DUP, OpCode.SWAP, OpCode.DUP, 1)]
+        [DataRow(OpCode.OVER, OpCode.REVERSE3, OpCode.OVER, 2)]
+        [DataRow(OpCode.TUCK, OpCode.REVERSE3, OpCode.TUCK, 2)]
+        [DataRow(OpCode.SWAP, OpCode.TUCK, OpCode.OVER, 2)]
+        [DataRow(OpCode.SWAP, OpCode.REVERSE3, OpCode.ROT, 3)]
         public void Fusion_IsIdempotent(OpCode first, OpCode second, OpCode expected, int itemCount)
         {
-            byte[] prefix = itemCount == 2
-                ? [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2]
-                : [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3];
+            byte[] prefix = Enumerable.Range(1, itemCount)
+                .Select(static value => (byte)((int)OpCode.PUSH0 + value))
+                .ToArray();
             byte[] once = Apply([.. prefix, (byte)first, (byte)second, (byte)OpCode.RET]);
             byte[] twice = Apply(once);
             CollectionAssert.AreEqual(once, twice);
