@@ -930,4 +930,44 @@ internal partial class MethodConvert
         methodConvert.Push(0);                                     // Push default value (0)
         endTarget.Instruction = methodConvert.Nop();               // End target
     }
+
+    /// <summary>
+    /// Handles HasValue, Value and both GetValueOrDefault overloads of a Nullable&lt;T&gt; that has no
+    /// type-specific handler, such as a nullable enum, struct or tuple.
+    /// </summary>
+    /// <remarks>
+    /// A nullable value is either null or the underlying value itself, so these members lower the
+    /// same way for every T. GetValueOrDefault(defaultValue) evaluates its argument even when the
+    /// receiver has a value, as C# does.
+    /// </remarks>
+    private bool TryProcessNullableMember(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
+    {
+        // Only HasValue, Value and GetValueOrDefault are handled here; they are instance
+        // members, so the receiver is always present. Equals, GetHashCode and ToString
+        // never reach this point (they are rejected or handled earlier).
+        if (!IsNullableValueType(symbol.ContainingType)
+            || symbol.Name is not ("get_HasValue" or "get_Value" or "GetValueOrDefault"))
+            return false;
+
+        ConvertExpression(model, instanceExpression!);
+        switch (symbol.Name, symbol.Parameters.Length)
+        {
+            case ("get_HasValue", _):
+                IsNull();
+                Not();
+                return true;
+            case ("get_Value", _):
+                EmitIf(() => { Dup(); IsNull(); }, () => Throw());
+                return true;
+            case ("GetValueOrDefault", 0):
+                // In a generic method T is a type parameter; its default depends on the type argument.
+                ITypeSymbol valueType = ResolveTypeParameters(model, symbol.ContainingType.TypeArguments[0]);
+                EmitIf(() => { Dup(); IsNull(); }, () => { Drop(); PushDefault(valueType); });
+                return true;
+            default:
+                PrepareArgumentsForMethod(model, symbol, arguments!);
+                EmitIf(() => { Over(); IsNull(); }, () => Nip(), () => Drop());
+                return true;
+        }
+    }
 }
