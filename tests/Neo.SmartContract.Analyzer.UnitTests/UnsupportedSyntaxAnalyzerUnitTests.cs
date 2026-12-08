@@ -445,16 +445,43 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task ListPattern_IsFlagged()
+    public async Task ListPatternOnArray_IsAllowed()
     {
         var test = """
                    class Test
                    {
-                       bool IsMatch(int[] values) => {|#0:values is [1, .. _]|};
+                       bool IsMatch(int[] values) => values is [1, .. _] or [.., > 3] or [];
                    }
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.ListPatternRuleId).WithSpan(3, 45, 3, 54);
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [TestMethod]
+    public async Task ListPatternCapturingSlice_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       bool IsMatch(int[] values) => values is [1, .. var rest] && rest.Length > 0;
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.ListPatternRuleId).WithSpan(3, 45, 3, 61);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task ListPatternOnString_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       bool IsMatch(string value) => value is ['a', ..];
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.ListPatternRuleId).WithSpan(3, 44, 3, 53);
         await VerifyCS.VerifyAnalyzerAsync(test, expected);
     }
 
