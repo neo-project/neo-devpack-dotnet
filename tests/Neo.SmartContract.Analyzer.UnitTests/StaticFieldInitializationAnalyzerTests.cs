@@ -105,6 +105,31 @@ namespace Neo.SmartContract.Analyzer.UnitTests
         }
 
         [TestMethod]
+        [DataRow("UInt160", "0xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5")]
+        [DataRow("UInt160", "0Xef4073a0f2b305a38ec4050e4d3d28bc40ea63f5")]
+        [DataRow("UInt256", "0xedcf8679104ec2911a4fe29ad7db232a493e5b990fb1da7af0c7b989948c8925")]
+        [DataRow("UInt256", "0Xedcf8679104ec2911a4fe29ad7db232a493e5b990fb1da7af0c7b989948c8925")]
+        public async Task ValidPrefixedHexInitialization_NoDiagnostic(string typeName, string value)
+        {
+            var code = CreateFrameworkTypeCode(typeName, $"prefixed = \"{value}\"");
+
+            await VerifyAnalyzerAsync(code);
+        }
+
+        [TestMethod]
+        public async Task PrefixedECPointInitialization_ReportsDiagnostic()
+        {
+            var code = CreateFrameworkTypeCode(
+                "ECPoint",
+                """{|#0:prefixedECPoint = "0x024700db2e90d9f02c4f9fc862abaca92725f95b4fddcc8d7ffa538693ecf463a9"|}""");
+
+            var expectedDiagnostic = Verifier.Diagnostic(StaticFieldInitializationAnalyzer.DiagnosticId)
+                .WithLocation(0).WithArguments("ECPoint must be initialized with a 66-character hex string.");
+
+            await VerifyAnalyzerAsync(code, expectedDiagnostic);
+        }
+
+        [TestMethod]
         public async Task ValidUInt160AddressInitialization_NoDiagnostic()
         {
             var code = CreateFrameworkTypeCode(
