@@ -363,16 +363,24 @@ internal partial class MethodConvert
                  scope is not null; scope = scope.ContainingSymbol)
             {
                 if (scope is IMethodSymbol method)
+                {
                     for (int i = 0; i < method.TypeParameters.Length; i++)
+                    {
                         if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, method.TypeParameters[i].OriginalDefinition) &&
                             !SymbolEqualityComparer.Default.Equals(parameter, method.TypeArguments[i]))
                             return ResolveTypeParameters(model, method.TypeArguments[i]);
+                    }
+                }
 
                 if (scope is INamedTypeSymbol containingType)
+                {
                     for (int i = 0; i < containingType.TypeParameters.Length; i++)
+                    {
                         if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, containingType.TypeParameters[i].OriginalDefinition) &&
                             !SymbolEqualityComparer.Default.Equals(parameter, containingType.TypeArguments[i]))
                             return ResolveTypeParameters(model, containingType.TypeArguments[i]);
+                    }
+                }
             }
 
             return parameter;
