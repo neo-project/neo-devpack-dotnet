@@ -97,6 +97,11 @@ public class OwnableTests<T> : TestBase<T>
 
     #region Tests
 
+    /// <summary>
+    /// Assert that the owner can sign as the contract, and that nobody else can.
+    /// This only shows that an owner verify works. For a contract that holds other people's
+    /// assets, the right test is that the ABI has no verify at all.
+    /// </summary>
     [TestMethod]
     public virtual void TestVerify()
     {
