@@ -130,7 +130,8 @@ internal partial class MethodConvert
     }
 
     /// <summary>
-    /// Handles the BigInteger.Sign property by returning the sign of the BigInteger.
+    /// Handles the BigInteger.Sign property and the static numeric Sign methods (int.Sign, long.Sign, ...)
+    /// by returning the sign of the value.
     /// </summary>
     /// <param name="methodConvert">The method converter instance</param>
     /// <param name="model">The semantic model</param>
@@ -144,6 +145,8 @@ internal partial class MethodConvert
     {
         if (instanceExpression is not null)
             methodConvert.ConvertExpression(model, instanceExpression);
+        if (arguments is not null)
+            methodConvert.PrepareArgumentsForMethod(model, symbol, arguments);
         methodConvert.Sign();                                      // Get sign of value
     }
 
