@@ -112,6 +112,46 @@ public class Contract : SmartContract
         }
 
         [TestMethod]
+        public void Test_MissingCheckWitness_Skips_Payment_And_Oracle_Callbacks()
+        {
+            // Both callbacks check their caller. TokenCallbackAuthorizationAnalyzer owns that
+            // check, so this analyzer must not ask for a witness check here.
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+using System.Numerics;
+
+public class Contract : SmartContract
+{
+    public static void OnNEP17Payment(UInt160 from, BigInteger amount, object data)
+    {
+        ExecutionEngine.Assert(Runtime.CallingScriptHash == GAS.Hash, ""GAS only"");
+        StorageMap credits = new(Storage.CurrentContext, 0x01);
+        credits.Put(from, (BigInteger)credits.Get(from) + amount);
+    }
+
+    public static void OnOracleResponse(string url, object userData, OracleResponseCode code, string result)
+    {
+        ExecutionEngine.Assert(Runtime.CallingScriptHash == Oracle.Hash, ""only the oracle"");
+        Storage.Put(Storage.CurrentContext, ""price"", result);
+    }
+}";
+
+            var context = TestHelper.CompileSingleContract(source);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+            var nef = context.CreateExecutable();
+            var manifest = context.CreateManifest();
+
+            var result = MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(nef, manifest, null);
+            Assert.AreEqual(0, result.vulnerableMethodNames.Count, string.Join(", ", result.vulnerableMethodNames));
+            Assert.AreEqual("", result.GetWarningInfo(print: false));
+
+            var callbackResult = TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(nef, manifest, null);
+            Assert.AreEqual(0, callbackResult.vulnerableMethodNames.Count);
+        }
+
+        [TestMethod]
         public void Test_MissingCheckWitness_DoesNotFlag_DominatingWitness()
         {
             const string source = @"using Neo.SmartContract.Framework;
