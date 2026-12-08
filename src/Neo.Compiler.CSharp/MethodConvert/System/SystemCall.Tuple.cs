@@ -25,8 +25,8 @@ internal partial class MethodConvert
     /// </summary>
     /// <remarks>
     /// .NET compares the elements pairwise with their default equality. That is reproduced for
-    /// elements whose NeoVM comparison is exact: integers and enums (NUMEQUAL), bool and string
-    /// (EQUAL, as for <c>==</c>), and nested tuples of these. Other element types still report NC1002.
+    /// elements whose NeoVM comparison is exact: integers, enums and bool (NUMEQUAL), string (EQUAL),
+    /// and nested tuples of these. Other element types still report NC1002.
     /// </remarks>
     private static void HandleTupleEquals(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax instanceExpression, IReadOnlyList<SyntaxNode> arguments)
@@ -70,18 +70,16 @@ internal partial class MethodConvert
             var elementType = elements[i].Type;
             if (elementType is INamedTypeSymbol { IsTupleType: true } nested)
                 EmitTupleEquals(nested);
-            else if (elementType.SpecialType is SpecialType.System_Boolean or SpecialType.System_String)
+            else if (elementType.SpecialType == SpecialType.System_String)
                 Equal();
             else
                 NumEqual();
             Jump(OpCode.JMPIFNOT_L, notEqual);
         }
-        Drop(2);
-        PushT();
-        Jump(OpCode.JMP_L, end);
-        notEqual.Instruction = Drop();  // Drop(2) returns its last DROP, which is not the jump target
-        Drop();
-        PushF();
-        end.Instruction = Nop();
+        PushT();                        // [left, right, true]
+        JumpAlways(end);
+        notEqual.Instruction = PushF(); // [left, right, false]
+        end.Instruction = Nip();        // [left, bool]
+        Nip();                          // [bool]
     }
 }
