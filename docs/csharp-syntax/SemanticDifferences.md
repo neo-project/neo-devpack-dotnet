@@ -127,7 +127,7 @@ This behavior exists primarily so supported enum helpers such as `Enum.Parse(typ
 Enum parsing supports decimal values, surrounding ASCII whitespace, and comma-separated member names. Case-insensitive parsing folds ASCII letters only. Unicode whitespace and non-ASCII case folding may therefore differ from .NET; contracts that accept such input should normalize it explicitly.
 
 Guidance:
-- Do not use `typeof` for .NET reflection or `System.Type` behavior in contracts. Reflection is outside the supported contract surface.
+- Do not use `typeof` for .NET reflection or `System.Type` behavior in contracts. Reflection is outside the supported contract surface. Instance members of `System.Type`, such as `typeof(int).Name`, `FullName` or `ToString()`, report `NC1002`.
 - Treat direct `typeof` results as Neo string semantics, not standard .NET type metadata.
 
 ## Lambdas that capture `foreach` variables
