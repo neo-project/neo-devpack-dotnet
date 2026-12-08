@@ -120,6 +120,34 @@ public class UnitTest_TupleEquals
         Assert.IsFalse(context.Diagnostics.Any(d => d.Id == DiagnosticId.UnexpectedCompilerError), diagnostics);
     }
 
+    [TestMethod]
+    public void TupleEqualsWithSourceDefinedSystemNumericsBigIntegerReportsCompilationError()
+    {
+        var source = """
+            using Neo.SmartContract.Framework;
+
+            namespace System.Numerics
+            {
+                public struct BigInteger { public int X; }
+            }
+
+            public class Contract : SmartContract
+            {
+                public static bool Test()
+                {
+                    System.Numerics.BigInteger b = default;
+                    return (b, 1).Equals((b, 1));
+                }
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        var diagnostics = string.Join(Environment.NewLine, context.Diagnostics.Select(d => d.ToString()));
+        Assert.IsFalse(context.Success, diagnostics);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.ExternMethod), diagnostics);
+        Assert.IsFalse(context.Diagnostics.Any(d => d.Id == DiagnosticId.UnexpectedCompilerError), diagnostics);
+    }
+
     public abstract class TupleEqualsContract(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
