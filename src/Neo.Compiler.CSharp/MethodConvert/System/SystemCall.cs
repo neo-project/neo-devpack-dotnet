@@ -455,6 +455,14 @@ internal partial class MethodConvert
             }
             throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod, $"Unknown method: {symbol}");
         }
+
+        // typeof(T) is lowered to a ByteString naming the type, so a System.Type value has
+        // no members to read. Non-virtual members already fail with "Unknown method"; a
+        // virtual one (Name, FullName, ToString(), ...) would dispatch through a vtable
+        // that does not exist and fault at runtime, so report it the same way.
+        if (!symbol.IsStatic && symbol.ContainingType.DeclaringSyntaxReferences.IsEmpty
+            && symbol.ContainingType.ToString() is "System.Type" or "System.Reflection.MemberInfo")
+            throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod, $"Unknown method: {symbol}");
         return false;
     }
 }
