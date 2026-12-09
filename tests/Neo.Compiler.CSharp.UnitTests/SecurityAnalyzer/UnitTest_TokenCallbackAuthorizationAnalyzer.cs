@@ -248,6 +248,88 @@ public class Contract : SmartContract
         StringAssert.Contains(stdout.ToString(), "Runtime.CallingScriptHash");
     }
 
+    [TestMethod]
+    public void OracleCallback_WritingStorageWithoutCallingScriptHashValidation_IsFlagged()
+    {
+        const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+
+public class Contract : SmartContract
+{
+    public static void onOracleResponse(string url, object userData, OracleResponseCode code, string result)
+    {
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, result);
+    }
+}";
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var result = TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(
+            context.CreateExecutable(), context.CreateManifest(), null);
+
+        CollectionAssert.AreEquivalent(new[] { "onOracleResponse" }, result.vulnerableMethodNames.ToArray());
+        StringAssert.Contains(result.GetWarningInfo(), "Runtime.CallingScriptHash");
+
+        // MissingCheckWitnessAnalyzer leaves the callback to this analyzer.
+        Assert.AreEqual(0, MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(
+            context.CreateExecutable(), context.CreateManifest(), null).vulnerableMethodNames.Count);
+    }
+
+    [TestMethod]
+    public void OracleCallback_WithCallingScriptHashValidation_IsNotFlagged()
+    {
+        const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+using System;
+
+public class Contract : SmartContract
+{
+    public static void onOracleResponse(string url, object userData, OracleResponseCode code, string result)
+    {
+        if (Runtime.CallingScriptHash != Oracle.Hash)
+            throw new InvalidOperationException(""No Authorization!"");
+        Storage.Put(Storage.CurrentContext, ""Response"", result);
+    }
+}";
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var result = TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(
+            context.CreateExecutable(), context.CreateManifest(), null);
+
+        Assert.AreEqual(0, result.vulnerableMethodNames.Count);
+    }
+
+    [TestMethod]
+    public void OracleCallback_RequireExactCallbackCasing()
+    {
+        const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+using System.ComponentModel;
+
+public class Contract : SmartContract
+{
+    [DisplayName(""OnOracleResponse"")]
+    public static void Response(string url, object userData, OracleResponseCode code, string result)
+    {
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, result);
+    }
+}";
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var result = TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(
+            context.CreateExecutable(), context.CreateManifest(), null);
+
+        Assert.AreEqual(0, result.vulnerableMethodNames.Count);
+    }
+
     private const string ContractHead = @"using Neo.SmartContract.Framework;
 using Neo.SmartContract.Framework.Native;
 using Neo.SmartContract.Framework.Services;
