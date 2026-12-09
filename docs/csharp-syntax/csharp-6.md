@@ -55,7 +55,7 @@ public class Calculator
 
 Status: supported
 Scope: method
-Notes: Exception filters (`when` clauses) are evaluated at runtime; a filter that returns false rethrows the caught exception to the next enclosing handler.
+Notes: Exception filters (`when` clauses) are evaluated when the handler is entered. One that returns false, or throws, hands the caught exception to the next enclosing handler. It runs after the `finally` blocks the exception passed, which is a [documented difference](SemanticDifferences.md#exceptions).
 ```csharp
 try
 {

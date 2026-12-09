@@ -381,7 +381,7 @@ public class SecureErrorHandling : SmartContract
         }
         catch (Exception ex)
         {
-            // Neo contracts do not support exception filters; branch manually.
+            // Neo contracts cannot catch a specific exception type; branch on the message.
             if (ex.Message.Contains("Invalid input"))
             {
                 OnInputValidationFailed(user);

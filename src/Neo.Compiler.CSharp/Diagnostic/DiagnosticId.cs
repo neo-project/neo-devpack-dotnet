@@ -23,7 +23,6 @@ namespace Neo.Compiler
         public const string FloatingPointNumber = "NC2004";
         public const string MultiplyThrows = "NC2005";
         public const string MultiplyCatches = "NC2006";
-        public const string CatchFilter = "NC2007";
         public const string MultidimensionalArray = "NC2008";
         public const string InterfaceCall = "NC2009";
         public const string ArrayRange = "NC2010";

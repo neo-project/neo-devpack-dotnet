@@ -166,6 +166,74 @@ public class UnitTest_CatchDiagnostics
         Assert.AreEqual(2, contract.Test());
     }
 
+    [TestMethod]
+    public void ExceptionFilter_ThatThrows_CountsAsFalse()
+    {
+        // As in C#, the exception the condition throws is discarded and the one caught goes on.
+        var context = TestHelper.CompileSingleContract("""
+            using System;
+            using Neo.SmartContract.Framework;
+            public class Contract : SmartContract
+            {
+                public static int Test()
+                {
+                    try
+                    {
+                        try { throw new Exception("boom"); }
+                        catch (Exception e) when (e.Message.Length > Throwing()) { return 1; }
+                    }
+                    catch (Exception e) { return e.Message == "boom" ? 2 : 3; }
+                    return 0;
+                }
+
+                private static int Throwing()
+                {
+                    throw new Exception("filter");
+                }
+            }
+            """);
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<CatchFilterContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(2, contract.Test());
+    }
+
+    [TestMethod]
+    public void ExceptionFilter_RunsAfterTheFinallyOfAnInnerTry()
+    {
+        // A documented difference: C# runs the condition before the finally blocks the exception
+        // passes and returns 1. Here they have run already, so the condition sees the value the
+        // finally wrote.
+        var context = TestHelper.CompileSingleContract("""
+            using System;
+            using Neo.SmartContract.Framework;
+            public class Contract : SmartContract
+            {
+                public static int Test()
+                {
+                    int x = 0;
+                    try
+                    {
+                        try
+                        {
+                            try { throw new Exception("boom"); }
+                            finally { x = 1; }
+                        }
+                        catch (Exception) when (x == 0) { return 1; }
+                    }
+                    catch (Exception) { return 2; }
+                    return 3;
+                }
+            }
+            """);
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<CatchFilterContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(2, contract.Test());
+    }
+
     public abstract class CatchFilterContract(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
