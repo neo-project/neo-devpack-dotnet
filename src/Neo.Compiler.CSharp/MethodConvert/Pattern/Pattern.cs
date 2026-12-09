@@ -82,6 +82,11 @@ internal partial class MethodConvert
             case RecursivePatternSyntax recursivePattern:
                 ConvertRecursivePattern(model, recursivePattern, localIndex);
                 break;
+            // Convert a list pattern on an array to OpCodes.
+            //Example: return values is [1, .., > 3];
+            case ListPatternSyntax listPattern:
+                ConvertListPattern(model, listPattern, localIndex);
+                break;
             default:
                 //Example:
                 //object greeting = "Hello, World!";
@@ -92,7 +97,7 @@ internal partial class MethodConvert
                 //  var t = (o1, o2);
                 //  if (t is (int, string)) { }
                 //}
-                throw CompilationException.UnsupportedSyntax(pattern, $"Pattern type '{pattern.GetType().Name}' is not supported. Supported patterns are: binary (and/or), constant, declaration, discard (_), relational, type, unary (not), parenthesized, and recursive patterns.");
+                throw CompilationException.UnsupportedSyntax(pattern, $"Pattern type '{pattern.GetType().Name}' is not supported. Supported patterns are: binary (and/or), constant, declaration, discard (_), relational, type, unary (not), parenthesized, recursive, and list patterns.");
         }
     }
 }
