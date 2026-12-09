@@ -12,6 +12,7 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Numerics;
@@ -124,6 +125,48 @@ public class UnitTest_StructEquals
         Assert.IsFalse(contract.Copy(2));
     }
 
+    [TestMethod]
+    public void StructEqualsReadsBoolFieldsAsTheContractDoes()
+    {
+        // A struct received from a caller can carry Integer 0/1 in a bool field. The contract reads
+        // that field as false/true (JMPIF, BOOLAND), so Equals has to compare it the same way.
+        var source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class Contract : SmartContract
+            {
+                public struct Flagged
+                {
+                    public bool Flag;
+                    public int N;
+                }
+
+                [DisplayName("equalsFlag")]
+                public static bool EqualsFlag(Flagged value, bool flag) => value.Equals(new Flagged { Flag = flag, N = 1 });
+
+                [DisplayName("equalsCopy")]
+                public static bool EqualsCopy(Flagged value) => value.Equals(new Flagged { Flag = value.Flag ? true : false, N = value.N });
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<FlaggedContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.IsTrue(contract.EqualsFlag([true, BigInteger.One], true));
+        Assert.IsFalse(contract.EqualsFlag([false, BigInteger.One], true));
+        Assert.IsTrue(contract.EqualsFlag([BigInteger.One, BigInteger.One], true));
+        Assert.IsFalse(contract.EqualsFlag([BigInteger.One, BigInteger.One], false));
+        Assert.IsTrue(contract.EqualsFlag([BigInteger.Zero, BigInteger.One], false));
+        Assert.IsFalse(contract.EqualsFlag([BigInteger.Zero, BigInteger.One], true));
+        Assert.IsTrue(contract.EqualsCopy([BigInteger.One, new BigInteger(7)]));
+        Assert.IsTrue(contract.EqualsCopy([BigInteger.Zero, new BigInteger(7)]));
+        Assert.IsTrue(contract.EqualsCopy([true, new BigInteger(7)]));
+    }
+
     [DataRow("var p = new Point(); return p.Equals((object)p);")]
     [DataRow("var p = new Point(); object o = p; return p.Equals(o);")]
     [DataRow("var p = new Point(); Point? q = p; return p.Equals(q);")]
@@ -172,6 +215,16 @@ public class UnitTest_StructEquals
         Assert.IsFalse(context.Success, diagnostics);
         Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.ExternMethod), diagnostics);
         Assert.IsFalse(context.Diagnostics.Any(d => d.Id == DiagnosticId.UnexpectedCompilerError), diagnostics);
+    }
+
+    public abstract class FlaggedContract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("equalsFlag")]
+        public abstract bool? EqualsFlag(IList<object>? value, bool? flag);
+
+        [DisplayName("equalsCopy")]
+        public abstract bool? EqualsCopy(IList<object>? value);
     }
 
     public abstract class StructEqualsContract(SmartContractInitialize initialize)

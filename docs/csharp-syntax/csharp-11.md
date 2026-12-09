@@ -18,9 +18,9 @@ neo
 
 ### list_patterns - List patterns
 
-Status: unsupported
+Status: supported
 Scope: method
-Notes: List pattern matching fails during semantic analysis.
+Notes: List patterns compile on single-dimensional arrays: the length is checked first, elements before a slice are read from the start and elements after it from the end. The slice itself (`..` or `.. _`) cannot match or capture a sub-array, and other receivers such as `string` remain unsupported (NC4050).
 ```csharp
 var data = new[] { 1, 2, 3, 4 };
 var matches = data is [1, .., 4];

@@ -16,6 +16,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Neo.SmartContract.Analyzer;
 
@@ -118,8 +119,8 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
 
     private static readonly DiagnosticDescriptor ListPatternRule = CreateDescriptor(
         ListPatternRuleId,
-        "List patterns are not supported",
-        "List pattern matching syntax is not supported by the Neo compiler.");
+        "List pattern is not supported",
+        "List patterns are supported only on single-dimensional arrays, and a slice pattern ('..') cannot match or capture the slice.");
 
     private static readonly DiagnosticDescriptor Utf8LiteralRule = CreateDescriptor(
         Utf8LiteralRuleId,
@@ -196,7 +197,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeUsingDirective, SyntaxKind.UsingDirective);
         context.RegisterSyntaxNodeAction(AnalyzeUsingStatement, SyntaxKind.UsingStatement);
         context.RegisterSyntaxNodeAction(AnalyzeUsingLocalDeclaration, SyntaxKind.LocalDeclarationStatement);
-        context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(ListPatternRule), SyntaxKind.ListPattern);
+        context.RegisterSyntaxNodeAction(AnalyzeListPattern, SyntaxKind.ListPattern);
         context.RegisterSyntaxNodeAction(AnalyzeUtf8Literal, SyntaxKind.Utf8StringLiteralExpression, SyntaxKind.StringLiteralExpression);
         context.RegisterSyntaxNodeAction(AnalyzeTypeDeclaration, SyntaxKind.ClassDeclaration, SyntaxKind.StructDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.RecordDeclaration, SyntaxKind.RecordStructDeclaration, SyntaxKind.EnumDeclaration);
         context.RegisterSyntaxNodeAction(AnalyzeParameter, SyntaxKind.Parameter);
@@ -309,6 +310,22 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         }
 
         context.ReportDiagnostic(Diagnostic.Create(AwaitExpressionRule, awaitToken.GetLocation()));
+    }
+
+    private static void AnalyzeListPattern(SyntaxNodeAnalysisContext context)
+    {
+        if (context.Node is not ListPatternSyntax listPattern)
+        {
+            return;
+        }
+
+        var operation = context.SemanticModel.GetOperation(listPattern, context.CancellationToken) as IListPatternOperation;
+        bool arrayInput = operation?.InputType is IArrayTypeSymbol { IsSZArray: true };
+        bool capturesSlice = listPattern.Patterns.Any(static p => p is SlicePatternSyntax { Pattern: not (null or DiscardPatternSyntax) });
+        if (!arrayInput || capturesSlice)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(ListPatternRule, listPattern.GetLocation()));
+        }
     }
 
     private static void AnalyzeUtf8Literal(SyntaxNodeAnalysisContext context)
