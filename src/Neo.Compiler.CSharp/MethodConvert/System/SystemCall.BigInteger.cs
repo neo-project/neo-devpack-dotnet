@@ -751,7 +751,7 @@ internal partial class MethodConvert
     /// <remarks>
     /// Algorithm: Throws for negative values and returns 0 for 0 and 1. Otherwise a binary search
     /// over shifts 128, 64, 32, 16, 8, 4, 2 (and a final 1) accumulates floor(log2(value)).
-    /// 
+    /// </remarks>
     private static void HandleBigIntegerLog2(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
