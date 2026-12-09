@@ -219,6 +219,35 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        public void StaticInitializersUsingStringMembersCompile()
+        {
+            const string source = """
+                using Neo.SmartContract.Framework;
+                using System.ComponentModel;
+
+                public class Names { public static string Who = "neo" + string.Empty; }
+                public class Contract : SmartContract
+                {
+                    public static string Greet = "hello " + Names.Who;
+
+                    [DisplayName("getGreet")]
+                    public static string GetGreet() => Greet;
+
+                    [DisplayName("getWho")]
+                    public static string GetWho() => Names.Who;
+                }
+                """;
+
+            var context = TestHelper.CompileSingleContract(source);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            var engine = new TestEngine(true);
+            var contract = engine.Deploy<StaticDependencyContract>(context.CreateExecutable(), context.CreateManifest());
+
+            Assert.AreEqual("hello neo", contract.GetGreet());
+            Assert.AreEqual("neo", contract.GetWho());
+        }
+
+        [TestMethod]
         public void EmitInitSlot_ForStaticFieldInitializerTemps()
         {
             const string source = """
