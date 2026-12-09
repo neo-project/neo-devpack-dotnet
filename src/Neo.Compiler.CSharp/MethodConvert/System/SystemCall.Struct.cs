@@ -25,8 +25,8 @@ internal partial class MethodConvert
     /// </summary>
     /// <remarks>
     /// .NET compares the instance fields one by one. That is reproduced for fields whose NeoVM
-    /// comparison is exact: integers and enums (NUMEQUAL), bool and string (EQUAL, as for <c>==</c>),
-    /// and nested structs of these. Other field types, nested structs that override
+    /// comparison is exact: integers, enums and bool (NUMEQUAL), string (EQUAL), and nested structs
+    /// of these. Other field types, nested structs that override
     /// <c>Equals(object)</c> (.NET calls that override for the field), and an argument whose static
     /// type is not the same struct (NeoVM cannot tell struct types apart at runtime), still report NC1002.
     /// </remarks>
@@ -82,18 +82,16 @@ internal partial class MethodConvert
             var fieldType = fields[i].Type;
             if (fieldType.IsStructArray())
                 EmitStructEquals(fieldType);
-            else if (fieldType.SpecialType is SpecialType.System_Boolean or SpecialType.System_String)
+            else if (fieldType.SpecialType == SpecialType.System_String)
                 Equal();
             else
                 NumEqual();
             Jump(OpCode.JMPIFNOT_L, notEqual);
         }
-        Drop(2);
-        PushT();
-        Jump(OpCode.JMP_L, end);
-        notEqual.Instruction = Drop();  // Drop(2) returns its last DROP, which is not the jump target
-        Drop();
-        PushF();
-        end.Instruction = Nop();
+        PushT();                        // [left, right, true]
+        JumpAlways(end);
+        notEqual.Instruction = PushF(); // [left, right, false]
+        end.Instruction = Nip();        // [left, bool]
+        Nip();                          // [bool]
     }
 }
