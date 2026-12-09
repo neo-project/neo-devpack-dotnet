@@ -67,6 +67,20 @@ namespace Neo.SmartContract.Framework.UnitTests.TestClasses
             return NEO.RegisterCandidate(pubkey);
         }
 
+        [DisplayName("NEO_UnregisterCandidate")]
+        public static bool NEO_UnregisterCandidate(ECPoint pubkey)
+        {
+            return NEO.UnregisterCandidate(pubkey);
+        }
+
+#pragma warning disable CS0618
+        [DisplayName("NEO_UnRegisterCandidateObsolete")]
+        public static bool NEO_UnRegisterCandidateObsolete(ECPoint pubkey)
+        {
+            return NEO.UnRegisterCandidate(pubkey);
+        }
+#pragma warning restore CS0618
+
         [DisplayName("NEO_GetCandidates")]
         public static (ECPoint, BigInteger)[] NEO_GetCandidates()
         {
