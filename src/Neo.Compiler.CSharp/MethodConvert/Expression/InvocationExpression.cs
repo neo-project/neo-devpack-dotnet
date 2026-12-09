@@ -128,6 +128,8 @@ internal partial class MethodConvert
         switch (expression)
         {
             case IdentifierNameSyntax:
+            case GenericNameSyntax:
+                // Example: Method(x), Method<int>(x)
                 CallMethodWithInstanceExpression(model, symbol, null, arguments);
                 break;
             case MemberAccessExpressionSyntax syntax:
