@@ -39,7 +39,7 @@ internal partial class MethodConvert
         RejectCapturedInstance(model, expression);
         var symbol = (IMethodSymbol)model.GetSymbolInfo(expression).Symbol!;
         var mc = (Symbol.IsGenericMethod || Symbol.ContainingType.IsGenericType) &&
-                 expression.DescendantNodes().OfType<TypeOfExpressionSyntax>().Any()
+                 expression.DescendantNodes().Any(n => n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax)
             ? _context.ConvertContextualLambda(model, symbol, Symbol)
             : _context.ConvertMethod(model, symbol);
         ValidateCapturedLambda(model, expression);
@@ -67,7 +67,7 @@ internal partial class MethodConvert
         RejectCapturedInstance(model, expression);
         var symbol = (IMethodSymbol)model.GetSymbolInfo(expression).Symbol!;
         var mc = (Symbol.IsGenericMethod || Symbol.ContainingType.IsGenericType) &&
-                 expression.DescendantNodes().OfType<TypeOfExpressionSyntax>().Any()
+                 expression.DescendantNodes().Any(n => n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax)
             ? _context.ConvertContextualLambda(model, symbol, Symbol)
             : _context.ConvertMethod(model, symbol);
         ValidateCapturedLambda(model, expression);

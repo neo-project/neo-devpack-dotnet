@@ -43,7 +43,8 @@ internal partial class MethodConvert
     private void ConvertArrayCreationExpression(SemanticModel model, ArrayCreationExpressionSyntax expression)
     {
         ArrayRankSpecifierSyntax specifier = expression.Type.RankSpecifiers[0];
-        IArrayTypeSymbol type = (IArrayTypeSymbol)model.GetTypeInfo(expression.Type).Type!;
+        // In a constructed generic method, T[] must use the element default of the type argument (0 for int, not null).
+        IArrayTypeSymbol type = (IArrayTypeSymbol)ResolveTypeParameters(model, model.GetTypeInfo(expression.Type).Type!);
         if (type.Rank > 1)
         {
             ConvertMultiDimensionalArrayCreation(model, expression, type, specifier);
