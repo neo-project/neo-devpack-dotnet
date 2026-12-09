@@ -224,18 +224,13 @@ public class Neo3RandomnessPatterns : SmartContract
     {
         ExecutionEngine.Assert(length > 0 && length <= 64, "Invalid length for random bytes");
         
-        // Generate base randomness
-        BigInteger baseRandom = GetSecureRandom();
-        ByteString baseBytes = (ByteString)baseRandom;
+        // Each call gives a new random value; hashing one gives 32 bytes
+        ByteString baseBytes = CryptoLib.Sha256((ByteString)GetSecureRandom());
         
-        // If we need more bytes, generate additional entropy
+        // If we need more bytes, draw a second value
         if (length > baseBytes.Length)
         {
-            // Generate additional entropy using different sources
-            var additionalEntropy = CryptoLib.Sha256(
-                baseBytes.Concat(Runtime.ExecutingScriptHash)
-            );
-            baseBytes = baseBytes.Concat(additionalEntropy);
+            baseBytes = baseBytes.Concat(CryptoLib.Sha256((ByteString)GetSecureRandom()));
         }
         
         // Return requested length
