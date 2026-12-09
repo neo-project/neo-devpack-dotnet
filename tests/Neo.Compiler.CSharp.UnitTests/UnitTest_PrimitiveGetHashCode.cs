@@ -73,6 +73,24 @@ public class UnitTest_PrimitiveGetHashCode
                     ((char)0xFFFE).GetHashCode(), ((char)0xFFFF).GetHashCode(),
                 };
 
+                [DisplayName("charLocals")]
+                public static int[] CharLocals()
+                {
+                    char a = (char)0x7FFF;
+                    char b = (char)0x8000;
+                    char c = (char)0xFFFF;
+                    char d = 'A';
+                    return new[] { a.GetHashCode(), b.GetHashCode(), c.GetHashCode(), d.GetHashCode(), b.GetHashCode() };
+                }
+
+                [DisplayName("charCached")]
+                public static int[] CharCached(char value)
+                {
+                    char cached = value;
+                    int first = cached.GetHashCode();
+                    return new[] { first, cached.GetHashCode() };
+                }
+
                 [DisplayName("constants")]
                 public static int[] Constants() => new[]
                 {
@@ -97,6 +115,13 @@ public class UnitTest_PrimitiveGetHashCode
         CollectionAssert.AreEqual(
             CharBoundaryValues.Select(p => p.GetHashCode()).ToArray(),
             contract.CharConstants()!.Select(p => (int)(BigInteger)p).ToArray());
+        CollectionAssert.AreEqual(
+            new[] { (char)0x7FFF, (char)0x8000, (char)0xFFFF, 'A', (char)0x8000 }.Select(p => p.GetHashCode()).ToArray(),
+            contract.CharLocals()!.Select(p => (int)(BigInteger)p).ToArray());
+        foreach (var value in CharBoundaryValues)
+            CollectionAssert.AreEqual(
+                new[] { value.GetHashCode(), value.GetHashCode() },
+                contract.CharCached((int)value)!.Select(p => (int)(BigInteger)p).ToArray());
         foreach (var value in new sbyte[] { sbyte.MinValue, -1, 0, 42, sbyte.MaxValue })
             Assert.AreEqual(value.GetHashCode(), (int)contract.SByte(value)!);
         foreach (var value in new byte[] { byte.MinValue, 42, byte.MaxValue })
@@ -174,6 +199,12 @@ public class UnitTest_PrimitiveGetHashCode
 
         [DisplayName("charConstants")]
         public abstract IList<object>? CharConstants();
+
+        [DisplayName("charLocals")]
+        public abstract IList<object>? CharLocals();
+
+        [DisplayName("charCached")]
+        public abstract IList<object>? CharCached(BigInteger? value);
 
         [DisplayName("sbyte")]
         public abstract BigInteger? SByte(BigInteger? value);
