@@ -44,7 +44,7 @@ internal partial class MethodConvert
     ///  The <c>symbol.Name</c> of the above code is as follows: "temp", "temp2", "param";
     /// </example>
     /// <seealso href="https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/coding-style/identifier-names">C# identifier naming rules and conventions</seealso>
-    private void ConvertIdentifierNameExpression(SemanticModel model, IdentifierNameSyntax expression)
+    private void ConvertIdentifierNameExpression(SemanticModel model, SimpleNameSyntax expression)
     {
         ISymbol symbol = model.GetSymbolInfo(expression).Symbol!;
         // Temporary debug
