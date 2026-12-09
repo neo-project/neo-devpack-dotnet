@@ -54,13 +54,13 @@ namespace Neo.SmartContract.Framework
         /// Saves GAS (compared to OpCode.EQUAL); throw exception when any input is null
         /// </summary>
         [OpCode(OpCode.NUMEQUAL)]
-        public extern static bool NumEqual(BigInteger a, BigInteger b);
+        public extern static bool NumEqual(this BigInteger a, BigInteger b);
 
         /// <summary>
         /// Saves GAS (compared to OpCode.EQUAL); throw exception when any input is null
         /// </summary>
         [OpCode(OpCode.NUMNOTEQUAL)]
-        public extern static bool NumNotEqual(BigInteger a, BigInteger b);
+        public extern static bool NumNotEqual(this BigInteger a, BigInteger b);
 
         /// <summary>
         /// Returns true iff a <= x && x < b. Examples: x=5 a=5 b=15 is true; x=15 a=5 b=15 is false
