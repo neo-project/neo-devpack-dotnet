@@ -29,6 +29,8 @@ Reentrancy occurs when external contracts call back into your contract before st
 
 > **Implementation**: See [Security Best Practices](security-best-practices.md#reentrancy-protection) for complete code examples.
 
+> **Framework**: `[NoReentrant]` and `[NoReentrantMethod]` give you the same guard without hand-written storage: see [Reentrancy Protection](../framework/ReentrantAttack.md).
+
 ## Integer Overflow/Underflow
 
 In Neo, the `BigInteger` type is limited to 256 bits (32 bytes).
@@ -45,6 +47,8 @@ Any operation that results in a value that exceeds this limit will cause the exe
 3. **Input Validation**: Validate all numeric inputs
 
 > **Implementation**: See [Safe Arithmetic Operations](safe-arithmetic.md) for comprehensive safe math patterns.
+
+> **Fixed-width integers**: `int`, `long` and `uint` have no such protection. They wrap as they do in C#, unless the contract is compiled with `<CheckForOverflowUnderflow>true</CheckForOverflowUnderflow>` (nccs `--checked`): see [Checked and unchecked integer operations](../csharp-syntax/SemanticDifferences.md#checked-and-unchecked-integer-operations).
 
 ## Access Control Bypass
 

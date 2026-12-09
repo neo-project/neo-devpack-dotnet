@@ -17,7 +17,7 @@ public static T Echo<T>(T value) => value;
 
 Status: supported
 Scope: method
-Notes: Nullable value types compile and can be inspected using HasValue.
+Notes: Nullable value types compile and can be inspected using HasValue. HasValue, Value and both GetValueOrDefault overloads work for any underlying type, including enums, structs and tuples.
 ```csharp
 int? maybe = null;
 bool has = maybe.HasValue;
