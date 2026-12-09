@@ -108,7 +108,13 @@ namespace Neo.SmartContract.Framework.Native
         /// The execution will fail if 'pubkey' is null.
         /// </para>
         /// </summary>
-        public static extern bool UnRegisterCandidate(ECPoint pubkey);
+        public static extern bool UnregisterCandidate(ECPoint pubkey);
+
+        /// <summary>
+        /// Unregisters a candidate. Use <see cref="UnregisterCandidate(ECPoint)"/> instead.
+        /// </summary>
+        [System.Obsolete("Use UnregisterCandidate instead.")]
+        public static bool UnRegisterCandidate(ECPoint pubkey) => UnregisterCandidate(pubkey);
 
         /// <summary>
         /// Votes for a candidate. If 'voteTo' is null, it means unvoting.
