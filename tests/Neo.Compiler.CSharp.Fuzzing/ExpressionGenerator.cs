@@ -350,9 +350,9 @@ public sealed class ExpressionGenerator
 
     private ExprNode GenerateBytes(int depth)
     {
-        // The compiler does not support Array.Copy or the generic Array.Reverse, and it
-        // does not support conversions between byte[] and the framework's ByteString in
-        // this position, so byte arrays are only read and indexed.
+        // The compiler does not support Array.Copy, and it does not support conversions
+        // between byte[] and the framework's ByteString in this position, so byte arrays
+        // are only read and indexed.
         return Leaf(FuzzType.Bytes);
     }
 
