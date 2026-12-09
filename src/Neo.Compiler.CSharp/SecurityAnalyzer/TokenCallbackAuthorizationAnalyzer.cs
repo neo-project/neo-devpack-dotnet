@@ -78,15 +78,17 @@ namespace Neo.Compiler.SecurityAnalyzer
         public static TokenCallbackAuthorizationVulnerability AnalyzeTokenCallbacks(
             NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
         {
+            (int addr, VmInstruction instruction)[] instructions = ((Script)nef.Script).EnumerateInstructions().ToArray();
+
+            // A callback of the Oracle service is named by the request that registers it.
+            HashSet<string> oracleCallbacks = OracleCallbacks.GetConstantCallbackNames(nef, instructions);
             ContractMethodDescriptor[] callbacks = manifest.Abi.Methods
-                .Where(m => IsCallback(m.Name))
+                .Where(m => IsCallback(m.Name, oracleCallbacks))
                 .ToArray();
             if (callbacks.Length == 0)
                 return new TokenCallbackAuthorizationVulnerability(Array.Empty<string>(), debugInfo);
 
-            ScriptModel script = new(
-                ((Script)nef.Script).EnumerateInstructions().ToArray(),
-                manifest.Abi.Methods.Select(m => m.Offset));
+            ScriptModel script = new(instructions, manifest.Abi.Methods.Select(m => m.Offset));
 
             // Methods are evaluated callees first so a single pass usually settles the
             // vulnerability of every call target; the loop repeats for cyclic call graphs.
@@ -127,8 +129,9 @@ namespace Neo.Compiler.SecurityAnalyzer
         }
 
         // The callbacks are authenticated by the contract that calls them: the token contract
-        // for a payment callback, the oracle contract for onOracleResponse.
-        private static bool IsCallback(string name) =>
+        // for a payment callback, the oracle contract for a callback of the Oracle service.
+        private static bool IsCallback(string name, HashSet<string> oracleCallbacks) =>
+            oracleCallbacks.Contains(name) ||
             string.Equals(name, "onNEP17Payment", StringComparison.Ordinal) ||
             string.Equals(name, "onNEP11Payment", StringComparison.Ordinal) ||
             string.Equals(name, "onOracleResponse", StringComparison.Ordinal);

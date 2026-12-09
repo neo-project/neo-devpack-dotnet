@@ -330,6 +330,83 @@ public class Contract : SmartContract
         Assert.AreEqual(0, result.vulnerableMethodNames.Count);
     }
 
+    [TestMethod]
+    public void OracleCallback_NamedByTheRequest_IsTreatedAsCallback()
+    {
+        // The callback is whatever method the request names; it need not be called onOracleResponse.
+        const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+
+public class Contract : SmartContract
+{
+    public static void RequestPrice(string url)
+    {
+        Oracle.Request(url, ""$.price"", ""onPrice"", null, Oracle.MinimumResponseFee);
+    }
+
+    public static void RequestRate(string url, object userData, long gas)
+    {
+        Oracle.Request(url, null, ""onRate"", userData, gas);
+    }
+
+    public static void OnPrice(string url, object userData, OracleResponseCode code, string result)
+    {
+        ExecutionEngine.Assert(Runtime.CallingScriptHash == Oracle.Hash, ""only the oracle"");
+        Storage.Put(Storage.CurrentContext, ""price"", result);
+    }
+
+    public static void OnRate(string url, object userData, OracleResponseCode code, string result)
+    {
+        Storage.Put(Storage.CurrentContext, ""rate"", result);
+    }
+}";
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var nef = context.CreateExecutable();
+        var manifest = context.CreateManifest();
+        var result = TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(nef, manifest, null);
+
+        CollectionAssert.AreEquivalent(new[] { "onRate" }, result.vulnerableMethodNames.ToArray());
+        // A guarded one gets no CheckWitness advice, which would break the callback.
+        Assert.AreEqual(0, MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(
+            nef, manifest, null).vulnerableMethodNames.Count);
+    }
+
+    [TestMethod]
+    public void OracleCallback_WithComputedName_IsLeftToCheckWitnessAnalysis()
+    {
+        const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+
+public class Contract : SmartContract
+{
+    public static void Request(string url, string callback)
+    {
+        Oracle.Request(url, null, callback, null, Oracle.MinimumResponseFee);
+    }
+
+    public static void OnPrice(string url, object userData, OracleResponseCode code, string result)
+    {
+        Storage.Put(Storage.CurrentContext, ""price"", result);
+    }
+}";
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var nef = context.CreateExecutable();
+        var manifest = context.CreateManifest();
+
+        Assert.AreEqual(0, TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(nef, manifest, null).vulnerableMethodNames.Count);
+        CollectionAssert.AreEquivalent(
+            new[] { "onPrice" },
+            MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(nef, manifest, null).vulnerableMethodNames.ToArray());
+    }
+
     private const string ContractHead = @"using Neo.SmartContract.Framework;
 using Neo.SmartContract.Framework.Native;
 using Neo.SmartContract.Framework.Services;
