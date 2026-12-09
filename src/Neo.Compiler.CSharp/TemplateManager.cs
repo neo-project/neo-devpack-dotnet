@@ -365,6 +365,11 @@ namespace {{Namespace}}
             Nep17Token.Mint(to, amount);
         }
 
+        // When this contract address is included in the transaction signature, this method is
+        // triggered as a VerificationTrigger to verify that the signature is correct.
+        // This lets the owner sign as the contract and move anything held at its address.
+        // Remove it if the contract will hold other people's assets (deposits, escrow, pools);
+        // in that case, write an explicit, limited withdraw method instead.
         [Safe]
         public static bool Verify() => IsOwner();
 
@@ -535,6 +540,11 @@ namespace {{Namespace}}
             Storage.Put(key, value);
         }
 
+        // When this contract address is included in the transaction signature, this method is
+        // triggered as a VerificationTrigger to verify that the signature is correct.
+        // This lets the owner sign as the contract and move anything held at its address.
+        // Remove it if the contract will hold other people's assets (deposits, escrow, pools);
+        // in that case, write an explicit, limited withdraw method instead.
         [Safe]
         public static bool Verify() => IsOwner();
 

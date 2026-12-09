@@ -17,7 +17,7 @@ public class UnitTest_ValueTypeMemberDiagnostics
 {
     [DataRow("return new Point(1, 2).Equals((object)new Point(1, 2));")]
     [DataRow("return new Point(1, 2).GetHashCode() == new Point(1, 2).GetHashCode();")]
-    [DataRow("return (1, 2).Equals((1, 2));")]
+    [DataRow("return (1, 2).Equals((object)(1, 2));")]
     [DataRow("return Color.Red.Equals(1);")]
     [TestMethod]
     public void UnsupportedValueTypeMembersReportCompilationError(string expression)
