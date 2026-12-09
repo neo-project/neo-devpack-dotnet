@@ -145,6 +145,8 @@ internal partial class MethodConvert
 
         void InitializeClass(INamedTypeSymbol @class)
         {
+            // Types from metadata (string, Math, ...) have no static slots in a contract.
+            if (@class.DeclaringSyntaxReferences.IsEmpty) return;
             if (initializedClasses.Contains(@class) || !initializingClasses.Add(@class)) return;
 
             // Follow calls and property getters as well as direct field reads. A helper can
