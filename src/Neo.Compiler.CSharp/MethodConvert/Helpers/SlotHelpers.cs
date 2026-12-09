@@ -125,6 +125,10 @@ internal partial class MethodConvert
             RemoveRefBinding(symbol);
         if (_context.Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Basic))
             _localVariables.Remove(symbol);
+        // Without optimization the slot is never reused, so each debug-info variable keeps its own slot.
+        // Release only the symbol, so a method inlined twice in one caller can declare it again.
+        else if (_localVariables.Remove(symbol, out byte index))
+            _permanentAnonymousVariables.Add(index);
     }
 
     #endregion
