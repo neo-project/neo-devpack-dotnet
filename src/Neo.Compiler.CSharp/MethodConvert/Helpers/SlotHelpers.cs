@@ -42,7 +42,10 @@ internal partial class MethodConvert
         _localVariables.Add(symbol, index);
         if (_localsCount < index + 1)
             _localsCount = index + 1;
-        _blockSymbols.Peek().Add(symbol);
+        // Expression bodies (methods, properties, lambdas, field initializers) have no enclosing
+        // block, so a pattern variable declared there stays in scope until the method ends.
+        if (_blockSymbols.Count > 0)
+            _blockSymbols.Peek().Add(symbol);
         return index;
     }
 
