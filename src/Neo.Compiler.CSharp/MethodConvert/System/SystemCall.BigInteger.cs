@@ -749,10 +749,10 @@ internal partial class MethodConvert
     /// <param name="instanceExpression">The instance expression (if any)</param>
     /// <param name="arguments">The method arguments</param>
     /// <remarks>
-/// Algorithm: Throws for negative values. The byte length of the NeoVM integer (SIZE) gives the lower bound
-/// 8 * bytes - 9 for floor(log2(value)), so only the remaining (at most 8) bits are scanned.
-/// Zero and one fall out of the same loop with a result of 0.
-/// </remarks>
+    /// Algorithm: Throws for negative values. The byte length of the NeoVM integer (SIZE) gives the lower bound
+    /// 8 * bytes - 9 for floor(log2(value)), so only the remaining (at most 8) bits are scanned.
+    /// Zero and one fall out of the same loop with a result of 0.
+    /// </remarks>
     private static void HandleBigIntegerLog2(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
