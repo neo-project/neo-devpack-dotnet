@@ -47,6 +47,15 @@ internal partial class MethodConvert
     {
         ITypeSymbol sType = model.GetTypeInfo(expression.Expression).Type!;
         ITypeSymbol tType = model.GetTypeInfo(expression.Type).Type!;
+
+        // (Func<int, int>)(x => x + 1) and (Func<int, int>)Method create a delegate exactly like
+        // assigning the lambda or method group to a delegate variable; the operand has no type.
+        if (sType is null && tType.TypeKind == TypeKind.Delegate)
+        {
+            ConvertExpression(model, expression.Expression);
+            return;
+        }
+
         if (IsByteArrayToByteStringCast(sType, tType) && TryConvertConstantByteArrayToByteString(model, expression.Expression))
             return;
 

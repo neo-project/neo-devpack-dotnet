@@ -103,8 +103,13 @@ internal partial class MethodConvert
                 }
                 else if (syntax.ExpressionBody != null)
                 {
+                    // Scope pattern variables to this expansion, as a block body does,
+                    // so the method can be inlined more than once in the same caller.
+                    _blockSymbols.Push(new List<ILocalSymbol>());
                     ConvertExpression(model, syntax.ExpressionBody.Expression);
                     CopyStructReturn(model, syntax.ExpressionBody.Expression);
+                    foreach (ILocalSymbol local in _blockSymbols.Pop())
+                        RemoveLocalVariable(local);
                 }
             }
 
