@@ -405,6 +405,13 @@ internal partial class MethodConvert
             }
         }
 
+        if (symbol.Name == "Equals" && instanceExpression is not null && arguments is not null
+            && symbol.ContainingType.IsTupleType && symbol.Parameters is [{ Type.IsTupleType: true }])
+        {
+            HandleTupleEquals(this, model, symbol, instanceExpression, arguments);
+            return true;
+        }
+
         if (symbol.Name == "Equals" && symbol.ContainingType.SpecialType == SpecialType.System_ValueType
             && instanceExpression is not null && arguments is [ArgumentSyntax equalsArgument]
             && model.GetTypeInfo(instanceExpression).Type is INamedTypeSymbol { IsTupleType: false } structType
