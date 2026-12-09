@@ -13,12 +13,12 @@ public abstract class Contract_BitOperations(Neo.SmartContract.Testing.SmartCont
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_BitOperations"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""log2UInt"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""log2ULong"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":23,""safe"":false},{""name"":""popCountUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":46,""safe"":false},{""name"":""popCountULong"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":74,""safe"":false},{""name"":""leadingZeroCountUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":110,""safe"":false},{""name"":""leadingZeroCountULong"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":131,""safe"":false},{""name"":""rotateLeftUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":152,""safe"":false},{""name"":""rotateLeftULong"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":214,""safe"":false},{""name"":""rotateRightUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":308,""safe"":false},{""name"":""rotateRightULong"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":360,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_BitOperations"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""log2UInt"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""log2ULong"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":43,""safe"":false},{""name"":""popCountUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":86,""safe"":false},{""name"":""popCountULong"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":114,""safe"":false},{""name"":""leadingZeroCountUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":150,""safe"":false},{""name"":""leadingZeroCountULong"",""parameters"":[{""name"":""value"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":171,""safe"":false},{""name"":""rotateLeftUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":192,""safe"":false},{""name"":""rotateLeftULong"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":254,""safe"":false},{""name"":""rotateRightUInt"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":348,""safe"":false},{""name"":""rotateRightULong"",""parameters"":[{""name"":""value"",""type"":""Integer""},{""name"":""offset"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":400,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
 
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP20AVcAAXhKEC4DOhBLETIJnEtLqREs+0ZAVwABeEoQLgM6EEsRMgmcS0upESz7RkBXAAF4A/////8AAAAAkRBLJgpLnVGRUJwi90ZAVwABeAT//////////wAAAAAAAAAAkRBLJgpLnVGRUJwi90ZAVwABeBBQSiYIEalQnCL4RQAgUJ9AVwABeBBQSiYIEalQnCL4RQBAUJ9AVwICeHlwcWkD/////wAAAACRaAAfkagD/////wAAAACRaQP/////AAAAAJFomwAfkamSA/////8AAAAAkUBXAgJ4eXBxaQT//////////wAAAAAAAAAAkWgAP5GoBP//////////AAAAAAAAAACRaQT//////////wAAAAAAAAAAkWibAD+RqZIE//////////8AAAAAAAAAAJFAVwICeHlwcWkD/////wAAAACRaAAfkalpA/////8AAAAAkWibAB+RqJID/////wAAAACRQFcCAnh5cHFpBP//////////AAAAAAAAAACRaAA/kalpBP//////////AAAAAAAAAACRaJsAP5GokgT//////////wAAAAAAAAAAkUD+QUED").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP3cAVcAAXhKEC4DOkoRLAVFEEAQAYAAEk1LqUomCVRFS55QIgNFEalKJO5FRkBXAAF4ShAuAzpKESwFRRBAEAGAABJNS6lKJglURUueUCIDRRGpSiTuRUZAVwABeAP/////AAAAAJEQSyYKS51RkVCcIvdGQFcAAXgE//////////8AAAAAAAAAAJEQSyYKS51RkVCcIvdGQFcAAXgQUEomCBGpUJwi+EUAIFCfQFcAAXgQUEomCBGpUJwi+EUAQFCfQFcCAnh5cHFpA/////8AAAAAkWgAH5GoA/////8AAAAAkWkD/////wAAAACRaJsAH5GpkgP/////AAAAAJFAVwICeHlwcWkE//////////8AAAAAAAAAAJFoAD+RqAT//////////wAAAAAAAAAAkWkE//////////8AAAAAAAAAAJFomwA/kamSBP//////////AAAAAAAAAACRQFcCAnh5cHFpA/////8AAAAAkWgAH5GpaQP/////AAAAAJFomwAfkaiSA/////8AAAAAkUBXAgJ4eXBxaQT//////////wAAAAAAAAAAkWgAP5GpaQT//////////wAAAAAAAAAAkWibAD+RqJIE//////////8AAAAAAAAAAJFAj8TYgg==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -78,23 +78,39 @@ public abstract class Contract_BitOperations(Neo.SmartContract.Testing.SmartCont
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwABeEoQLgM6EEsRMgmcS0upESz7RkA=
+    /// Script: VwABeEoQLgM6ShEsBUUQQBABgAASTUupSiYJVEVLnlAiA0URqUok7kVGQA==
     /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// JMPGE 03 [2 datoshi]
     /// THROW [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// OVER [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
-    /// JMPLE 09 [2 datoshi]
-    /// INC [4 datoshi]
-    /// OVER [2 datoshi]
+    /// JMPGT 05 [2 datoshi]
+    /// DROP [2 datoshi]
+    /// PUSH0 [1 datoshi]
+    /// RET [0 datoshi]
+    /// PUSH0 [1 datoshi]
+    /// PUSHINT16 8000 [1 datoshi]
+    /// PUSH2 [1 datoshi]
+    /// PICK [2 datoshi]
     /// OVER [2 datoshi]
     /// SHR [8 datoshi]
+    /// DUP [2 datoshi]
+    /// JMPIFNOT 09 [2 datoshi]
+    /// REVERSE4 [2 datoshi]
+    /// DROP [2 datoshi]
+    /// OVER [2 datoshi]
+    /// ADD [8 datoshi]
+    /// SWAP [2 datoshi]
+    /// JMP 03 [2 datoshi]
+    /// DROP [2 datoshi]
     /// PUSH1 [1 datoshi]
-    /// JMPGT FB [2 datoshi]
+    /// SHR [8 datoshi]
+    /// DUP [2 datoshi]
+    /// JMPIF EE [2 datoshi]
+    /// DROP [2 datoshi]
     /// NIP [2 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
@@ -105,23 +121,39 @@ public abstract class Contract_BitOperations(Neo.SmartContract.Testing.SmartCont
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwABeEoQLgM6EEsRMgmcS0upESz7RkA=
+    /// Script: VwABeEoQLgM6ShEsBUUQQBABgAASTUupSiYJVEVLnlAiA0URqUok7kVGQA==
     /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// JMPGE 03 [2 datoshi]
     /// THROW [512 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// OVER [2 datoshi]
+    /// DUP [2 datoshi]
     /// PUSH1 [1 datoshi]
-    /// JMPLE 09 [2 datoshi]
-    /// INC [4 datoshi]
-    /// OVER [2 datoshi]
+    /// JMPGT 05 [2 datoshi]
+    /// DROP [2 datoshi]
+    /// PUSH0 [1 datoshi]
+    /// RET [0 datoshi]
+    /// PUSH0 [1 datoshi]
+    /// PUSHINT16 8000 [1 datoshi]
+    /// PUSH2 [1 datoshi]
+    /// PICK [2 datoshi]
     /// OVER [2 datoshi]
     /// SHR [8 datoshi]
+    /// DUP [2 datoshi]
+    /// JMPIFNOT 09 [2 datoshi]
+    /// REVERSE4 [2 datoshi]
+    /// DROP [2 datoshi]
+    /// OVER [2 datoshi]
+    /// ADD [8 datoshi]
+    /// SWAP [2 datoshi]
+    /// JMP 03 [2 datoshi]
+    /// DROP [2 datoshi]
     /// PUSH1 [1 datoshi]
-    /// JMPGT FB [2 datoshi]
+    /// SHR [8 datoshi]
+    /// DUP [2 datoshi]
+    /// JMPIF EE [2 datoshi]
+    /// DROP [2 datoshi]
     /// NIP [2 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
