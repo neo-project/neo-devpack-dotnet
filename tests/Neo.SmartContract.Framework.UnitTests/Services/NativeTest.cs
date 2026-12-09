@@ -49,6 +49,24 @@ namespace Neo.SmartContract.Framework.UnitTests.Services
         }
 
         [TestMethod]
+        public void Test_NEO_UnregisterCandidate()
+        {
+            Engine.Fee = 1005_0000_0000;
+            var pubKey = ECPoint.Parse("03b209fd4f53a7170ea4444e0cb0a6bb6a53c2bd016926989cf85f9b0fba17a70c", ECCurve.Secp256r1);
+            Engine.SetTransactionSigners(WitnessScope.Global, pubKey);
+            Assert.IsTrue(Contract.NEO_RegisterCandidate(pubKey));
+            Assert.AreEqual(1, Contract.NEO_GetCandidates()?.Count);
+
+            Assert.IsTrue(Contract.NEO_UnregisterCandidate(pubKey));
+            Assert.AreEqual(0, Contract.NEO_GetCandidates()?.Count);
+
+            // The obsolete UnRegisterCandidate spelling forwards to the same native method.
+            Assert.IsTrue(Contract.NEO_RegisterCandidate(pubKey));
+            Assert.IsTrue(Contract.NEO_UnRegisterCandidateObsolete(pubKey));
+            Assert.AreEqual(0, Contract.NEO_GetCandidates()?.Count);
+        }
+
+        [TestMethod]
         public void Test_GAS()
         {
             Assert.AreEqual(8, Contract.GAS_Decimals());

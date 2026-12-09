@@ -308,6 +308,8 @@ public class SafeInteractions : SmartContract
 
 ### Reentrancy Protection
 
+The framework provides `[NoReentrant]` and `[NoReentrantMethod]` for this: see [Reentrancy Protection](../framework/ReentrantAttack.md). The example below is the hand-written version of the same guard.
+
 ```csharp
 public class ReentrancyGuard : SmartContract
 {
