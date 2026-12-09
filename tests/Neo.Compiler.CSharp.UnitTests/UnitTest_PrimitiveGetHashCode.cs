@@ -64,6 +64,33 @@ public class UnitTest_PrimitiveGetHashCode
                 [DisplayName("ulong")]
                 public static int HashULong(ulong value) => value.GetHashCode();
 
+                [DisplayName("charConstants")]
+                public static int[] CharConstants() => new[]
+                {
+                    ((char)0x0000).GetHashCode(), ((char)0x0001).GetHashCode(), 'A'.GetHashCode(),
+                    ((char)0x7FFE).GetHashCode(), ((char)0x7FFF).GetHashCode(), ((char)0x8000).GetHashCode(),
+                    ((char)0x8001).GetHashCode(), ((char)0xD800).GetHashCode(), ((char)0xDFFF).GetHashCode(),
+                    ((char)0xFFFE).GetHashCode(), ((char)0xFFFF).GetHashCode(),
+                };
+
+                [DisplayName("charLocals")]
+                public static int[] CharLocals()
+                {
+                    char a = (char)0x7FFF;
+                    char b = (char)0x8000;
+                    char c = (char)0xFFFF;
+                    char d = 'A';
+                    return new[] { a.GetHashCode(), b.GetHashCode(), c.GetHashCode(), d.GetHashCode(), b.GetHashCode() };
+                }
+
+                [DisplayName("charCached")]
+                public static int[] CharCached(char value)
+                {
+                    char cached = value;
+                    int first = cached.GetHashCode();
+                    return new[] { first, cached.GetHashCode() };
+                }
+
                 [DisplayName("constants")]
                 public static int[] Constants() => new[]
                 {
@@ -83,8 +110,18 @@ public class UnitTest_PrimitiveGetHashCode
 
         foreach (var value in new[] { true, false })
             Assert.AreEqual(value.GetHashCode(), (int)contract.Bool(value)!);
-        foreach (var value in new[] { char.MinValue, 'A', (char)0x7FFF, (char)0x8000, char.MaxValue })
+        foreach (var value in CharBoundaryValues.Concat(Enumerable.Range(0, 65536 / 257 + 1).Select(i => (char)(i * 257))))
             Assert.AreEqual(value.GetHashCode(), (int)contract.Char((int)value)!);
+        CollectionAssert.AreEqual(
+            CharBoundaryValues.Select(p => p.GetHashCode()).ToArray(),
+            contract.CharConstants()!.Select(p => (int)(BigInteger)p).ToArray());
+        CollectionAssert.AreEqual(
+            new[] { (char)0x7FFF, (char)0x8000, (char)0xFFFF, 'A', (char)0x8000 }.Select(p => p.GetHashCode()).ToArray(),
+            contract.CharLocals()!.Select(p => (int)(BigInteger)p).ToArray());
+        foreach (var value in CharBoundaryValues)
+            CollectionAssert.AreEqual(
+                new[] { value.GetHashCode(), value.GetHashCode() },
+                contract.CharCached((int)value)!.Select(p => (int)(BigInteger)p).ToArray());
         foreach (var value in new sbyte[] { sbyte.MinValue, -1, 0, 42, sbyte.MaxValue })
             Assert.AreEqual(value.GetHashCode(), (int)contract.SByte(value)!);
         foreach (var value in new byte[] { byte.MinValue, 42, byte.MaxValue })
@@ -108,6 +145,23 @@ public class UnitTest_PrimitiveGetHashCode
             uint.MaxValue.GetHashCode(), (-5L).GetHashCode(), ulong.MaxValue.GetHashCode(),
         };
         CollectionAssert.AreEqual(expected, contract.Constants()!.Select(p => (int)(BigInteger)p).ToArray());
+    }
+
+    private static readonly char[] CharBoundaryValues =
+    [
+        '\u0000', '\u0001', 'A', '\u7FFE', '\u7FFF', '\u8000', '\u8001', '\uD800', '\uDFFF', '\uFFFE', '\uFFFF'
+    ];
+
+    [TestMethod]
+    public void CharHashMultiplicationMatchesDotNetForAllValues()
+    {
+        for (var i = 0; i <= char.MaxValue; i++)
+        {
+            var c = (char)i;
+            var product = new BigInteger(i) * 65537;
+            if (product >= BigInteger.One << 31) product -= BigInteger.One << 32;
+            Assert.AreEqual(c.GetHashCode(), (int)product, $"char 0x{i:X4}");
+        }
     }
 
     [DataRow("System.Numerics.BigInteger value = 1; return value.GetHashCode();")]
@@ -142,6 +196,15 @@ public class UnitTest_PrimitiveGetHashCode
 
         [DisplayName("char")]
         public abstract BigInteger? Char(BigInteger? value);
+
+        [DisplayName("charConstants")]
+        public abstract IList<object>? CharConstants();
+
+        [DisplayName("charLocals")]
+        public abstract IList<object>? CharLocals();
+
+        [DisplayName("charCached")]
+        public abstract IList<object>? CharCached(BigInteger? value);
 
         [DisplayName("sbyte")]
         public abstract BigInteger? SByte(BigInteger? value);
