@@ -81,7 +81,7 @@ internal partial class MethodConvert
     /// C# treats a null string operand of concatenation as an empty string.
     /// Replace a possible null on top of the stack before CAT, which faults on Null.
     /// </summary>
-    private void CoalesceNullStringToEmpty(SemanticModel model, ExpressionSyntax? operand)
+    private void CoalesceNullStringToEmpty(SemanticModel model, ExpressionSyntax? operand = null)
     {
         if (operand is not null && model.GetConstantValue(operand) is { HasValue: true, Value: not null })
             return;
