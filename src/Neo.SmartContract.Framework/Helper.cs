@@ -54,13 +54,13 @@ namespace Neo.SmartContract.Framework
         /// Saves GAS (compared to OpCode.EQUAL); throw exception when any input is null
         /// </summary>
         [OpCode(OpCode.NUMEQUAL)]
-        public extern static bool NumEqual(BigInteger a, BigInteger b);
+        public extern static bool NumEqual(this BigInteger a, BigInteger b);
 
         /// <summary>
         /// Saves GAS (compared to OpCode.EQUAL); throw exception when any input is null
         /// </summary>
         [OpCode(OpCode.NUMNOTEQUAL)]
-        public extern static bool NumNotEqual(BigInteger a, BigInteger b);
+        public extern static bool NumNotEqual(this BigInteger a, BigInteger b);
 
         /// <summary>
         /// Returns true iff a <= x && x < b. Examples: x=5 a=5 b=15 is true; x=15 a=5 b=15 is false
@@ -75,9 +75,10 @@ namespace Neo.SmartContract.Framework
         public extern static bool Within(this int x, BigInteger a, BigInteger b);
 
         /// <summary>
-        /// Converts and ensures parameter source is sbyte (range 0x00 to 0xff); faults otherwise.
-        /// Examples: 255 -> fault; -128 -> [0x80]; 0 -> [0x00]; 10 -> [0x0a]; 127 -> [0x7f]; 128 -> fault
-        /// ScriptAttribute: DUP PUSHINT8(-128) PUSHINT8(128) WITHIN ASSERT
+        /// Ensures parameter source is a signed byte value in the range [-128, 127] and returns it unchanged; faults otherwise.
+        /// Unlike <see cref="ToSbyte(BigInteger)"/>, no conversion is performed, so 128..255 fault instead of wrapping to -128..-1.
+        /// Examples: -129 -> fault; -128 -> -128; -1 -> -1; 0 -> 0; 127 -> 127; 128 -> fault; 255 -> fault; 256 -> fault
+        /// ScriptAttribute: DUP PUSHINT8(-128) PUSHINT16(128) WITHIN ASSERT
         /// </summary>
         [OpCode(OpCode.DUP)]
         [OpCode(OpCode.PUSHINT8, "80")]
@@ -87,9 +88,10 @@ namespace Neo.SmartContract.Framework
         public extern static sbyte AsSbyte(this BigInteger source);
 
         /// <summary>
-        /// Converts and ensures parameter source is sbyte (range 0x00 to 0xff); faults otherwise.
-        /// Examples: 255 -> fault; -128 -> [0x80]; 0 -> [0x00]; 10 -> [0x0a]; 127 -> [0x7f]; 128 -> fault
-        /// ScriptAttribute: DUP PUSHINT8(-128) PUSHINT8(128) WITHIN ASSERT
+        /// Ensures parameter source is a signed byte value in the range [-128, 127] and returns it unchanged; faults otherwise.
+        /// Unlike <see cref="ToSbyte(int)"/>, no conversion is performed, so 128..255 fault instead of wrapping to -128..-1.
+        /// Examples: -129 -> fault; -128 -> -128; -1 -> -1; 0 -> 0; 127 -> 127; 128 -> fault; 255 -> fault; 256 -> fault
+        /// ScriptAttribute: DUP PUSHINT8(-128) PUSHINT16(128) WITHIN ASSERT
         /// </summary>
         [OpCode(OpCode.DUP)]
         [OpCode(OpCode.PUSHINT8, "80")]
@@ -99,8 +101,10 @@ namespace Neo.SmartContract.Framework
         public extern static sbyte AsSbyte(this int source);
 
         /// <summary>
-        /// Converts and ensures parameter source is byte (range 0x00 to 0xff); faults otherwise.
-        /// Examples: 255 -> fault; -128 -> [0x80]; 0 -> [0x00]; 10 -> [0x0a]; 127 -> [0x7f]; 128 -> fault
+        /// Ensures parameter source fits in a single signed byte, i.e. is in the range [-128, 127], and returns it unchanged; faults otherwise.
+        /// Despite the unsigned C# return type, this is the historical behavior: the check is on the size of the VM integer (at most 1 byte),
+        /// so negative values are accepted and 128..255 fault. Unlike <see cref="ToByte(BigInteger)"/>, no conversion is performed and the range is not 0..255.
+        /// Examples: -129 -> fault; -128 -> -128; -1 -> -1; 0 -> 0; 127 -> 127; 128 -> fault; 255 -> fault; 256 -> fault
         /// ScriptAttribute: DUP SIZE PUSH1 LE ASSERT
         /// </summary>
         [OpCode(OpCode.DUP)]
@@ -111,8 +115,10 @@ namespace Neo.SmartContract.Framework
         public extern static byte AsByte(this BigInteger source);
 
         /// <summary>
-        /// Converts and ensures parameter source is byte (range 0x00 to 0xff); faults otherwise.
-        /// Examples: 255 -> fault; -128 -> [0x80]; 0 -> [0x00]; 10 -> [0x0a]; 127 -> [0x7f]; 128 -> fault
+        /// Ensures parameter source fits in a single signed byte, i.e. is in the range [-128, 127], and returns it unchanged; faults otherwise.
+        /// Despite the unsigned C# return type, this is the historical behavior: the check is on the size of the VM integer (at most 1 byte),
+        /// so negative values are accepted and 128..255 fault. Unlike <see cref="ToByte(int)"/>, no conversion is performed and the range is not 0..255.
+        /// Examples: -129 -> fault; -128 -> -128; -1 -> -1; 0 -> 0; 127 -> 127; 128 -> fault; 255 -> fault; 256 -> fault
         /// ScriptAttribute: DUP SIZE PUSH1 LE ASSERT
         /// </summary>
         [OpCode(OpCode.DUP)]

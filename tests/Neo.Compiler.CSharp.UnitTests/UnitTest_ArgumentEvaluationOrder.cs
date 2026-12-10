@@ -9,6 +9,72 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_ArgumentEvaluationOrder
 {
     [TestMethod]
+    public void UserDefinedOperatorArgumentsEvaluateLeftToRight()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class Contract : SmartContract
+            {
+                private static int _order;
+
+                public struct Tag
+                {
+                    public int Marker;
+
+                    public static Tag operator +(Tag tag, int value)
+                    {
+                        _order = _order * 10 + value;
+                        return tag;
+                    }
+
+                    public static Tag operator +(Tag tag)
+                    {
+                        _order = _order * 10 + tag.Marker;
+                        return tag;
+                    }
+
+                    public static Tag operator -(Tag tag)
+                    {
+                        _order = _order * 10 + tag.Marker;
+                        return tag;
+                    }
+                }
+
+                [DisplayName("binaryOperators")]
+                public static int BinaryOperators()
+                {
+                    _order = 0;
+                    Tag first = new() { Marker = 1 };
+                    Tag second = new() { Marker = 2 };
+                    Combine(first + 1, second + 2);
+                    return _order;
+                }
+
+                [DisplayName("unaryOperators")]
+                public static int UnaryOperators()
+                {
+                    _order = 0;
+                    Tag first = new() { Marker = 1 };
+                    Tag second = new() { Marker = 2 };
+                    Combine(+first, -second);
+                    return _order;
+                }
+
+                private static void Combine(Tag first, Tag second) { }
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<OperatorOrderContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(12), contract.BinaryOperators());
+        Assert.AreEqual(new BigInteger(12), contract.UnaryOperators());
+    }
+
+    [TestMethod]
     public void MethodCallArgumentsEvaluateLeftToRight()
     {
         const string source = """
@@ -361,6 +427,16 @@ public class UnitTest_ArgumentEvaluationOrder
 
         [DisplayName("namedThenPositionalFixed")]
         public abstract BigInteger? NamedThenPositionalFixed();
+    }
+
+    public abstract class OperatorOrderContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("binaryOperators")]
+        public abstract BigInteger? BinaryOperators();
+
+        [DisplayName("unaryOperators")]
+        public abstract BigInteger? UnaryOperators();
     }
 
     public abstract class ArgumentOrderContract(SmartContractInitialize initialize)
