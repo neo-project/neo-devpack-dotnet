@@ -364,8 +364,8 @@ public class MultiSigContract : SmartContract
         public ByteString Data;
         public UInt160[] Signers;
         public int RequiredSigs;
-        public long Timestamp;
-        public long ExpiryTime;
+        public ulong Timestamp;
+        public ulong ExpiryTime;
     }
     
     /// <summary>
@@ -400,7 +400,7 @@ public class MultiSigContract : SmartContract
     /// Propose a multi-sig operation
     /// </summary>
     public static bool ProposeOperation(string operationId, string action, ByteString data, 
-                                      UInt160[] proposedSigners, long expiryTime)
+                                      UInt160[] proposedSigners, ulong expiryTime)
     {
         UInt160 proposer = Runtime.Transaction.Sender;
         ExecutionEngine.Assert(Runtime.CheckWitness(proposer), "Access denied: Invalid signature");
@@ -907,9 +907,11 @@ public class AccessControlTests : TestBase<RBACContract>
     public void TestMultiSignature()
     {
         // Test multi-signature operations
+        // Neo timestamps are Unix time in milliseconds
+        ulong blockTime = (ulong)Engine.PersistingBlock.Timestamp.TotalMilliseconds;
         Engine.SetCallingScriptHash(Signer1);
         Assert.IsTrue(Contract.ProposeOperation("op1", "transfer", "data", 
-            new[] { Signer1, Signer2, Signer3 }, Runtime.Time + 3600));
+            new[] { Signer1, Signer2, Signer3 }, blockTime + 3_600_000UL)); // 1 hour in milliseconds
         
         // Test signing process
         Engine.SetCallingScriptHash(Signer2);

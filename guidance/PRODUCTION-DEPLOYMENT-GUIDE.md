@@ -530,7 +530,8 @@ public static class NetworkConfig
 ```csharp
 public class GovernanceContract : SmartContract
 {
-    private const int PROPOSAL_DURATION = 7 * 24 * 3600; // 7 days
+    private const ulong PROPOSAL_DURATION_MS =
+        7UL * 24 * 60 * 60 * 1000; // 7 days in milliseconds (Runtime.Time is in milliseconds)
     private const BigInteger QUORUM = 1000_00000000; // 1000 tokens
     
     public struct Proposal
@@ -539,7 +540,7 @@ public class GovernanceContract : SmartContract
         public ByteString ActionData;
         public BigInteger VotesFor;
         public BigInteger VotesAgainst;
-        public uint EndTime;
+        public ulong EndTime;
         public bool Executed;
     }
     
@@ -557,7 +558,7 @@ public class GovernanceContract : SmartContract
             ActionData = actionData,
             VotesFor = 0,
             VotesAgainst = 0,
-            EndTime = Runtime.Time + PROPOSAL_DURATION,
+            Runtime.Time + PROPOSAL_DURATION_MS,
             Executed = false
         };
         
