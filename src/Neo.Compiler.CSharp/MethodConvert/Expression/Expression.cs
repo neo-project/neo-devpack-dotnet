@@ -543,7 +543,7 @@ internal partial class MethodConvert
     /// For string type and specific types in Neo.SmartContract.Framework, directly perform expression conversion.
     /// </remarks>
     /// <exception cref="CompilationException">For unsupported types, throw a compilation exception.</exception>
-    private void ConvertObjectToString(SemanticModel model, ExpressionSyntax expression)
+    private bool ConvertObjectToString(SemanticModel model, ExpressionSyntax expression)
     {
         ITypeSymbol? type = ModelExtensions.GetTypeInfo(model, expression).Type;
         switch (type?.ToString())
@@ -559,11 +559,11 @@ internal partial class MethodConvert
             case "System.Numerics.BigInteger":
                 ConvertExpression(model, expression);
                 CallContractMethod(NativeContract.StdLib.Hash, "itoa", 1, true);
-                break;
+                return false; // NonNullable
             case "char":
                 ConvertExpression(model, expression);
                 ConvertCharToUtf8(toByteString: true);
-                break;
+                return false; // NonNullable
             case "string":
             case "string?":
             case "Neo.SmartContract.Framework.ECPoint":
@@ -571,27 +571,25 @@ internal partial class MethodConvert
             case "Neo.SmartContract.Framework.UInt160":
             case "Neo.SmartContract.Framework.UInt256":
                 ConvertExpression(model, expression);
-                break;
+                return true; // Nullable
             case "bool":
-                {
-                    ConvertExpression(model, expression);
-                    JumpTarget falseTarget = new();
-                    Jump(OpCode.JMPIFNOT_L, falseTarget);
-                    Push("True");
-                    JumpTarget endTarget = new();
-                    Jump(OpCode.JMP_L, endTarget);
-                    falseTarget.Instruction = Push("False");
-                    endTarget.Instruction = AddInstruction(OpCode.NOP);
-                    break;
-                }
+                ConvertExpression(model, expression);
+                JumpTarget falseTarget = new();
+                Jump(OpCode.JMPIFNOT_L, falseTarget);
+                Push("True");
+                JumpTarget endTarget = new();
+                Jump(OpCode.JMP_L, endTarget);
+                falseTarget.Instruction = Push("False");
+                endTarget.Instruction = AddInstruction(OpCode.NOP);
+                return false; // NonNullable
             case "byte[]":
                 Push("System.Byte[]");
-                break;
+                return false; // the result of `byte[].ToString()` cannot be null
             default:
                 if (type is not null && type.IsSubclassOf(nameof(Exception), true))
                 {
                     ConvertExpression(model, expression);
-                    return; // Exception is represented as ByteString, so just return.
+                    return true; // Exception is represented as ByteString, so just return.
                 }
                 throw new CompilationException(expression, DiagnosticId.InvalidToStringType, $"'{expression}' (type '{type}') ToString() is not supported");
         }
