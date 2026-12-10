@@ -2,8 +2,10 @@ name: .NET Core Test and Publish
 
 on:
   push:
-    branches: [master, master-n3]
+    branches: [master-n4, master-n3]
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 env:
@@ -243,7 +245,7 @@ jobs:
       run: dotnet test tests/Neo.Compiler.CSharp.UnitTests --configuration Debug --filter 'FullyQualifiedName~Neo.Compiler.CSharp.UnitTests.Syntax.SyntaxTests'
 
   PublishPackage:
-    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/master-n3'
+    if: github.event_name != 'merge_group' && (github.ref == 'refs/heads/master-n4' || github.ref == 'refs/heads/master-n3')
     needs: Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -347,7 +349,7 @@ jobs:
             --no-service-endpoint;
 
   Release:
-    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/master-n3'
+    if: github.event_name != 'merge_group' && (github.ref == 'refs/heads/master-n4' || github.ref == 'refs/heads/master-n3')
     needs: [Test, PublishPackage]
     runs-on: ubuntu-latest
     timeout-minutes: 20
