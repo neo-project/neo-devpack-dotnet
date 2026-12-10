@@ -778,6 +778,10 @@ internal partial class MethodConvert
                 case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
                 case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
                     return true;
+                case BinaryExpressionSyntax binary when model.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
+                case PrefixUnaryExpressionSyntax prefixOperator when model.GetSymbolInfo(prefixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
+                case PostfixUnaryExpressionSyntax postfixOperator when model.GetSymbolInfo(postfixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
+                    return true;
                 case MemberAccessExpressionSyntax memberAccess when model.GetSymbolInfo(memberAccess).Symbol is IPropertySymbol:
                 case ElementAccessExpressionSyntax elementAccess when model.GetSymbolInfo(elementAccess).Symbol is IPropertySymbol:
                     return true;
