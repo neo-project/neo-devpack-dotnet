@@ -558,7 +558,7 @@ public class GovernanceContract : SmartContract
             ActionData = actionData,
             VotesFor = 0,
             VotesAgainst = 0,
-            Runtime.Time + PROPOSAL_DURATION_MS,
+            EndTime = Runtime.Time + PROPOSAL_DURATION_MS,
             Executed = false
         };
         
