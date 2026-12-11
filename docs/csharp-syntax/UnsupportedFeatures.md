@@ -25,6 +25,9 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Async method declarations (`async_method`)
   - Await expressions (`await_expression`)
 
+- **C# 6 Syntax Checklist**  
+  - Exception filters (`exception_filter`)
+
 - **C# 7 Syntax Checklist**  
   - Local functions (`local_function`)
   - Ref returns (`ref_return`)

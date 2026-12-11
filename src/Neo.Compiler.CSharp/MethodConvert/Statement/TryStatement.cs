@@ -30,7 +30,7 @@ namespace Neo.Compiler
         /// The method sets up the necessary structure for a try block, including jump targets for catch
         /// and finally blocks. It handles the conversion of each part of the try statement, including
         /// any exception handling logic. The method currently supports only one catch block and
-        /// throws a compilation exception if multiple catches are present.
+        /// throws a compilation exception if multiple catches or catch filters are present.
         /// </remarks>
         /// <example>
         /// Example of a 'try-catch-finally' statement syntax:
@@ -95,6 +95,8 @@ namespace Neo.Compiler
             if (syntax.Catches.Count > 0)
             {
                 CatchClauseSyntax catchClause = syntax.Catches[0];
+                if (catchClause.Filter is not null)
+                    throw new CompilationException(catchClause.Filter, DiagnosticId.CatchFilter, $"Unsupported syntax: {catchClause.Filter}");
                 if (catchClause.Declaration is { } declaration &&
                     !SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(declaration.Type).Type,
                         model.Compilation.GetTypeByMetadataName("System.Exception")))
@@ -126,38 +128,8 @@ namespace Neo.Compiler
                 // exactly those leftovers while preserving a surrounding pending return.
                 RestoreMethodStackDepth(tryEntryDepthIndex);
                 _exceptionStack.Push(exceptionIndex);
-                // Catch filter (`when` clause): the condition is evaluated with the exception caught.
-                // One that throws is discarded and counts as false, as in C#, so that the exception
-                // caught goes on to the next enclosing handler instead of the one the condition threw.
-                JumpTarget rethrowTarget = new();
-                if (catchClause.Filter is not null)
-                {
-                    JumpTarget filterCatchTarget = new();
-                    JumpTarget filterEndTarget = new();
-                    _tryStack.Push(new ExceptionHandling { State = ExceptionHandlingState.Try });
-                    AddInstruction(new Instruction { OpCode = OpCode.TRY_L, Target = filterCatchTarget, Target2 = new JumpTarget() });
-                    using (InsertSequencePoint(catchClause.Filter.FilterExpression))
-                        ConvertExpression(model, catchClause.Filter.FilterExpression);
-                    Jump(OpCode.ENDTRY_L, filterEndTarget);
-                    _tryStack.Peek().State = ExceptionHandlingState.Catch;
-                    // The exception the condition threw is of no use: it is dropped with what the
-                    // condition had pushed before throwing.
-                    filterCatchTarget.Instruction = AddInstruction(OpCode.DROP);
-                    RestoreMethodStackDepth(tryEntryDepthIndex);
-                    Push(false);
-                    Jump(OpCode.ENDTRY_L, filterEndTarget);
-                    _tryStack.Pop();
-                    filterEndTarget.Instruction = AddInstruction(OpCode.NOP);
-                    // A condition that is false hands the exception caught on to the next enclosing handler.
-                    Jump(OpCode.JMPIFNOT_L, rethrowTarget);
-                }
                 ConvertStatement(model, catchClause.Block);
                 Jump(OpCode.ENDTRY_L, endTarget);
-                if (catchClause.Filter is not null)
-                {
-                    rethrowTarget.Instruction = AccessSlot(OpCode.LDLOC, exceptionIndex);
-                    AddInstruction(OpCode.THROW);
-                }
                 if (sc.AdditionalEndTryTargetToInstruction != null)
                     // handles `break`, `continue` and `goto` in multi-layered nested try with finally
                     foreach (JumpTarget i in sc.AdditionalEndTryTargetToInstruction.Values)

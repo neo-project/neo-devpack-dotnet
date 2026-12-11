@@ -53,9 +53,9 @@ public class Calculator
 
 ### exception_filter - Exception filters
 
-Status: supported
+Status: unsupported
 Scope: method
-Notes: Exception filters (`when` clauses) are evaluated when the handler is entered. One that returns false, or throws, hands the caught exception to the next enclosing handler. It runs after the `finally` blocks the exception passed, which is a [documented difference](SemanticDifferences.md#exceptions).
+Notes: Exception filters compile only when the compiler lowers the filter to IL; Neo does not support this lowering yet.
 ```csharp
 try
 {

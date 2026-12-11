@@ -14,6 +14,7 @@ This catalog is the stable landing page for analyzer and compiler diagnostics. E
 | <a id="nc2004"></a>[NC2004](#nc2004) | Floating-point numbers are not supported; use integer or fixed-point arithmetic. |
 | <a id="nc2005"></a>[NC2005](#nc2005) | See the diagnostic message for the specific error and how to restructure the code. |
 | <a id="nc2006"></a>[NC2006](#nc2006) | See the diagnostic message for the specific error and how to restructure the code. |
+| <a id="nc2007"></a>[NC2007](#nc2007) | Catch filters (`catch ... when`) are not supported; remove the filter condition. |
 | <a id="nc2008"></a>[NC2008](#nc2008) | Multidimensional arrays are not supported; use jagged arrays instead. |
 | <a id="nc2009"></a>[NC2009](#nc2009) | Calls through interfaces are not supported; invoke the concrete type instead. |
 | <a id="nc2010"></a>[NC2010](#nc2010) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
@@ -71,6 +72,7 @@ This catalog is the stable landing page for analyzer and compiler diagnostics. E
 | <a id="nc4037"></a>[NC4037](#nc4037) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4038"></a>[NC4038](#nc4038) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4039"></a>[NC4039](#nc4039) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
+| <a id="nc4040"></a>[NC4040](#nc4040) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4042"></a>[NC4042](#nc4042) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4045"></a>[NC4045](#nc4045) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4046"></a>[NC4046](#nc4046) | See the diagnostic message and the contract compatibility profile for the supported replacement. |

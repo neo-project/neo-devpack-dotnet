@@ -12,6 +12,7 @@ identify syntax that cannot be lowered safely to NeoVM instructions.
 | <a id="nc4037"></a>NC4037 | Dynamic binding | Use a statically known supported type. |
 | <a id="nc4038"></a>NC4038 | `async` methods | Keep contract execution synchronous and deterministic. |
 | <a id="nc4039"></a>NC4039 | `await` expressions | Call a supported synchronous contract API instead. |
+| <a id="nc4040"></a>NC4040 | Exception filters with `when` | Test the condition inside a supported catch block. |
 | <a id="nc4042"></a>NC4042 | Local function declarations | Move the function to a private contract method. |
 | <a id="nc4045"></a>NC4045 | `await foreach` | Use a supported bounded synchronous loop. |
 | <a id="nc4046"></a>NC4046 | Native-sized integers (`nint` and `nuint`) | Use an explicitly sized integer type or `BigInteger`. |
