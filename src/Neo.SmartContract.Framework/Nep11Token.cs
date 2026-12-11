@@ -135,17 +135,24 @@ namespace Neo.SmartContract.Framework
             return true;
         }
 
+        /// <summary>
+        /// Generates a token ID using the executing contract's script hash as the salt.
+        /// </summary>
+        /// <remarks>Requires <c>HF_Faun</c> or later.</remarks>
         protected static ByteString NewTokenId()
         {
             return NewTokenId(Runtime.ExecutingScriptHash);
         }
 
+        /// <summary>
+        /// Generates a token ID from the salt and the previous counter, if present.
+        /// </summary>
+        /// <remarks>Uses contract-local storage and requires <c>HF_Faun</c> or later.</remarks>
         protected static ByteString NewTokenId(ByteString salt)
         {
-            StorageContext context = Storage.CurrentContext;
             byte[] key = new byte[] { Prefix_TokenId };
-            ByteString? id = Storage.Get(context, key);
-            Storage.Put(context, key, (BigInteger)(id ?? ByteString.Empty) + 1);
+            ByteString? id = Storage.Get(key);
+            Storage.Put(key, (BigInteger)(id ?? ByteString.Empty) + 1);
             if (id is not null) salt += id;
             return CryptoLib.Sha256(salt);
         }
