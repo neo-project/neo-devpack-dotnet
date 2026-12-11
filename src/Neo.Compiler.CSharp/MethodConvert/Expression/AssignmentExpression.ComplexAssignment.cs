@@ -369,8 +369,8 @@ internal partial class MethodConvert
         if (itemType == VM.Types.StackItemType.ByteString)
         {
             CoalesceNullStringToEmpty(model, null);
-            ConvertObjectToString(model, right);
-            CoalesceNullStringToEmpty(model, right);
+            if (ConvertObjectToString(model, right))
+                CoalesceNullStringToEmpty(model, right);
             Cat();
             ChangeType(VM.Types.StackItemType.ByteString);
             return;
