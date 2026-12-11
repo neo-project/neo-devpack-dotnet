@@ -9,14 +9,12 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
-using System;
 using System.Collections.Generic;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
-using Neo.VM.Types;
 
 namespace Neo.Compiler;
 
@@ -67,11 +65,13 @@ internal partial class MethodConvert
             }
 
             if (valueArgument is null)
+            {
                 methodConvert.Push("");
+            }
             else
             {
                 methodConvert.ConvertExpression(model, valueArgument.Expression);
-                EnsureStringValue(methodConvert);
+                methodConvert.CoalesceNullStringToEmpty(model);
             }
 
             methodConvert.Push(1);
@@ -116,10 +116,15 @@ internal partial class MethodConvert
         }
 
         if (valueSlot.HasValue)
+        {
             methodConvert.AccessSlot(OpCode.LDLOC, valueSlot.Value);
+            methodConvert.CoalesceNullStringToEmpty(model);
+        }
         else
+        {
             methodConvert.Push("");
-        EnsureStringValue(methodConvert);
+        }
+
 
         if (startSlot.HasValue && lengthSlot.HasValue)
         {
@@ -324,17 +329,6 @@ internal partial class MethodConvert
         methodConvert.SetItem();
     }
 
-    private static void EnsureStringValue(MethodConvert methodConvert)
-    {
-        JumpTarget notNull = new();
-        methodConvert.Dup();
-        methodConvert.IsNull();
-        methodConvert.JumpIfFalse(notNull);
-        methodConvert.Drop();
-        methodConvert.Push("");
-        notNull.Instruction = methodConvert.Nop();
-    }
-
     private static byte ConvertStringBuilderArgument(MethodConvert methodConvert, SemanticModel model, ITypeSymbol parameterType, SyntaxNode argument)
     {
         byte slot;
@@ -342,7 +336,7 @@ internal partial class MethodConvert
         {
             case SpecialType.System_String:
                 methodConvert.ConvertExpression(model, ExtractExpression(argument));
-                EnsureStringValue(methodConvert);
+                methodConvert.CoalesceNullStringToEmpty(model);
                 slot = methodConvert.AddAnonymousVariable();
                 methodConvert.AccessSlot(OpCode.STLOC, slot);
                 return slot;
@@ -363,7 +357,7 @@ internal partial class MethodConvert
                 return slot;
             case SpecialType.System_Object:
                 methodConvert.ConvertObjectToString(model, ExtractExpression(argument));
-                EnsureStringValue(methodConvert);
+                methodConvert.CoalesceNullStringToEmpty(model);
                 slot = methodConvert.AddAnonymousVariable();
                 methodConvert.AccessSlot(OpCode.STLOC, slot);
                 return slot;
@@ -394,7 +388,7 @@ internal partial class MethodConvert
                     methodConvert.IsNull();
                     methodConvert.JumpIfTrue(nullBuilder);
                     LoadStringBuilderContent(methodConvert, nestedSlot);
-                    EnsureStringValue(methodConvert);
+                    methodConvert.CoalesceNullStringToEmpty(model);
                     methodConvert.Jump(end);
                     nullBuilder.Instruction = methodConvert.Nop();
                     methodConvert.Push("");
