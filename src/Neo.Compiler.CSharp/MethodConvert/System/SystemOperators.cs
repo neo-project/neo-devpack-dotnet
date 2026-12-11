@@ -57,16 +57,16 @@ internal partial class MethodConvert
             case "string.operator +(string, object)":
                 ConvertExpression(model, arguments[0]);
                 CoalesceNullStringToEmpty(model, arguments[0]);
-                ConvertObjectToString(model, arguments[1]);
-                CoalesceNullStringToEmpty(model, arguments[1]);
+                if (ConvertObjectToString(model, arguments[1]))
+                    CoalesceNullStringToEmpty(model, arguments[1]);
                 Cat();
                 ChangeType(VM.Types.StackItemType.ByteString);
                 return true;
             //Handles cases of string concatenation operator (+), concatenating an object with a string.
             //Unsupported interpolation: object
             case "string.operator +(object, string)":
-                ConvertObjectToString(model, arguments[0]);
-                CoalesceNullStringToEmpty(model, arguments[0]);
+                if (ConvertObjectToString(model, arguments[0]))
+                    CoalesceNullStringToEmpty(model, arguments[0]);
                 ConvertExpression(model, arguments[1]);
                 CoalesceNullStringToEmpty(model, arguments[1]);
                 Cat();
@@ -81,7 +81,7 @@ internal partial class MethodConvert
     /// C# treats a null string operand of concatenation as an empty string.
     /// Replace a possible null on top of the stack before CAT, which faults on Null.
     /// </summary>
-    private void CoalesceNullStringToEmpty(SemanticModel model, ExpressionSyntax? operand)
+    private void CoalesceNullStringToEmpty(SemanticModel model, ExpressionSyntax? operand = null)
     {
         if (operand is not null && model.GetConstantValue(operand) is { HasValue: true, Value: not null })
             return;

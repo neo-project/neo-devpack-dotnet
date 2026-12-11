@@ -26,6 +26,12 @@ enum values as plain integers and cannot tell them apart at runtime.
 .NET value: the hash of the underlying integer, which is deterministic. Calls
 through `System.Enum` report `NC1002`.
 
+`ValueTuple.Equals` is supported when the argument has the same tuple type and
+every element is an integer, an enum, a `bool`, a `string`, or a tuple of these.
+The elements are compared pairwise, with the .NET result. Other element types
+(nullable values, structs, classes) and an argument typed as `object` report
+`NC1002`.
+
 The inherited `Equals` of a struct declared in the contract is supported when
 the argument has the same struct type and every instance field is an integer,
 an enum, a `bool`, a `string`, or a struct of these. The fields are compared one
@@ -127,7 +133,7 @@ This behavior exists primarily so supported enum helpers such as `Enum.Parse(typ
 Enum parsing supports decimal values, surrounding ASCII whitespace, and comma-separated member names. Case-insensitive parsing folds ASCII letters only. Unicode whitespace and non-ASCII case folding may therefore differ from .NET; contracts that accept such input should normalize it explicitly.
 
 Guidance:
-- Do not use `typeof` for .NET reflection or `System.Type` behavior in contracts. Reflection is outside the supported contract surface.
+- Do not use `typeof` for .NET reflection or `System.Type` behavior in contracts. Reflection is outside the supported contract surface. Instance members of `System.Type`, such as `typeof(int).Name`, `FullName` or `ToString()`, report `NC1002`.
 - Treat direct `typeof` results as Neo string semantics, not standard .NET type metadata.
 
 ## Lambdas that capture `foreach` variables

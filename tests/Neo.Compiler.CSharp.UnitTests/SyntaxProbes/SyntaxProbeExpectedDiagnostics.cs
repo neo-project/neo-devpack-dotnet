@@ -43,7 +43,6 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["function_pointer"] = ["NC4048"],
             ["global_using"] = ["NC4049"],
             ["extended_property_pattern"] = ["NC4061"],
-            ["list_patterns"] = ["NC4050"],
             ["utf_8_string_literals"] = ["NC4051"],
             ["file_local_types"] = ["NC4053"],
             ["numeric_intptr_and_uintptr"] = ["NC4046"],

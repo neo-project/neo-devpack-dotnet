@@ -115,6 +115,12 @@ internal partial class MethodConvert
 
             typeSymbol = GetTypeSymbol(syntaxNode, model);
 
+            // Outside field initializers (locals, assignments, returns, arguments), a constant string
+            // reaches UInt160/UInt256/ECPoint through the framework's implicit operator.
+            if (typeSymbol is null && value is string &&
+                model.GetConversion(syntax) is { IsImplicit: true, IsUserDefined: true, MethodSymbol: { } conversion })
+                typeSymbol = conversion.ContainingType;
+
             if (typeSymbol != null)
             {
                 value = ConvertComplexConstantTypes(typeSymbol, value, syntax);
@@ -234,8 +240,8 @@ internal partial class MethodConvert
                 // Example: field (auto-property backing field access)
                 ConvertFieldExpression(model, expression);
                 break;
-            case IdentifierNameSyntax expression:
-                // Example: myVariable
+            case SimpleNameSyntax expression:
+                // Example: myVariable, Method<int> (generic method group)
                 ConvertIdentifierNameExpression(model, expression);
                 break;
             case ImplicitArrayCreationExpressionSyntax expression:
@@ -345,45 +351,57 @@ internal partial class MethodConvert
         if (typeInfo.Type == null)
             throw new CompilationException(expression, DiagnosticId.InvalidType, $"Invalid type in typeof expression: {expression.Type}");
 
-        ITypeSymbol Resolve(ITypeSymbol type)
-        {
-            if (type is ITypeParameterSymbol parameter)
-            {
-                for (ISymbol? scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
-                     scope is not null; scope = scope.ContainingSymbol)
-                {
-                    if (scope is IMethodSymbol method)
-                        for (int i = 0; i < method.TypeParameters.Length; i++)
-                            if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, method.TypeParameters[i].OriginalDefinition) &&
-                                !SymbolEqualityComparer.Default.Equals(parameter, method.TypeArguments[i]))
-                                return Resolve(method.TypeArguments[i]);
-
-                    if (scope is INamedTypeSymbol containingType)
-                        for (int i = 0; i < containingType.TypeParameters.Length; i++)
-                            if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, containingType.TypeParameters[i].OriginalDefinition) &&
-                                !SymbolEqualityComparer.Default.Equals(parameter, containingType.TypeArguments[i]))
-                                return Resolve(containingType.TypeArguments[i]);
-                }
-
-                return parameter;
-            }
-
-            if (type is IArrayTypeSymbol array)
-                return model.Compilation.CreateArrayTypeSymbol(Resolve(array.ElementType), array.Rank);
-
-            if (type is INamedTypeSymbol named && named.IsGenericType)
-            {
-                ITypeSymbol[] arguments = named.TypeArguments.Select(Resolve).ToArray();
-                return named.OriginalDefinition.Construct(arguments);
-            }
-
-            return type;
-        }
-
-        ITypeSymbol resolved = Resolve(typeInfo.Type);
+        ITypeSymbol resolved = ResolveTypeParameters(model, typeInfo.Type);
         Push(resolved is IArrayTypeSymbol or INamedTypeSymbol { IsGenericType: true }
             ? resolved.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
             : resolved.Name);
+    }
+
+    /// <summary>
+    /// Replaces the type parameters in <paramref name="type"/> with the type arguments of the method
+    /// being converted, or of its containing types.
+    /// </summary>
+    private ITypeSymbol ResolveTypeParameters(SemanticModel model, ITypeSymbol type)
+    {
+        if (type is ITypeParameterSymbol parameter)
+        {
+            for (ISymbol? scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
+                 scope is not null; scope = scope.ContainingSymbol)
+            {
+                if (scope is IMethodSymbol method)
+                {
+                    for (int i = 0; i < method.TypeParameters.Length; i++)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, method.TypeParameters[i].OriginalDefinition) &&
+                            !SymbolEqualityComparer.Default.Equals(parameter, method.TypeArguments[i]))
+                            return ResolveTypeParameters(model, method.TypeArguments[i]);
+                    }
+                }
+
+                if (scope is INamedTypeSymbol containingType)
+                {
+                    for (int i = 0; i < containingType.TypeParameters.Length; i++)
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, containingType.TypeParameters[i].OriginalDefinition) &&
+                            !SymbolEqualityComparer.Default.Equals(parameter, containingType.TypeArguments[i]))
+                            return ResolveTypeParameters(model, containingType.TypeArguments[i]);
+                    }
+                }
+            }
+
+            return parameter;
+        }
+
+        if (type is IArrayTypeSymbol array)
+            return model.Compilation.CreateArrayTypeSymbol(ResolveTypeParameters(model, array.ElementType), array.Rank);
+
+        if (type is INamedTypeSymbol named && named.IsGenericType)
+        {
+            ITypeSymbol[] arguments = named.TypeArguments.Select(t => ResolveTypeParameters(model, t)).ToArray();
+            return named.OriginalDefinition.Construct(arguments);
+        }
+
+        return type;
     }
 
     private static ITypeSymbol? GetTypeSymbol(SyntaxNode? syntaxNode, SemanticModel model)
@@ -525,7 +543,7 @@ internal partial class MethodConvert
     /// For string type and specific types in Neo.SmartContract.Framework, directly perform expression conversion.
     /// </remarks>
     /// <exception cref="CompilationException">For unsupported types, throw a compilation exception.</exception>
-    private void ConvertObjectToString(SemanticModel model, ExpressionSyntax expression)
+    private bool ConvertObjectToString(SemanticModel model, ExpressionSyntax expression)
     {
         ITypeSymbol? type = ModelExtensions.GetTypeInfo(model, expression).Type;
         switch (type?.ToString())
@@ -541,11 +559,11 @@ internal partial class MethodConvert
             case "System.Numerics.BigInteger":
                 ConvertExpression(model, expression);
                 CallContractMethod(NativeContract.StdLib.Hash, "itoa", 1, true);
-                break;
+                return false; // NonNullable
             case "char":
                 ConvertExpression(model, expression);
                 ConvertCharToUtf8(toByteString: true);
-                break;
+                return false; // NonNullable
             case "string":
             case "string?":
             case "Neo.SmartContract.Framework.ECPoint":
@@ -553,27 +571,25 @@ internal partial class MethodConvert
             case "Neo.SmartContract.Framework.UInt160":
             case "Neo.SmartContract.Framework.UInt256":
                 ConvertExpression(model, expression);
-                break;
+                return true; // Nullable
             case "bool":
-                {
-                    ConvertExpression(model, expression);
-                    JumpTarget falseTarget = new();
-                    Jump(OpCode.JMPIFNOT_L, falseTarget);
-                    Push("True");
-                    JumpTarget endTarget = new();
-                    Jump(OpCode.JMP_L, endTarget);
-                    falseTarget.Instruction = Push("False");
-                    endTarget.Instruction = AddInstruction(OpCode.NOP);
-                    break;
-                }
+                ConvertExpression(model, expression);
+                JumpTarget falseTarget = new();
+                Jump(OpCode.JMPIFNOT_L, falseTarget);
+                Push("True");
+                JumpTarget endTarget = new();
+                Jump(OpCode.JMP_L, endTarget);
+                falseTarget.Instruction = Push("False");
+                endTarget.Instruction = AddInstruction(OpCode.NOP);
+                return false; // NonNullable
             case "byte[]":
                 Push("System.Byte[]");
-                break;
+                return false; // the result of `byte[].ToString()` cannot be null
             default:
                 if (type is not null && type.IsSubclassOf(nameof(Exception), true))
                 {
                     ConvertExpression(model, expression);
-                    return; // Exception is represented as ByteString, so just return.
+                    return true; // Exception is represented as ByteString, so just return.
                 }
                 throw new CompilationException(expression, DiagnosticId.InvalidToStringType, $"'{expression}' (type '{type}') ToString() is not supported");
         }

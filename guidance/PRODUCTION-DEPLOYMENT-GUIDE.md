@@ -176,28 +176,32 @@ public static bool Transfer(UInt160 from, UInt160 to, BigInteger amount)
 
 ```csharp
 // Emergency pause mechanism
-private static bool _paused = false;
+// The flag cannot be a static field: static fields are initialized again at the start of every
+// invocation, so a flag set in one call is gone in the next one. It has to be kept in storage.
+private const byte Prefix_Paused = 0xFF;
 
 public static void Pause()
 {
     if (!IsOwner())
         throw new Exception("Only owner can pause");
-    _paused = true;
+    Storage.Put(new[] { Prefix_Paused }, 1);
 }
 
 public static void Unpause()
 {
     if (!IsOwner())
         throw new Exception("Only owner can unpause");
-    _paused = false;
+    Storage.Delete(new[] { Prefix_Paused });
 }
 
 private static void RequireNotPaused()
 {
-    if (_paused)
+    if (Storage.Get(new[] { Prefix_Paused }) is not null)
         throw new Exception("Contract is paused");
 }
 ```
+
+The framework's `PausableOwnable` already keeps the flag in storage: derive from it and guard the methods that must not run while paused with `[WhenNotPaused]`.
 
 ## Documentation Requirements
 
@@ -526,7 +530,8 @@ public static class NetworkConfig
 ```csharp
 public class GovernanceContract : SmartContract
 {
-    private const int PROPOSAL_DURATION = 7 * 24 * 3600; // 7 days
+    private const ulong PROPOSAL_DURATION_MS =
+        7UL * 24 * 60 * 60 * 1000; // 7 days in milliseconds (Runtime.Time is in milliseconds)
     private const BigInteger QUORUM = 1000_00000000; // 1000 tokens
     
     public struct Proposal
@@ -535,7 +540,7 @@ public class GovernanceContract : SmartContract
         public ByteString ActionData;
         public BigInteger VotesFor;
         public BigInteger VotesAgainst;
-        public uint EndTime;
+        public ulong EndTime;
         public bool Executed;
     }
     
@@ -553,7 +558,7 @@ public class GovernanceContract : SmartContract
             ActionData = actionData,
             VotesFor = 0,
             VotesAgainst = 0,
-            EndTime = Runtime.Time + PROPOSAL_DURATION,
+            EndTime = Runtime.Time + PROPOSAL_DURATION_MS,
             Executed = false
         };
         

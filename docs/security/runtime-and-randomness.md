@@ -183,32 +183,21 @@ public class InsecureRandomness : SmartContract
 
 ### Using Neo's Built-in Randomness
 
+`Runtime.GetRandom()` is the platform's own source. It returns a new value on every call, and it is the only source on this page that changes within a transaction: block hashes, the transaction hash and the block time are the same for every call, and they are known to anyone who can read the chain.
+
+⚠️ **Critical**: a contract that calls yours in the same transaction sees the value you return, and can abort the transaction if it does not like the result. So do not settle an outcome worth money from a value read in the same transaction: commit first and draw in a later transaction, or only serve direct calls, for example `ExecutionEngine.Assert(Runtime.CallingScriptHash == Runtime.EntryScriptHash, "No contract callers")`.
+
 ```csharp
 public class Neo3RandomnessPatterns : SmartContract
 {
     /// <summary>
-    /// Using Neo N3's enhanced randomness sources
+    /// Random number from the platform's own source
     /// </summary>
     public static BigInteger GetSecureRandom()
     {
-        // Neo N3 provides improved randomness through various sources
-        // Combine multiple entropy sources for better security
-        
-        // Get current block hash as entropy source
-        var currentBlockHash = Ledger.CurrentHash;
-        
-        // Get transaction hash
-        var txHash = Runtime.Transaction.Hash;
-        
-        // Create composite entropy
-        ByteString entropy = currentBlockHash
-            .Concat(txHash)
-            .Concat((ByteString)(System.Numerics.BigInteger)Runtime.Time);
-        
-        // Hash the combined entropy
-        ByteString randomBytes = CryptoLib.Sha256(entropy);
-        
-        return (BigInteger)randomBytes;
+        // A new value on every call. Mixing in the block hash, the transaction hash or the block
+        // time adds nothing: they are fixed for the whole transaction.
+        return Runtime.GetRandom();
     }
     
     /// <summary>
@@ -229,24 +218,19 @@ public class Neo3RandomnessPatterns : SmartContract
     }
     
     /// <summary>
-    /// Generate cryptographically secure random bytes
+    /// Generate random bytes
     /// </summary>
     public static ByteString GetRandomBytes(int length)
     {
         ExecutionEngine.Assert(length > 0 && length <= 64, "Invalid length for random bytes");
         
-        // Generate base randomness
-        BigInteger baseRandom = GetSecureRandom();
-        ByteString baseBytes = (ByteString)baseRandom;
+        // Each call gives a new random value; hashing one gives 32 bytes
+        ByteString baseBytes = CryptoLib.Sha256((ByteString)GetSecureRandom());
         
-        // If we need more bytes, generate additional entropy
+        // If we need more bytes, draw a second value
         if (length > baseBytes.Length)
         {
-            // Generate additional entropy using different sources
-            var additionalEntropy = CryptoLib.Sha256(
-                baseBytes.Concat(Runtime.ExecutingScriptHash)
-            );
-            baseBytes = baseBytes.Concat(additionalEntropy);
+            baseBytes = baseBytes.Concat(CryptoLib.Sha256((ByteString)GetSecureRandom()));
         }
         
         // Return requested length
@@ -256,6 +240,8 @@ public class Neo3RandomnessPatterns : SmartContract
 ```
 
 ### Enhanced Randomness with Multiple Sources
+
+⚠️ Every source below is fixed for the whole transaction and visible to the code that runs in it, so combining them does not make the result unpredictable. Use `Runtime.GetRandom()` instead, and settle anything worth money in a later transaction.
 
 ```csharp
 public class EnhancedRandomness : SmartContract
@@ -892,7 +878,7 @@ public class RandomnessSecurityTests : TestBase<RandomnessContract>
 ### Randomness Security Checklist
 
 - ✅ **Never use predictable sources** (timestamps, block indices) alone
-- ✅ **Combine multiple entropy sources** for better randomness quality
+- ✅ **Use `Runtime.GetRandom()`** as the entropy source; combining block or transaction data does not make a value unpredictable
 - ✅ **Use commit-reveal schemes** for user-generated randomness
 - ✅ **Validate entropy quality** before using random numbers
 - ✅ **Consider timing attacks** when implementing randomness

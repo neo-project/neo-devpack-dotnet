@@ -575,14 +575,12 @@ internal partial class MethodConvert
             TryGetIntegerConstant(model, UnwrapParentheses(left), out BigInteger leftConstant) &&
             TryGetIntegerConstant(model, UnwrapParentheses(right), out BigInteger rightConstant) &&
             leftConstant <= rightConstant;
+        JumpTarget throwTarget = new();
         if (!knownOrdered)
         {
-            JumpTarget orderedTarget = new();
             Over();
             Over();
-            JumpIfLessOrEqual(orderedTarget);
-            ThrowInvalidRangeSlice();
-            orderedTarget.Instruction = Nop();
+            JumpIfGreater(throwTarget);
         }
 
         JumpTarget inBoundsTarget = new();
@@ -590,6 +588,7 @@ internal partial class MethodConvert
         Pick(3);
         Size();
         JumpIfLessOrEqual(inBoundsTarget);
+        throwTarget.Instruction = Nop();
         ThrowInvalidRangeSlice();
         inBoundsTarget.Instruction = Nop();
     }
@@ -597,18 +596,17 @@ internal partial class MethodConvert
     // [receiver, end]: keep both operands for LEFT/RIGHT after the checks.
     private void ValidateRangeSliceEnd()
     {
-        JumpTarget nonNegativeTarget = new();
+        JumpTarget throwTarget = new();
         Dup();
         Push(0);
-        JumpIfGreaterOrEqual(nonNegativeTarget);
-        ThrowInvalidRangeSlice();
-        nonNegativeTarget.Instruction = Nop();
+        JumpIfLess(throwTarget);
 
         JumpTarget inBoundsTarget = new();
         Dup();
         Pick(2);
         Size();
         JumpIfLessOrEqual(inBoundsTarget);
+        throwTarget.Instruction = Nop();
         ThrowInvalidRangeSlice();
         inBoundsTarget.Instruction = Nop();
     }
@@ -616,25 +614,21 @@ internal partial class MethodConvert
     // [receiver, start, end]: 0 <= start <= end <= receiver length.
     private void ValidateRangeSliceBounds()
     {
-        JumpTarget nonNegativeTarget = new();
+        JumpTarget throwTarget = new();
         Over();
         Push(0);
-        JumpIfGreaterOrEqual(nonNegativeTarget);
-        ThrowInvalidRangeSlice();
-        nonNegativeTarget.Instruction = Nop();
+        JumpIfLess(throwTarget);
 
-        JumpTarget orderedTarget = new();
         Over();
         Over();
-        JumpIfLessOrEqual(orderedTarget);
-        ThrowInvalidRangeSlice();
-        orderedTarget.Instruction = Nop();
+        JumpIfGreater(throwTarget);
 
         JumpTarget inBoundsTarget = new();
         Dup();
         Pick(3);
         Size();
         JumpIfLessOrEqual(inBoundsTarget);
+        throwTarget.Instruction = Nop();
         ThrowInvalidRangeSlice();
         inBoundsTarget.Instruction = Nop();
     }

@@ -413,10 +413,8 @@ internal partial class MethodConvert
                 methodConvert.Add();
                 break;
             case SpecialType.System_Char:
-                methodConvert.Dup();
-                methodConvert.Push(16);
-                methodConvert.ShL();
-                methodConvert.Or();
+                methodConvert.Push(65537);
+                methodConvert.Mul();
                 EmitSignedRotateResult(methodConvert, 32);
                 break;
             case SpecialType.System_UInt32:

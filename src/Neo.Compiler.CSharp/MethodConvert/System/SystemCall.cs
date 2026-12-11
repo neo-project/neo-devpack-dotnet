@@ -405,6 +405,13 @@ internal partial class MethodConvert
             }
         }
 
+        if (symbol.Name == "Equals" && instanceExpression is not null && arguments is not null
+            && symbol.ContainingType.IsTupleType && symbol.Parameters is [{ Type.IsTupleType: true }])
+        {
+            HandleTupleEquals(this, model, symbol, instanceExpression, arguments);
+            return true;
+        }
+
         if (symbol.Name == "Equals" && symbol.ContainingType.SpecialType == SpecialType.System_ValueType
             && instanceExpression is not null && arguments is [ArgumentSyntax equalsArgument]
             && model.GetTypeInfo(instanceExpression).Type is INamedTypeSymbol { IsTupleType: false } structType
@@ -419,11 +426,15 @@ internal partial class MethodConvert
         if (key == "string.ToString()") key = "object.ToString()";
         if (key.StartsWith("System.Enum.GetName<")) key = "System.Enum.GetName<>()";
         if (key.StartsWith("System.Enum.GetName(")) key = "System.Enum.GetName()";
+        if (symbol.IsGenericMethod && symbol.ContainingType.SpecialType == SpecialType.System_Array) key = symbol.OriginalDefinition.ToString()!;
         if (SystemCallHandlers.TryGetValue(key, out var handler))
         {
             handler(this, model, symbol, instanceExpression, arguments);
             return true;
         }
+
+        if (TryProcessNullableMember(model, symbol, instanceExpression, arguments))
+            return true;
 
         // A member declared by an exception type that comes from metadata: inside a
         // contract an exception is represented by its message (a ByteString), both when
@@ -444,6 +455,14 @@ internal partial class MethodConvert
             }
             throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod, $"Unknown method: {symbol}");
         }
+
+        // typeof(T) is lowered to a ByteString naming the type, so a System.Type value has
+        // no members to read. Non-virtual members already fail with "Unknown method"; a
+        // virtual one (Name, FullName, ToString(), ...) would dispatch through a vtable
+        // that does not exist and fault at runtime, so report it the same way.
+        if (!symbol.IsStatic && symbol.ContainingType.DeclaringSyntaxReferences.IsEmpty
+            && symbol.ContainingType.ToString() is "System.Type" or "System.Reflection.MemberInfo")
+            throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod, $"Unknown method: {symbol}");
         return false;
     }
 }

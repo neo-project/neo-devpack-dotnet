@@ -951,7 +951,7 @@ namespace Neo.Compiler
         internal MethodConvert ConvertContextualLambda(SemanticModel model, IMethodSymbol symbol, IMethodSymbol caller)
         {
             // An anonymous function symbol belongs to the generic definition. Each constructed
-            // caller needs its own body so typeof(T) can use that caller's type arguments.
+            // caller needs its own body so typeof(T) and new T[n] can use that caller's type arguments.
             MethodConvert method = new(this, symbol, caller);
             _contextualLambdas.Add(method);
             method.Convert(model);

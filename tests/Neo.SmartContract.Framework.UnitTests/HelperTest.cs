@@ -182,6 +182,12 @@ namespace Neo.SmartContract.Framework.UnitTests
             Assert.ThrowsExactly<TestException>(() => Contract.BigIntegerAsByte(128));
 
             Assert.ThrowsExactly<TestException>(() => Contract.BigIntegerAsByte(-129));
+
+            foreach (var value in new[] { -127, -1, 1, 126 })
+                Assert.AreEqual(value, Contract.BigIntegerAsByte(value));
+
+            foreach (var value in new[] { -256, 255, 256 })
+                Assert.ThrowsExactly<TestException>(() => Contract.BigIntegerAsByte(value));
         }
 
         [TestMethod]
@@ -196,6 +202,12 @@ namespace Neo.SmartContract.Framework.UnitTests
             Assert.ThrowsExactly<TestException>(() => Contract.IntAsByte(128));
 
             Assert.ThrowsExactly<TestException>(() => Contract.IntAsByte(-129));
+
+            foreach (var value in new[] { -127, -1, 1, 126 })
+                Assert.AreEqual(value, Contract.IntAsByte(value));
+
+            foreach (var value in new[] { -256, 255, 256 })
+                Assert.ThrowsExactly<TestException>(() => Contract.IntAsByte(value));
         }
 
         [TestMethod]
@@ -222,6 +234,12 @@ namespace Neo.SmartContract.Framework.UnitTests
 
 
             Assert.ThrowsExactly<TestException>(() => Contract.BigIntegerAsSbyte(-129));
+
+            foreach (var value in new[] { -127, -1, 1, 126 })
+                Assert.AreEqual(value, Contract.BigIntegerAsSbyte(value));
+
+            foreach (var value in new[] { -256, 255 })
+                Assert.ThrowsExactly<TestException>(() => Contract.BigIntegerAsSbyte(value));
         }
 
         [TestMethod]
@@ -246,6 +264,12 @@ namespace Neo.SmartContract.Framework.UnitTests
 
 
             Assert.ThrowsExactly<TestException>(() => Contract.IntAsSbyte(-129));
+
+            foreach (var value in new[] { -127, -1, 1, 126 })
+                Assert.AreEqual(value, Contract.IntAsSbyte(value));
+
+            foreach (var value in new[] { -256, 255 })
+                Assert.ThrowsExactly<TestException>(() => Contract.IntAsSbyte(value));
         }
     }
 }

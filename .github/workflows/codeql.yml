@@ -5,6 +5,8 @@ on:
     branches: [master-n3]
   pull_request:
     branches: [master-n3]
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "23 3 * * 1"
   workflow_dispatch:

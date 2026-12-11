@@ -177,9 +177,14 @@ namespace Neo.Compiler.SecurityAnalyzer
             List<string> vulnerableMethods = new();
             List<string> unauthenticatedLifecycleMethods = new();
 
+            // The callbacks are authenticated by the contract that calls them, which
+            // TokenCallbackAuthorizationAnalyzer checks.
+            HashSet<string> callbacks = OracleCallbacks.GetConstantCallbackNames(nef, instructions);
+            callbacks.UnionWith(new[] { "_deploy", "_initialize", "onNEP17Payment", "onNEP11Payment", "onOracleResponse" });
+
             foreach (ContractMethodDescriptor method in methods)
             {
-                if (method.Name is "_deploy" or "_initialize")
+                if (callbacks.Contains(method.Name))
                     continue;
 
                 MethodAnalysisResult result = methodResults[method.Offset];
