@@ -18,7 +18,7 @@ public abstract class Contract_NEP17(Neo.SmartContract.Testing.SmartContractInit
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH9o/pDRupTKiWPxJfdrdtkN8n9/wppc0NvbnRyYWN0AQABBQAA/acBDARURVNUQBhADAEAQfa0a+JBkl3oMUrYJgVFEEDbIUBXAQF4StkoJAZFCSIGygAUsyQlDCBUaGUgYXJndW1lbnQgIm93bmVyIiBpcyBpbnZhbGlkLjp4cAwBAdswaItB1Y1e6ErYJgVFEEDbIUBXAgJ4cQwBAdswaYtwaEHVjV7oStgmBkUQIgTbIXFpeZ5xaRC1JgQJQGmxJApoQXVU9ZQiCWloQTkM4woIQFcABHhK2SgkBkUJIgbKABSzJCQMH1RoZSBhcmd1bWVudCAiZnJvbSIgaXMgaW52YWxpZC46eUrZKCQGRQkiBsoAFLMkIgwdVGhlIGFyZ3VtZW50ICJ0byIgaXMgaW52YWxpZC46ehC1JiMMHlRoZSBhbW91bnQgY2Fubm90IGJlIG5lZ2F0aXZlLjp4Qfgn7IwkBAlAerEmGHh6m1A1Jf///yQECUB5elA1Gf///0V7enl4NAQIQFcBBHp5eBPADAhUcmFuc2ZlckGVAW9heXBo2CYFCSIGeTcAACYfe3p4E8AfDA5vbk5FUDE3UGF5bWVudHlBYn1bUkVAZCh5dQ==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH9o/pDRupTKiWPxJfdrdtkN8n9/wppc0NvbnRyYWN0AQABBQAA/coBDARURVNUQBhADAEAQfa0a+JBkl3oMUrYJgVFEEDbIUBXAQF4StkoJAZFCSIGygAUsyQlDCBUaGUgYXJndW1lbnQgIm93bmVyIiBpcyBpbnZhbGlkLjp4cAwBAdswaItB1Y1e6ErYJgVFEEDbIUBXAgJ4cQwBAdswaYtwaEHVjV7oStgmBkUQIgTbIXFpeZ5xaRC1JgQJQGmxJApoQXVU9ZQiCWloQTkM4woIQFcBBHhK2SgkBkUJIgbKABSzJCQMH1RoZSBhcmd1bWVudCAiZnJvbSIgaXMgaW52YWxpZC46eUrZKCQGRQkiBsoAFLMkIgwdVGhlIGFyZ3VtZW50ICJ0byIgaXMgaW52YWxpZC46ehC1JiMMHlRoZSBhbW91bnQgY2Fubm90IGJlIG5lZ2F0aXZlLjp4Qfgn7IwkBAlAerEmO3h5lyYgeHAMAQHbMGiLQdWNXuhK2CYGRRAiBNsherUmGglAeHqbUDUC////JAQJQHl6UDX2/v//RXt6eXg0BAhAVwEEenl4E8AMCFRyYW5zZmVyQZUBb2F5cGjYJgUJIgZ5NwAAJh97engTwB8MDm9uTkVQMTdQYXltZW50eUFifVtSRUAZyGDi").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -96,8 +96,8 @@ public abstract class Contract_NEP17(Neo.SmartContract.Testing.SmartContractInit
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwAEeErZKCQGRQkiBsoAFLMkJAwfVGhlIGFyZ3VtZW50ICJmcm9tIiBpcyBpbnZhbGlkLjp5StkoJAZFCSIGygAUsyQiDB1UaGUgYXJndW1lbnQgInRvIiBpcyBpbnZhbGlkLjp6ELUmIwweVGhlIGFtb3VudCBjYW5ub3QgYmUgbmVnYXRpdmUuOnhB+CfsjCQECUB6sSYYeHqbUDUl////JAQJQHl6UDUZ////RXt6eXg0BAhA
-    /// INITSLOT 0004 [64 datoshi]
+    /// Script: VwEEeErZKCQGRQkiBsoAFLMkJAwfVGhlIGFyZ3VtZW50ICJmcm9tIiBpcyBpbnZhbGlkLjp5StkoJAZFCSIGygAUsyQiDB1UaGUgYXJndW1lbnQgInRvIiBpcyBpbnZhbGlkLjp6ELUmIwweVGhlIGFtb3VudCBjYW5ub3QgYmUgbmVnYXRpdmUuOnhB+CfsjCQECUB6sSY7eHmXJiB4cAwBAdswaItB1Y1e6ErYJgZFECIE2yF6tSYaCUB4eptQNQL///8kBAlAeXpQNfb+//9Fe3p5eDQECEA=
+    /// INITSLOT 0104 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
     /// ISTYPE 28 'ByteString' [2 datoshi]
@@ -137,19 +137,42 @@ public abstract class Contract_NEP17(Neo.SmartContract.Testing.SmartContractInit
     /// RET [0 datoshi]
     /// LDARG2 [2 datoshi]
     /// NZ [4 datoshi]
-    /// JMPIFNOT 18 [2 datoshi]
+    /// JMPIFNOT 3B [2 datoshi]
+    /// LDARG0 [2 datoshi]
+    /// LDARG1 [2 datoshi]
+    /// EQUAL [32 datoshi]
+    /// JMPIFNOT 20 [2 datoshi]
+    /// LDARG0 [2 datoshi]
+    /// STLOC0 [2 datoshi]
+    /// PUSHDATA1 01 [8 datoshi]
+    /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// LDLOC0 [2 datoshi]
+    /// CAT [2048 datoshi]
+    /// SYSCALL D58D5EE8 'System.Storage.Local.Get' [32768 datoshi]
+    /// DUP [2 datoshi]
+    /// ISNULL [2 datoshi]
+    /// JMPIFNOT 06 [2 datoshi]
+    /// DROP [2 datoshi]
+    /// PUSH0 [1 datoshi]
+    /// JMP 04 [2 datoshi]
+    /// CONVERT 21 'Integer' [8192 datoshi]
+    /// LDARG2 [2 datoshi]
+    /// LT [8 datoshi]
+    /// JMPIFNOT 1A [2 datoshi]
+    /// PUSHF [1 datoshi]
+    /// RET [0 datoshi]
     /// LDARG0 [2 datoshi]
     /// LDARG2 [2 datoshi]
     /// NEGATE [4 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L 25FFFFFF [512 datoshi]
+    /// CALL_L 02FFFFFF [512 datoshi]
     /// JMPIF 04 [2 datoshi]
     /// PUSHF [1 datoshi]
     /// RET [0 datoshi]
     /// LDARG1 [2 datoshi]
     /// LDARG2 [2 datoshi]
     /// SWAP [2 datoshi]
-    /// CALL_L 19FFFFFF [512 datoshi]
+    /// CALL_L F6FEFFFF [512 datoshi]
     /// DROP [2 datoshi]
     /// LDARG3 [2 datoshi]
     /// LDARG2 [2 datoshi]

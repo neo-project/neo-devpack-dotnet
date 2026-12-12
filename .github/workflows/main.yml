@@ -184,6 +184,27 @@ jobs:
         ${{ env.COVERLET_OUTPUT }} \
         ${{ env.COVERLET_MERGE_WITH }} \
         ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
+    - name: Test Neo.SmartContract.Testing.UnitTests
+      if: steps.scope.outputs.full == 'true'
+      run: |
+        dotnet test ./tests/Neo.SmartContract.Testing.UnitTests \
+        ${{ env.DOTNET_TEST_PARAMETERS }} \
+        ${{ env.COVERLET_OUTPUT }} \
+        ${{ env.COVERLET_MERGE_WITH }} \
+        ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
+    - name: Test Neo.SmartContract.Template.UnitTests
+      if: steps.scope.outputs.full == 'true'
+      env:
+        NEO_GAS_REPORT_DIR: ${{ github.workspace }}/gas-report
+        NEO_GAS_BASELINE_MODE: Verify
+        NEO_GAS_BASELINE_OUTPUT_DIR: ${{ runner.temp }}/gas-generated
+      run: |
+        dotnet test ./tests/Neo.SmartContract.Template.UnitTests \
+        ${{ env.DOTNET_TEST_PARAMETERS }} \
+        ${{ env.COVERLET_MERGE_WITH }} \
+        ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
+        /p:CoverletOutput=${{ github.workspace }}/coverage/lcov \
+        /p:CoverletOutputFormat=lcov
     - name: GAS regression summary
       if: always() && steps.scope.outputs.full == 'true'
       shell: pwsh
@@ -206,23 +227,6 @@ jobs:
         name: gas-baseline-diff
         path: gas-diff/gas-baseline-diff.json
         if-no-files-found: ignore
-    - name: Test Neo.SmartContract.Testing.UnitTests
-      if: steps.scope.outputs.full == 'true'
-      run: |
-        dotnet test ./tests/Neo.SmartContract.Testing.UnitTests \
-        ${{ env.DOTNET_TEST_PARAMETERS }} \
-        ${{ env.COVERLET_OUTPUT }} \
-        ${{ env.COVERLET_MERGE_WITH }} \
-        ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
-    - name: Test Neo.SmartContract.Template.UnitTests
-      if: steps.scope.outputs.full == 'true'
-      run: |
-        dotnet test ./tests/Neo.SmartContract.Template.UnitTests \
-        ${{ env.DOTNET_TEST_PARAMETERS }} \
-        ${{ env.COVERLET_MERGE_WITH }} \
-        ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
-        /p:CoverletOutput=${{ github.workspace }}/coverage/lcov \
-        /p:CoverletOutputFormat=lcov
     - name: Codecov
       if: steps.scope.outputs.full == 'true'
       uses: codecov/codecov-action@v7
