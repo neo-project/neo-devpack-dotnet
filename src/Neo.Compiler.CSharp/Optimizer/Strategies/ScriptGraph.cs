@@ -104,6 +104,55 @@ namespace Neo.Optimizer
             return index + 1 < instructions.Count ? instructions[index + 1] : null;
         }
 
+        private void FoldIntegerRanges()
+        {
+            int first = instructions.FindIndex(i => IntegerRanges.IsComparison(i.OpCode));
+            if (first < 0 || instructions.FindIndex(first + 1, i => IntegerRanges.IsComparison(i.OpCode)) < 0)
+                return;
+
+            // No facts flow into loop headers or exceptional continuations.
+            var entries = GetMethodEntryInstructions();
+            foreach (var (handler, cleanup) in trySourceToTargets.Values)
+            {
+                entries.Add(handler);
+                entries.Add(cleanup);
+            }
+            foreach (var (source, target) in jumpSourceToTargets)
+                if (source.OpCode is OpCode.ENDTRY or OpCode.ENDTRY_L ||
+                    instructionToIndex[target] <= instructionToIndex[source])
+                    entries.Add(target);
+
+            var folds = IntegerRanges.Analyze(BuildStructuralBlocks(), jumpSourceToTargets, entries);
+            if (folds.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            Dictionary<Instruction, Instruction> generated = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (!folds.TryGetValue(instructions[i], out var fold) ||
+                    (!fold.Taken && i + fold.Length == instructions.Count))
+                {
+                    next.Add(instructions[i]);
+                    continue;
+                }
+
+                Instruction replacement;
+                if (fold.Taken)
+                {
+                    replacement = CreateJumpInstruction(OpCode.JMP_L);
+                    generated.Add(replacement, jumpSourceToTargets[instructions[i + fold.Length - 1]]);
+                    next.Add(replacement);
+                }
+                else replacement = instructions[i + fold.Length];
+
+                for (int j = 0; j < fold.Length; j++)
+                    replacements.Add(instructions[i + j], replacement);
+                i += fold.Length - 1;
+            }
+            Apply(new ReplacementPlan(next, replacements, generated, []));
+        }
+
         public List<List<Instruction>> BuildStructuralBlocks()
         {
             if (instructions.Count == 0) return [];
@@ -209,6 +258,7 @@ namespace Neo.Optimizer
                 if (changed) Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
             }
             while (changed);
+            FoldIntegerRanges();
         }
 
         public void NormalizeJumps(bool removeJumpsToNextInstruction = true, bool replaceJumpsToReturn = true)
