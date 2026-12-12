@@ -1,6 +1,6 @@
 // Copyright (C) 2015-2026 The Neo Project.
 //
-// OptimizationPipeline.cs file belongs to the neo project and is free
+// Strategies.cs file belongs to the neo project and is free
 // software distributed under the MIT software license, see the
 // accompanying file LICENSE in the main directory of the
 // repository or http://www.opensource.org/licenses/mit-license.php
@@ -19,13 +19,20 @@ namespace Neo.Optimizer
     {
         public static (NefFile, ContractManifest, JObject?) Run(NefFile nef, ContractManifest manifest, JObject? debugInfo = null)
         {
-            nef = Peephole.Rewrite(nef, manifest, PeepholeRule.All);
+            return PassManager.Run(nef, manifest, debugInfo);
+        }
+
+        internal static (NefFile, ContractManifest, JObject?) ApplyStaticFields(NefFile nef, ContractManifest manifest, JObject? debugInfo)
+        {
             ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyStaticFieldConstants(graph.BuildCoverage());
             graph.RemoveUnusedInitialize();
-            (nef, manifest, debugInfo) = graph.Emit();
-            (nef, manifest, debugInfo) = ConstantFold.FoldConstants(nef, manifest, debugInfo);
-            graph = ScriptGraph.Parse(nef, manifest, debugInfo);
+            return graph.Emit();
+        }
+
+        internal static (NefFile, ContractManifest, JObject?) ApplyControlFlow(NefFile nef, ContractManifest manifest, JObject? debugInfo)
+        {
+            ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyConstantConditionalJumps();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
