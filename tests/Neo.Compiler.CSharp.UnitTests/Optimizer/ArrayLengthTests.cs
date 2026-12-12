@@ -108,8 +108,7 @@ public class ArrayLengthTests
             Bytes(OpCode.LDARG0, OpCode.PUSH0, OpCode.APPEND),
             Bytes(OpCode.LDSFLD0, OpCode.CLEARITEMS),
             Bytes(OpCode.LDLOC1, OpCode.STARG0),
-            [(byte)OpCode.CALL, 5],
-            [(byte)OpCode.JMP, 2]
+            [(byte)OpCode.CALL, 5]
         })
         {
             byte[] script = [.. start, .. effect, .. end, (byte)OpCode.RET];
@@ -123,6 +122,112 @@ public class ArrayLengthTests
             OpCode.STLOC0, OpCode.LDLOC0, OpCode.PUSH1, OpCode.APPEND), .. end];
         Assert.AreSequenceEqual(large, Fold(large));
         Assert.AreSequenceEqual(new[] { "Integer:17" }, Run(large).Stack);
+    }
+
+    private static byte[] Branch(OpCode condition) =>
+    [
+        (byte)condition, (byte)OpCode.INITSLOT, 2, 1,
+        .. Bytes(OpCode.NEWARRAY0, OpCode.STLOC0, OpCode.LDLOC0, OpCode.STLOC1, OpCode.LDARG0, OpCode.JMPIF), 7,
+        .. Bytes(OpCode.LDLOC0, OpCode.PUSH3, OpCode.APPEND, OpCode.JMP), 5,
+        .. Bytes(OpCode.LDLOC1, OpCode.PUSH4, OpCode.APPEND, OpCode.LDLOC0, OpCode.SIZE, OpCode.RET)
+    ];
+
+    [TestMethod]
+    public void MergeEqualLengthsAndPreserveAliasesAfterTheJoin()
+    {
+        foreach (var condition in new[] { OpCode.PUSHF, OpCode.PUSHT })
+        {
+            var branch = Branch(condition);
+            byte[] script = [.. branch[..19], .. Bytes(OpCode.LDLOC1, OpCode.PUSH5, OpCode.APPEND), .. branch[19..]];
+            var output = Fold(script);
+            byte[] expected = [.. script[..22], (byte)OpCode.PUSH2, (byte)OpCode.RET];
+            Assert.AreSequenceEqual(expected, output);
+            Assert.AreSequenceEqual(output, Fold(output));
+            Assert.AreSequenceEqual(new[] { "Integer:2" }, Run(output).Stack);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+            var engine = new TestEngine(true);
+            engine.Execute(new Script(script));
+            long before = engine.FeeConsumed.Value;
+            engine.Execute(new Script(output));
+            TestContext.WriteLine($"METRIC Branch {condition} {before} -> {engine.FeeConsumed.Value} datoshi");
+            Assert.IsTrue(engine.FeeConsumed.Value < before);
+
+            var graph = Parse(script);
+            var (nef, _, _) = Neo.Optimizer.Optimizer.Optimize(graph.Nef, graph.Manifest);
+            Assert.IsFalse(nef.Script.EnumerateInstructions().Any(item => item.instruction.OpCode == OpCode.SIZE));
+            Assert.AreSequenceEqual(Run(script).Stack, Run(nef.Script.AsMemory().ToArray()).Stack);
+            Assert.AreEqual(NefFile.ComputeChecksum(nef), nef.CheckSum);
+        }
+    }
+
+    [TestMethod]
+    public void DivergingMutationsAndAmbiguousAliasesKeepRuntimeReads()
+    {
+        foreach (var condition in new[] { OpCode.PUSHF, OpCode.PUSHT })
+        {
+            var script = Branch(condition);
+            script[10] = 10; // One path skips both appends.
+            Assert.AreSequenceEqual(script, Fold(script));
+            Assert.AreSequenceEqual(new[] { condition == OpCode.PUSHT ? "Integer:0" : "Integer:1" }, Run(script).Stack);
+
+            byte[] ambiguous = [.. script[..10], 4, .. Bytes(OpCode.NEWARRAY0, OpCode.STLOC1),
+                .. Bytes(OpCode.LDLOC1, OpCode.PUSH1, OpCode.APPEND), .. script[19..]];
+            Assert.AreSequenceEqual(ambiguous, Fold(ambiguous));
+            Assert.AreSequenceEqual(new[] { condition == OpCode.PUSHT ? "Integer:1" : "Integer:0" }, Run(ambiguous).Stack);
+        }
+    }
+
+    [TestMethod]
+    public void ForwardJumpsCarryFactsButLoopEntriesAndHandlersDoNot()
+    {
+        byte[] start = Shared()[..7];
+        byte[] end = Bytes(OpCode.LDLOC0, OpCode.SIZE, OpCode.RET);
+        byte[] forward = [.. start, (byte)OpCode.JMP, 2, .. end];
+        Assert.AreEqual(forward.Length - 1, Fold(forward).Length);
+        Assert.AreSequenceEqual(Run(forward).Stack, Run(Fold(forward)).Stack);
+        Assert.AreSequenceEqual(forward, Fold(forward, 0, 9));
+
+        byte[] loop = [.. start, .. Bytes(OpCode.LDLOC1, OpCode.PUSH1, OpCode.APPEND,
+            OpCode.LDLOC0, OpCode.SIZE, OpCode.DUP, OpCode.PUSH3, OpCode.LT, OpCode.JMPIF), 248, (byte)OpCode.RET];
+        Assert.AreSequenceEqual(loop, Fold(loop));
+        Assert.AreEqual(VMState.HALT, Run(loop).State);
+
+        byte[] handler = [(byte)OpCode.TRY, 12, 0, .. start, (byte)OpCode.JMP, 2, .. end];
+        Assert.AreSequenceEqual(handler, Fold(handler));
+        byte[] continuation = [.. start, (byte)OpCode.ENDTRY, 2, .. end];
+        Assert.AreSequenceEqual(continuation, Fold(continuation));
+    }
+
+    [TestMethod]
+    public void MultipleJumpSourcesMustAgreeOnTheAllocationSize()
+    {
+        foreach (var condition in new[] { OpCode.PUSHF, OpCode.PUSHT })
+        {
+            byte[] script = [(byte)condition, (byte)OpCode.INITSLOT, 2, 1,
+                .. Bytes(OpCode.PUSH3, OpCode.STLOC0, OpCode.LDARG0, OpCode.JMPIF), 7,
+                .. Bytes(OpCode.PUSH3, OpCode.STLOC0, OpCode.PUSHT, OpCode.JMPIF), 2,
+                .. Bytes(OpCode.LDLOC0, OpCode.NEWARRAY, OpCode.STLOC1, OpCode.LDLOC1, OpCode.SIZE, OpCode.RET)];
+            var output = Fold(script);
+            Assert.AreEqual(script.Length - 1, output.Length);
+            Assert.AreSequenceEqual(new[] { "Integer:3" }, Run(output).Stack);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+            script[9] = (byte)OpCode.PUSH5;
+            Assert.AreSequenceEqual(script, Fold(script));
+        }
+    }
+
+    [TestMethod]
+    public void StackReceiversAndFaultingWritesAcrossJumps()
+    {
+        byte[] start = [.. Shared()[..7], (byte)OpCode.LDLOC1, (byte)OpCode.JMP, 2];
+        byte[] end = Bytes(OpCode.LDLOC0, OpCode.SIZE, OpCode.RET);
+        byte[] unknown = [.. start, .. Bytes(OpCode.PUSH1, OpCode.APPEND), .. end];
+        Assert.AreSequenceEqual(unknown, Fold(unknown));
+        Assert.AreSequenceEqual(new[] { "Integer:1" }, Run(unknown).Stack);
+        byte[] fault = [.. start, .. Bytes(OpCode.PUSH1, OpCode.PUSH2, OpCode.SETITEM), .. end];
+        Assert.AreEqual(fault.Length - 1, Fold(fault).Length);
+        Assert.AreEqual(VMState.FAULT, Run(fault).State);
+        Assert.AreEqual(VMState.FAULT, Run(Fold(fault)).State);
     }
 
     private static ScriptGraph Parse(byte[] script, params int[] entries)

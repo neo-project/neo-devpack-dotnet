@@ -547,7 +547,18 @@ namespace Neo.Optimizer
             if (!instructions.Exists(i => i.OpCode == OpCode.SIZE)
                 || !instructions.Exists(i => i.OpCode is OpCode.NEWARRAY0 or OpCode.NEWARRAY or OpCode.NEWARRAY_T or OpCode.PACK))
                 return;
-            var reads = ArrayLengths.FindReads(BuildStructuralBlocks());
+            var boundaries = GetMethodEntryInstructions();
+            foreach (var (handler, cleanup) in trySourceToTargets.Values)
+            {
+                boundaries.Add(handler);
+                boundaries.Add(cleanup);
+            }
+            foreach (var (source, target) in jumpSourceToTargets)
+                if (source.OpCode is OpCode.ENDTRY or OpCode.ENDTRY_L ||
+                    instructionToAddress[target] <= instructionToAddress[source])
+                    boundaries.Add(target);
+
+            var reads = ArrayLengths.FindReads(BuildStructuralBlocks(), jumpSourceToTargets, boundaries);
             if (reads.Count == 0) return;
 
             List<Instruction> next = new(instructions.Count - reads.Count);
