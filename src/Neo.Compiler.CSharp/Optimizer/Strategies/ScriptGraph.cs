@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Neo.Compiler.ControlFlow;
+using Neo.Compiler.Optimizer;
 using Neo.Json;
 using Neo.SmartContract;
 using Neo.SmartContract.Manifest;
@@ -942,73 +943,34 @@ namespace Neo.Optimizer
             var offsets = new int[count];
             var sizes = new int[count];
             var isCandidate = new bool[count];
-            var useShort = new bool[count];
             var shortOpcodes = new OpCode[count];
-            var longOpcodes = new OpCode[count];
+            List<BranchRelaxation.Branch> branches = new();
             for (int index = 0; index < count; index++)
             {
                 var instruction = instructions[index];
                 OpCode opcode = instruction.OpCode;
+                sizes[index] = instruction.Size;
                 if (singleShortJumpOpcodes.Contains(opcode) || singleLongJumpOpcodes.Contains(opcode))
                 {
                     isCandidate[index] = true;
                     shortOpcodes[index] = singleShortJumpOpcodes.Contains(opcode) ? opcode : opcode - 1;
-                    longOpcodes[index] = shortOpcodes[index] + 1;
-                    useShort[index] = !compressJumps && singleShortJumpOpcodes.Contains(opcode);
-                    sizes[index] = InstructionSize(compressJumps ? longOpcodes[index] : opcode);
+                    // A rewrite can move the destination beyond a short
+                    // displacement even when optional compression is disabled.
+                    if ((compressJumps || opcode == shortOpcodes[index])
+                        && jumpSourceToTargets.TryGetValue(instruction, out var target))
+                        branches.Add(new(index, instructionToIndex[target]));
                 }
                 else if (opcode is OpCode.TRY or OpCode.TRY_L)
                 {
                     isCandidate[index] = true;
                     shortOpcodes[index] = OpCode.TRY;
-                    longOpcodes[index] = OpCode.TRY_L;
-                    useShort[index] = !compressJumps && opcode == OpCode.TRY;
-                    sizes[index] = InstructionSize(compressJumps ? OpCode.TRY_L : opcode);
-                }
-                else
-                {
-                    sizes[index] = instruction.Size;
+                    if ((compressJumps || opcode == OpCode.TRY)
+                        && trySourceToTargets.TryGetValue(instruction, out var targets))
+                        branches.Add(new(index, instructionToIndex[targets.Item1], instructionToIndex[targets.Item2]));
                 }
             }
 
-            bool changed;
-            do
-            {
-                changed = false;
-                int offset = 0;
-                for (int index = 0; compressJumps && index < count; index++)
-                {
-                    offsets[index] = offset;
-                    offset += sizes[index];
-                }
-
-                for (int index = 0; compressJumps && index < count; index++)
-                {
-                    if (!isCandidate[index] || useShort[index]) continue;
-
-                    int reduction = sizes[index] - InstructionSize(shortOpcodes[index]);
-                    Instruction source = instructions[index];
-                    bool fits;
-                    if (trySourceToTargets.TryGetValue(source, out (Instruction, Instruction) targets))
-                    {
-                        fits = Fits(index, targets.Item1, reduction) && Fits(index, targets.Item2, reduction);
-                    }
-                    else if (jumpSourceToTargets.TryGetValue(source, out Instruction? target))
-                    {
-                        fits = Fits(index, target, reduction);
-                    }
-                    else
-                    {
-                        fits = false;
-                    }
-
-                    if (!fits) continue;
-                    useShort[index] = true;
-                    sizes[index] = InstructionSize(shortOpcodes[index]);
-                    changed = true;
-                }
-            }
-            while (changed);
+            BranchRelaxation.Solve(sizes, branches);
 
             int address = 0;
             for (int index = 0; index < count; index++)
@@ -1025,7 +987,8 @@ namespace Neo.Optimizer
                 Instruction output;
                 if (isCandidate[index])
                 {
-                    OpCode opcode = useShort[index] ? shortOpcodes[index] : longOpcodes[index];
+                    OpCode opcode = shortOpcodes[index];
+                    if (sizes[index] != InstructionSize(opcode)) opcode++;
                     output = CreateJumpInstruction(opcode);
                 }
                 else
@@ -1054,14 +1017,6 @@ namespace Neo.Optimizer
             Script script = OptimizedScriptBuilder.BuildScriptWithJumpTargets(
                 instructionsToAddress, encodedJumpTargets, encodedTryTargets, originalAddressToInstruction);
             return new Layout(script, encodedAddresses, currentToEncoded, encodedJumpTargets, encodedTryTargets);
-
-            bool Fits(int sourceIndex, Instruction target, int selfReduction)
-            {
-                int targetOffset = offsets[instructionToIndex[target]];
-                if (sourceIndex < instructionToIndex[target]) targetOffset -= selfReduction;
-                int delta = targetOffset - offsets[sourceIndex];
-                return delta >= sbyte.MinValue && delta <= sbyte.MaxValue;
-            }
         }
 
         private static int InstructionSize(OpCode opcode)
