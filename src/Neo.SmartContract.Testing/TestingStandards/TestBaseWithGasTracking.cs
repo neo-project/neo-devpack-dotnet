@@ -12,17 +12,15 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Testing.Coverage;
-using System;
-using System.Linq;
 
 namespace Neo.SmartContract.Testing.TestingStandards;
 
 /// <summary>
 /// Test base that opts in to automatic GAS regression tracking against version-controlled baselines.
 /// </summary>
-public class TestBaseWithGasTracking<T> : TestBase<T> where T : SmartContract, IContractInfo
+public class TestBaseWithGasTracking<T> : TestBase<T>, IGasTrackedTest where T : SmartContract, IContractInfo
 {
-    private GasExecutionScope? _gasScope;
+    private readonly GasTrackingLifecycle _gasTracking = new();
 
     /// <summary>
     /// Empty constructor
@@ -52,23 +50,10 @@ public class TestBaseWithGasTracking<T> : TestBase<T> where T : SmartContract, I
     /// <summary>
     /// Whether a GAS tracking scope is currently active for this test instance
     /// </summary>
-    protected bool IsGasTrackingActive => _gasScope is not null;
+    protected bool IsGasTrackingActive => _gasTracking.IsActive;
 
     [TestInitialize]
-    public void OnGasTrackingInitialize()
-    {
-        if (TestContext is null) return;
-
-        var name = TestContext.TestName ?? string.Empty;
-        var display = TestContext.TestDisplayName;
-        var caseId = !string.IsNullOrEmpty(display) && display != name && display.StartsWith(name, StringComparison.Ordinal)
-            ? display.Substring(name.Length).Trim().TrimStart('(').TrimEnd(')')
-            : null;
-
-        _gasScope = GasTrackingSession.Begin(
-            GetType().Assembly,
-            GasExecutionTracker.CreateTestId(GetType().FullName ?? GetType().Name, name, caseId));
-    }
+    public void OnGasTrackingInitialize() => _gasTracking.Begin(this, TestContext);
 
     /// <summary>
     /// Runs the base cleanup exactly once (inherited [TestCleanup] discovery) and then completes GAS tracking.
@@ -82,25 +67,7 @@ public class TestBaseWithGasTracking<T> : TestBase<T> where T : SmartContract, I
         }
         finally
         {
-            CompleteGasTracking();
-        }
-    }
-
-    private void CompleteGasTracking()
-    {
-        var scope = _gasScope;
-        if (scope is null) return;
-        _gasScope = null;
-
-        var passed = TestContext?.CurrentTestOutcome == UnitTestOutcome.Passed;
-        var report = GasTrackingSession.Complete(GetType().Assembly, scope, passed);
-
-        // Functional failures keep their own diagnostics; GAS is only asserted for otherwise passing tests.
-        if (passed && report is not null && report.HasFailures)
-        {
-            var failures = string.Join(Environment.NewLine, report.Changes.Where(c => c.IsFailure)
-                .Select(c => $"{c.Name}: {c.Status} (baseline={c.Baseline?.ToString() ?? "none"}, current={c.Current?.ToString() ?? "none"})"));
-            Assert.Fail("GAS regression detected:" + Environment.NewLine + failures);
+            _gasTracking.Complete(this, TestContext);
         }
     }
 }

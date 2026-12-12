@@ -152,16 +152,40 @@ The internal compiler and framework suites keep tracking because their `DebugAnd
 inherits `TestBaseWithGasTracking<T>`. Automatic tracking is unrelated to explicit
 `AssertGasConsumed` checks (and the `TestGasConsume` flag), which assert a value in the test itself.
 
+### Tracking the standard tests (`OwnableTests<T>`, `Nep17Tests<T>`)
+
+`OwnableTests<T>` and `Nep17Tests<T>` derive from `TestBase<T>` and stay untracked for every consumer.
+A test class that inherits them (or any other base) and wants tracking implements the marker
+`IGasTrackedTest` and delegates to `GasTrackingLifecycle`, the same helper used by
+`TestBaseWithGasTracking<T>`, so the inherited tests are tracked without being duplicated:
+
+```csharp
+[TestClass]
+public class Nep17ContractTests : Nep17Tests<Nep17ContractTemplate>, IGasTrackedTest
+{
+    private readonly GasTrackingLifecycle _gasTracking = new();
+
+    [TestInitialize]
+    public void BeginGasTracking() => _gasTracking.Begin(this, TestContext);
+
+    [TestCleanup]
+    public void CompleteGasTracking() => _gasTracking.Complete(this, TestContext);
+}
+```
+
+`Begin` opens exactly one scope per test (it is idempotent) and `Complete` closes it. Only `[TestClass]` types
+that implement `IGasTrackedTest` are part of the run inventory used to decide whether a run was complete, so
+untracked classes of the same assembly never cause a false incomplete run.
+
 `TestBaseWithGasTracking<T>`
 starts the scope in `[TestInitialize]`, after the constructor has deployed the contract, so
 deployment is never measured. In `[TestCleanup]` the measurements are compared with
 `GasBaselines/<test assembly>/*.json` (one file per test class; large classes are split into `<Class>.partNN.json`, and all files are merged on load):
 
-- An increase is a regression, a decrease is an accepted improvement.
-- A missing or unexpected execution fails the test.
-- Comparison only happens for tests that passed, so functional failures keep their own diagnostics.
-- Tests excluded by a focused run or skipped never execute, so they are never reported as missing.
-- Tracking is disabled (no overhead beyond a null check) when the assembly has no baseline.
+With an unmanaged baseline copied to the test output, passing tests are compared at cleanup:
+an increase or a missing or unexpected execution fails the test; a decrease is an improvement.
+Unexecuted tests are not compared. Without a copied baseline or managed configuration, there is no tracking.
+Managed projects use the assembly-wide Update and Verify rules below instead.
 
 Execution identifiers are `<Class>.<Method>[<case>]#<n>`, or `:<label>` when
 `GasExecutionTracker.Label(...)` is used. Use `GasExecutionTracker.Exclude()` around
@@ -169,7 +193,11 @@ nondeterministic executions.
 
 ### Baselines of this repository (like `dotnet format`)
 
-The Compiler and Framework unit test projects own their baselines under `tests/<Project>/GasBaselines`.
+The Compiler, Framework and Template unit test projects own their baselines under `tests/<Project>/GasBaselines`.
+In the Template project the NEP-11 and NEP-17 template tests (including their inherited standard tests) are
+tracked; they replaced the former hardcoded `AssertGasConsumedCore` values. The project declares the `Neo.GasBaselines.Directory` and
+`Neo.GasBaselines.Mode` assembly metadata in its `.csproj`. Its `[AssemblyCleanup]` calls
+`GasTrackingSession.Finish` once for the assembly.
 
 - **Locally**, a normal `dotnet test` rewrites the committed JSON files in the source tree when the
   assembly finishes (`NEO_GAS_BASELINE_MODE=Update`, set through assembly metadata). Review and commit the
@@ -189,11 +217,33 @@ The Compiler and Framework unit test projects own their baselines under `tests/<
 A GAS increase is accepted by committing the regenerated baseline; reviewers see it in the diff and in the
 PR summary.
 
+#### Template baselines
+
+The template tests compile the templates themselves (`EnsureArtifactsUpToDate`); CI additionally packs and
+instantiates them first (see `.github/workflows/main.yml`). If starting without any baseline files,
+create `tests/Neo.SmartContract.Template.UnitTests/GasBaselines` before the first Update run.
+Generate or verify the baselines with:
+
+```powershell
+$env:NEO_GAS_BASELINE_MODE = "Update"   # regenerate tests/Neo.SmartContract.Template.UnitTests/GasBaselines
+dotnet test tests/Neo.SmartContract.Template.UnitTests -c Debug
+
+$env:NEO_GAS_BASELINE_MODE = "Verify"   # compare against the committed files without modifying them
+dotnet test tests/Neo.SmartContract.Template.UnitTests -c Debug
+
+Remove-Item Env:NEO_GAS_BASELINE_MODE
+```
+
+- `Update` rewrites the entries of the tests that passed and keeps the entries of tests that did not run.
+- `Verify` fails when the configured baseline parent directory is missing, when regenerated baselines
+  differ from the committed files (including GAS increases and decreases), or when any expected tracked
+  test did not run and pass.
+- `Off` disables automatic tracking even when baseline files were copied to the test output.
+
 ### Reports
 
 With `NEO_GAS_REPORT_DIR` set, each tracked test writes its own `tracked-<assembly>/tests/*.tsv`.
-`.github/scripts/gas/aggregate-report.ps1`
-even when tests fail.
+CI runs `.github/scripts/gas/aggregate-report.ps1` even when tests fail.
 
 #### GAS improvements
 

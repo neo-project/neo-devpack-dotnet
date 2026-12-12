@@ -25,12 +25,20 @@ namespace Neo.SmartContract.Template.UnitTests.templates.neocontractnep11
     /// You need to build the solution to resolve Nep11Contract class.
     /// </summary>
     [TestClass]
-    public class Nep11ContractTests : OwnableTests<Nep11ContractTemplate>
+    public class Nep11ContractTests : OwnableTests<Nep11ContractTemplate>, IGasTrackedTest
     {
+        private readonly GasTrackingLifecycle _gasTracking = new();
+
         /// <summary>
         /// Initialize Test
         /// </summary>
         public Nep11ContractTests() : base(Nep11ContractTemplate.Nef, Nep11ContractTemplate.Manifest) { }
+
+        [TestInitialize]
+        public void BeginGasTracking() => _gasTracking.Begin(this, TestContext);
+
+        [TestCleanup]
+        public void CompleteGasTracking() => _gasTracking.Complete(this, TestContext);
 
         [TestMethod]
         public void TestMyMethod()
@@ -45,19 +53,15 @@ namespace Neo.SmartContract.Template.UnitTests.templates.neocontractnep11
 
             var tokenId = Contract.Mint(Bob.Account, "Sword", "Rare sword", "ipfs://sword");
             Assert.IsNotNull(tokenId);
-            AssertGasConsumedCore(25117114);
 
             Assert.AreEqual("EXAMPLE", Contract.Symbol);
             Assert.AreEqual(BigInteger.Zero, Contract.Decimals);
             Assert.IsNotNull(Contract.Tokens);
             Assert.IsNotNull(Contract.TokensOf(Bob.Account));
-            AssertGasConsumedCore(475467);
 
             CollectionAssert.AreEqual(Bob.Account.ToArray(), Contract.OwnerOf(tokenId)!.ToArray());
             Assert.AreEqual(BigInteger.One, Contract.BalanceOf(Bob.Account));
-            AssertGasConsumedCore(475477);
             Assert.AreEqual(BigInteger.Zero, Contract.BalanceOf(Alice.Account));
-            AssertGasConsumedCore(475537);
 
             var properties = Contract.Properties(tokenId);
             Assert.IsNotNull(properties);
@@ -68,7 +72,6 @@ namespace Neo.SmartContract.Template.UnitTests.templates.neocontractnep11
 
             Engine.SetTransactionSigners(Bob);
             Assert.IsTrue(Contract.Transfer(Alice.Account, tokenId, null)!.Value);
-            AssertGasConsumedCore(16315751);
 
             CollectionAssert.AreEqual(Alice.Account.ToArray(), Contract.OwnerOf(tokenId)!.ToArray());
             Assert.AreEqual(BigInteger.Zero, Contract.BalanceOf(Bob.Account));

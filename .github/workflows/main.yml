@@ -32,6 +32,8 @@ jobs:
         fetch-depth: 0
     - name: Test CI selection rules
       run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+    - name: Test GAS baseline comparison
+      run: python3 -m unittest discover -s scripts/gas -p 'test_*.py'
     - name: Select validation scope
       id: scope
       run: python3 scripts/ci/select_tests.py
@@ -184,28 +186,6 @@ jobs:
         ${{ env.COVERLET_OUTPUT }} \
         ${{ env.COVERLET_MERGE_WITH }} \
         ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
-    - name: GAS regression summary
-      if: always() && steps.scope.outputs.full == 'true'
-      shell: pwsh
-      run: |
-        $core = ([xml](Get-Content tests/Directory.Build.props)).Project.PropertyGroup.NeoCorePackageVersion | Where-Object { $_ } | Select-Object -First 1
-        if (Test-Path gas-report) { ./.github/scripts/gas/aggregate-report.ps1 -ReportDirectory gas-report -NeoCoreVersion $core }
-        foreach ($file in 'gas-report/gas-regression-report.md', 'gas-report/gas-tracking-report.md') {
-          if (Test-Path $file) { Get-Content $file | Add-Content $env:GITHUB_STEP_SUMMARY }
-          else { "No $file was generated." | Add-Content $env:GITHUB_STEP_SUMMARY }
-        }
-    - name: GAS differences against the target branch
-      if: steps.scope.outputs.full == 'true' && github.event_name == 'pull_request'
-      run: |
-        mkdir -p gas-diff
-        python3 scripts/gas/compare_baselines.py "${{ github.event.pull_request.base.sha }}" gas-diff/gas-baseline-diff.json >> "$GITHUB_STEP_SUMMARY"
-    - name: Upload GAS differences
-      if: steps.scope.outputs.full == 'true' && github.event_name == 'pull_request'
-      uses: actions/upload-artifact@v7.0.2
-      with:
-        name: gas-baseline-diff
-        path: gas-diff/gas-baseline-diff.json
-        if-no-files-found: ignore
     - name: Test Neo.SmartContract.Testing.UnitTests
       if: steps.scope.outputs.full == 'true'
       run: |
@@ -216,6 +196,10 @@ jobs:
         ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
     - name: Test Neo.SmartContract.Template.UnitTests
       if: steps.scope.outputs.full == 'true'
+      env:
+        NEO_GAS_REPORT_DIR: ${{ github.workspace }}/gas-report
+        NEO_GAS_BASELINE_MODE: Verify
+        NEO_GAS_BASELINE_OUTPUT_DIR: ${{ runner.temp }}/gas-generated
       run: |
         dotnet test ./tests/Neo.SmartContract.Template.UnitTests \
         ${{ env.DOTNET_TEST_PARAMETERS }} \
@@ -232,6 +216,29 @@ jobs:
         disable_search: true
         flags: merged-tests
         fail_ci_if_error: false
+    - name: GAS regression summary
+      if: always() && steps.scope.outputs.full == 'true'
+      shell: pwsh
+      run: |
+        $core = ([xml](Get-Content tests/Directory.Build.props)).Project.PropertyGroup.NeoCorePackageVersion | Where-Object { $_ } | Select-Object -First 1
+        if (Test-Path gas-report) { ./.github/scripts/gas/aggregate-report.ps1 -ReportDirectory gas-report -NeoCoreVersion $core }
+        foreach ($file in 'gas-report/gas-regression-report.md', 'gas-report/gas-tracking-report.md') {
+          if (Test-Path $file) { Get-Content $file | Add-Content $env:GITHUB_STEP_SUMMARY }
+          else { "No $file was generated." | Add-Content $env:GITHUB_STEP_SUMMARY }
+        }
+    - name: GAS differences against the target branch
+      id: gas-diff
+      if: ${{ !cancelled() && steps.scope.outputs.full == 'true' && github.event_name == 'pull_request' }}
+      run: |
+        mkdir -p gas-diff
+        python3 scripts/gas/compare_baselines.py "${{ github.event.pull_request.base.sha }}" gas-diff/gas-baseline-diff.json >> "$GITHUB_STEP_SUMMARY"
+    - name: Upload GAS differences
+      if: ${{ !cancelled() && steps.gas-diff.outcome == 'success' }}
+      uses: actions/upload-artifact@v7.0.2
+      with:
+        name: gas-baseline-diff
+        path: gas-diff/gas-baseline-diff.json
+        if-no-files-found: error
 
     - name: Test analyzer and documentation references
       if: steps.scope.outputs.analyzer == 'true'
