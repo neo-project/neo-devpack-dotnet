@@ -202,6 +202,18 @@ public class ReplacementPathTests
         Assert.AreSequenceEqual(script, graph.Emit().Item1.Script.AsMemory().ToArray());
     }
 
+    [TestMethod]
+    public void BackwardEdgesReuseAnAlreadyResolvedSuffix()
+    {
+        byte[] script = [.. Chain(2), .. Bytes(OpCode.PUSH7, OpCode.RET),
+            (byte)OpCode.JMP, 252, (byte)OpCode.JMP, 254, (byte)OpCode.RET];
+        var graph = Parse(script);
+        graph.NormalizeJumps(false, false);
+        byte[] expected = [(byte)OpCode.JMP, 4, (byte)OpCode.JMP, 2, .. Bytes(OpCode.PUSH7, OpCode.RET),
+            (byte)OpCode.JMP, 254, (byte)OpCode.JMP, 252, (byte)OpCode.RET];
+        Assert.AreSequenceEqual(expected, graph.Emit().Item1.Script.AsMemory().ToArray());
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

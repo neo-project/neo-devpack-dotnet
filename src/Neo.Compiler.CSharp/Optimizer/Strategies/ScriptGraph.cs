@@ -232,7 +232,7 @@ namespace Neo.Optimizer
                         continue;
                     }
 
-                    Instruction resolved = resolvedTargets.GetValueOrDefault(target) ?? target;
+                    Instruction resolved = resolvedTargets.GetValueOrDefault(target, target);
                     if (unconditionalJump.Contains(instruction.OpCode))
                     {
                         int sourceAddress = instructionToAddress[instruction];
@@ -375,11 +375,11 @@ namespace Neo.Optimizer
             if (replacements.Count > 0) Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
-        private Dictionary<Instruction, Instruction?> ResolveUnconditionalJumpTargets()
+        private Dictionary<Instruction, Instruction> ResolveUnconditionalJumpTargets()
         {
             // Each unconditional jump has at most one successor. Cache each
             // suffix once for this graph, before Apply changes the edges.
-            Dictionary<Instruction, Instruction?> resolved = new();
+            Dictionary<Instruction, Instruction> resolved = new();
             List<Instruction> path = [];
             foreach (var target in jumpSourceToTargets.Values)
             {
@@ -390,14 +390,18 @@ namespace Neo.Optimizer
                 while (unconditionalJump.Contains(current.OpCode)
                     && jumpSourceToTargets.TryGetValue(current, out Instruction? next))
                 {
-                    // Null marks a visit in progress. Leave it in place on a
-                    // cycle so all paths into that cycle keep their own edges.
-                    if (!resolved.TryAdd(current, null)) break;
+                    // An identity mapping marks a visit in progress. Leave it
+                    // in place on cycles and on every path entering a cycle.
+                    if (!resolved.TryAdd(current, current)) break;
                     path.Add(current);
                     current = next;
                 }
-                var destination = resolved.GetValueOrDefault(current, current);
-                foreach (var jump in path) resolved[jump] = destination;
+                if (resolved.TryGetValue(current, out var destination))
+                {
+                    if (destination == current) continue;
+                    current = destination;
+                }
+                foreach (var jump in path) resolved[jump] = current;
             }
             return resolved;
         }
