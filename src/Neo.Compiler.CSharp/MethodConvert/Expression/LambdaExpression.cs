@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
@@ -38,10 +39,7 @@ internal partial class MethodConvert
     {
         RejectCapturedInstance(model, expression);
         var symbol = (IMethodSymbol)model.GetSymbolInfo(expression).Symbol!;
-        var mc = (Symbol.IsGenericMethod || Symbol.ContainingType.IsGenericType) &&
-                 expression.DescendantNodes().Any(n => n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax)
-            ? _context.ConvertContextualLambda(model, symbol, Symbol)
-            : _context.ConvertMethod(model, symbol);
+        var mc = ConvertLambdaMethod(model, expression, symbol);
         ValidateCapturedLambda(model, expression);
         ConvertLocalToStaticFields(mc);
         InvokeMethod(mc, model.GetTypeInfo(expression).ConvertedType);
@@ -66,13 +64,24 @@ internal partial class MethodConvert
     {
         RejectCapturedInstance(model, expression);
         var symbol = (IMethodSymbol)model.GetSymbolInfo(expression).Symbol!;
-        var mc = (Symbol.IsGenericMethod || Symbol.ContainingType.IsGenericType) &&
-                 expression.DescendantNodes().Any(n => n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax)
-            ? _context.ConvertContextualLambda(model, symbol, Symbol)
-            : _context.ConvertMethod(model, symbol);
+        var mc = ConvertLambdaMethod(model, expression, symbol);
         ValidateCapturedLambda(model, expression);
         ConvertLocalToStaticFields(mc);
         InvokeMethod(mc, model.GetTypeInfo(expression).ConvertedType);
+    }
+
+    private MethodConvert ConvertLambdaMethod(SemanticModel model, LambdaExpressionSyntax expression, IMethodSymbol symbol)
+    {
+        IMethodSymbol caller = _inlineMethodSymbols.Count > 0
+            ? _inlineMethodSymbols.Peek()
+            : _typeOfContext as IMethodSymbol ?? Symbol;
+        bool isGeneric = caller.IsGenericMethod || caller.ContainingType.IsGenericType;
+        bool needsContext = expression.DescendantNodes().Any(n =>
+            n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax or DefaultExpressionSyntax or CastExpressionSyntax ||
+            n.IsKind(SyntaxKind.DefaultLiteralExpression));
+        return isGeneric && needsContext
+            ? _context.ConvertContextualLambda(model, symbol, caller)
+            : _context.ConvertMethod(model, symbol);
     }
 
     private void ValidateCapturedLambda(SemanticModel model, LambdaExpressionSyntax expression)
