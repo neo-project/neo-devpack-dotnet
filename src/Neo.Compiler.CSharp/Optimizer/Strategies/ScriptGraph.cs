@@ -542,6 +542,44 @@ namespace Neo.Optimizer
             Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
+        public void FoldArrayLengths()
+        {
+            if (!instructions.Exists(i => i.OpCode == OpCode.SIZE)
+                || !instructions.Exists(i => i.OpCode is OpCode.NEWARRAY0 or OpCode.NEWARRAY or OpCode.NEWARRAY_T or OpCode.PACK))
+                return;
+            var boundaries = GetMethodEntryInstructions();
+            foreach (var (handler, cleanup) in trySourceToTargets.Values)
+            {
+                boundaries.Add(handler);
+                boundaries.Add(cleanup);
+            }
+            foreach (var (source, target) in jumpSourceToTargets)
+                if (source.OpCode is OpCode.ENDTRY or OpCode.ENDTRY_L ||
+                    instructionToAddress[target] <= instructionToAddress[source])
+                    boundaries.Add(target);
+
+            var reads = ArrayLengths.FindReads(BuildStructuralBlocks(), jumpSourceToTargets, boundaries);
+            if (reads.Count == 0) return;
+
+            List<Instruction> next = new(instructions.Count - reads.Count);
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                var instruction = instructions[i];
+                if (!reads.TryGetValue(instruction, out var opcode))
+                {
+                    next.Add(instruction);
+                    continue;
+                }
+
+                var constant = CreateInstruction(opcode);
+                replacements.Add(instruction, constant);
+                replacements.Add(instructions[++i], constant);
+                next.Add(constant);
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         public void RemoveUnreachable()
         {
             List<Instruction> next = [];
