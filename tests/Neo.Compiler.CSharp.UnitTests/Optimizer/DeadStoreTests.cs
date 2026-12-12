@@ -123,6 +123,109 @@ public class DeadStoreTests
         Assert.AreSequenceEqual(Run(original).Stack, Run(optimized).Stack);
     }
 
+    private static byte[] Split(OpCode input) =>
+    [
+        (byte)input, (byte)OpCode.INITSLOT, 2, 1, .. Bytes(OpCode.PUSH9, OpCode.STLOC0,
+            OpCode.LDARG0, OpCode.ISNULL, OpCode.JMPIF), 6,
+        .. Bytes(OpCode.PUSH2, OpCode.STLOC0, OpCode.JMP), 4,
+        .. Bytes(OpCode.PUSH3, OpCode.STLOC0, OpCode.LDLOC0, OpCode.RET)
+    ];
+
+    private static byte[] Rewrite(byte[] script, int entry = 0)
+    {
+        var (nef, manifest) = Inputs(script);
+        manifest.Abi.Methods[0].Offset = entry;
+        return Peephole.Rewrite(nef, manifest, PeepholeRule.RemoveDeadLocalStores).Script.AsMemory().ToArray();
+    }
+
+    [TestMethod]
+    public void BothSuccessorsOverwriteTheInitializer()
+    {
+        foreach (var input in new[] { OpCode.PUSHNULL, OpCode.PUSH1 })
+        {
+            var script = Split(input);
+            var expected = script.ToArray();
+            expected[4] = expected[5] = (byte)OpCode.NOP;
+            Assert.AreSequenceEqual(expected, Rewrite(script));
+
+            var (nef, manifest) = Inputs(script);
+            var (result, _, _) = Strategies.ApplyPeephole(nef, manifest, null, PeepholeRule.RemoveDeadLocalStores);
+            byte[] output = result.Script.AsMemory().ToArray();
+            Assert.AreEqual(script.Length - 2, output.Length);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+            Assert.AreEqual(NefFile.ComputeChecksum(result), result.CheckSum);
+            var engine = new TestEngine(true);
+            engine.Execute(new Script(script));
+            long before = engine.FeeConsumed.Value;
+            engine.Execute(new Script(output));
+            TestContext.WriteLine($"METRIC Split {input} {before} -> {engine.FeeConsumed.Value} datoshi");
+            Assert.IsTrue(engine.FeeConsumed.Value < before);
+        }
+    }
+
+    [TestMethod]
+    public void OneLiveOrFaultingPathKeepsTheInitializer()
+    {
+        foreach (var op in new[] { OpCode.LDLOC0, OpCode.LDLOC2, OpCode.LDSFLD0, OpCode.CALLA, OpCode.ASSERT })
+        {
+            var script = Split(OpCode.PUSHNULL);
+            script[14] = (byte)op;
+            script[15] = (byte)OpCode.NOP;
+            Assert.AreSequenceEqual(script, Rewrite(script));
+        }
+        var external = Split(OpCode.PUSH1);
+        Assert.AreSequenceEqual(external, Rewrite(external, 14));
+        Assert.AreSequenceEqual(external, Rewrite(external, 15));
+    }
+
+    [TestMethod]
+    public void LoopBackEdgeKeepsTheNextIterationsInput()
+    {
+        byte[] script = [(byte)OpCode.INITSLOT, 2, 0,
+            .. Bytes(OpCode.PUSHNULL, OpCode.STLOC0, OpCode.LDLOC0, OpCode.ISNULL, OpCode.JMPIFNOT), 8,
+            .. Bytes(OpCode.PUSH1, OpCode.STLOC0, OpCode.PUSH3, OpCode.STLOC1, OpCode.JMP), 248,
+            .. Bytes(OpCode.PUSH2, OpCode.RET)];
+        var expected = script.ToArray();
+        expected[11] = expected[12] = (byte)OpCode.NOP;
+        var output = Rewrite(script);
+        Assert.AreSequenceEqual(expected, output);
+        Assert.AreSequenceEqual(new[] { "Integer:2" }, Run(output).Stack);
+        Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+    }
+
+    [TestMethod]
+    public void MultipleFramesAndCallContinuationsKeepPotentialSlotFaults()
+    {
+        foreach (var condition in new[] { OpCode.PUSHF, OpCode.PUSHT })
+        {
+            byte[] script = [(byte)condition, (byte)OpCode.JMPIF, 7, (byte)OpCode.INITSLOT, 1, 0,
+                (byte)OpCode.JMP, 5, (byte)OpCode.INITSLOT, 2, 0,
+                .. Bytes(OpCode.PUSH3, OpCode.STLOC1, OpCode.PUSH5, OpCode.RET)];
+            Assert.AreSequenceEqual(script, Rewrite(script));
+            Assert.AreEqual(condition == OpCode.PUSHF ? VMState.FAULT : VMState.HALT, Run(script).State);
+        }
+
+        byte[] call = [(byte)OpCode.INITSLOT, 1, 0, (byte)OpCode.CALL, 6,
+            .. Bytes(OpCode.PUSH1, OpCode.STLOC0, OpCode.PUSH2, OpCode.RET, OpCode.RET)];
+        Assert.AreSequenceEqual(call, Rewrite(call));
+        Assert.AreSequenceEqual(new[] { "Integer:2" }, Run(call).Stack);
+    }
+
+    [TestMethod]
+    public void WideCopyChainsAcrossJumpsPreserveHighLiveSlots()
+    {
+        byte[] script = [(byte)OpCode.INITSLOT, 255, 0, (byte)OpCode.PUSH4, (byte)OpCode.STLOC, 254,
+            (byte)OpCode.PUSH1, (byte)OpCode.STLOC, 253, (byte)OpCode.JMP_L, 5, 0, 0, 0,
+            (byte)OpCode.LDLOC, 253, (byte)OpCode.STLOC0, (byte)OpCode.LDLOC, 254, (byte)OpCode.RET];
+        var expected = script.ToArray();
+        expected.AsSpan(6, 3).Fill((byte)OpCode.NOP);
+        expected.AsSpan(14, 3).Fill((byte)OpCode.NOP);
+        var output = Rewrite(script);
+        Assert.AreSequenceEqual(expected, output);
+        Assert.AreSequenceEqual(new[] { "Integer:4" }, Run(output).Stack);
+        Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+    }
+
     private static (NefFile, ContractManifest) Inputs(byte[] script)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

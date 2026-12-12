@@ -76,6 +76,9 @@ namespace Neo.Optimizer
                 RewriteBlock(block, blockAddress, output, rules);
             }
 
+            if (rules.HasFlag(PeepholeRule.RemoveDeadLocalStores))
+                DeadStores.Rewrite(instructions, incomingTargets, manifest, output);
+
             nef.Script = output;
             nef.CheckSum = NefFile.ComputeChecksum(nef);
             return nef;
@@ -265,62 +268,6 @@ namespace Neo.Optimizer
                     });
                     index++;
                 }
-            }
-
-            if (rules.HasFlag(PeepholeRule.RemoveDeadLocalStores) && block[0].OpCode == OpCode.INITSLOT)
-                RemoveDeadLocalStores(block, addresses, output);
-        }
-
-        private static void RemoveDeadLocalStores(List<Instruction> block, int[] addresses, byte[] output)
-        {
-            int locals = block[0].Operand.Span[0];
-            int arguments = block[0].Operand.Span[1];
-            if (locals == 0) return;
-
-            // Successors may read any slot. Only a return discards the frame.
-            Span<bool> live = stackalloc bool[locals];
-            live.Fill(block[^1].OpCode != OpCode.RET);
-            for (int i = block.Count - 1; i > 0; i--)
-            {
-                Instruction instruction = block[i];
-                if (loadLocalVariables.Contains(instruction.OpCode))
-                {
-                    int source = SlotIndex(instruction);
-                    if (source < locals) live[source] = true;
-                    else live.Fill(true);
-                    continue;
-                }
-                if (!storeLocalVariables.Contains(instruction.OpCode))
-                {
-                    // A fault exposes the current locals to the debugger. Do not
-                    // propagate a later overwrite back through a possible fault.
-                    if (instruction.OpCode is not (OpCode.RET or OpCode.NOP) && !CanDiscard(instruction))
-                        live.Fill(true);
-                    continue;
-                }
-
-                int slot = SlotIndex(instruction);
-                if (slot >= locals || !CanDiscard(block[i - 1]))
-                {
-                    live.Fill(true);
-                    continue;
-                }
-                if (!live[slot])
-                {
-                    // Leave the original offsets intact until graph compaction.
-                    output.AsSpan(addresses[i - 1], block[i - 1].Size + instruction.Size).Fill((byte)OpCode.NOP);
-                    i--; // A removed load does not make its source live.
-                }
-                live[slot] = false;
-            }
-
-            bool CanDiscard(Instruction producer)
-            {
-                OpCode code = producer.OpCode;
-                return pushConstInt.Contains(code) || pushInt.Contains(code) || pushBool.Contains(code)
-                    || code == OpCode.PUSHNULL
-                    || (loadLocalVariables.Contains(code) && SlotIndex(producer) < locals)
-                    || (loadArguments.Contains(code) && SlotIndex(producer) < arguments);
             }
         }
 
