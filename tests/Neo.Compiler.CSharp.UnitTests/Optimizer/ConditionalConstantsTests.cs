@@ -116,6 +116,61 @@ public class ConditionalConstantsTests
         Assert.AreEqual(VMState.FAULT, Run(invalid).State);
     }
 
+    [TestMethod]
+    public void IntegerTruthIsIndependentOfOperandWidthAndSign()
+    {
+        void Check(byte[] literal)
+        {
+            foreach (var branch in new[] { OpCode.JMPIF, OpCode.JMPIFNOT })
+            {
+                byte[] end = [(byte)branch, 4, .. Bytes(OpCode.PUSH3, OpCode.RET, OpCode.PUSH4, OpCode.RET)];
+                byte[] direct = [.. literal, .. end];
+                // Keep a data use on the stack to check that the exact integer survives.
+                byte[] local = [(byte)OpCode.INITSLOT, 1, 0, .. literal, (byte)OpCode.STLOC0,
+                    (byte)OpCode.LDLOC0, (byte)OpCode.JMP, 2, (byte)OpCode.LDLOC0, .. end];
+                foreach (var script in new[] { direct, local })
+                {
+                    var output = Fold(script);
+                    Assert.IsFalse(new Script(output, true).EnumerateInstructions().Any(p =>
+                        p.instruction.OpCode is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L));
+                    Assert.AreEqual(VMState.HALT, Run(output).State);
+                    Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+                    Assert.AreSequenceEqual(output, Fold(output));
+                }
+            }
+        }
+
+        for (int op = (int)OpCode.PUSHM1; op <= (int)OpCode.PUSH16; op++) Check([(byte)op]);
+        for (int width = 0; width <= 5; width++)
+        {
+            byte[] literal = new byte[1 + (1 << width)];
+            literal[0] = (byte)((int)OpCode.PUSHINT8 + width);
+            Check(literal);
+            literal[^1] = 1;
+            Check(literal);
+            literal[^1] = 128;
+            Check(literal);
+        }
+    }
+
+    [TestMethod]
+    public void DistinctNonzeroIntegersAgreeOnlyAsBranchInputs()
+    {
+        foreach (var argument in new[] { OpCode.PUSHF, OpCode.PUSHT })
+        {
+            byte[] script = [(byte)argument, (byte)OpCode.INITSLOT, 1, 1,
+                (byte)OpCode.LDARG0, (byte)OpCode.JMPIF, 6,
+                (byte)OpCode.PUSHM1, (byte)OpCode.STLOC0, (byte)OpCode.JMP, 5,
+                (byte)OpCode.PUSHINT8, 99, (byte)OpCode.STLOC0,
+                (byte)OpCode.LDLOC0, (byte)OpCode.JMPIFNOT, 4,
+                .. Bytes(OpCode.LDLOC0, OpCode.RET, OpCode.PUSH0, OpCode.RET)];
+            var output = Fold(script);
+            Assert.IsTrue(output.Length < script.Length);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+            Assert.AreSequenceEqual(new[] { argument == OpCode.PUSHF ? "Integer:-1" : "Integer:99" }, Run(output).Stack);
+        }
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

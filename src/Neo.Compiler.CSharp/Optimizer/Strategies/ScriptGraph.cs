@@ -170,7 +170,7 @@ namespace Neo.Optimizer
                     for (int index = 0; index < block.Count; index++)
                     {
                         Instruction current = block[index];
-                        if (index + 1 >= block.Count || (!TryGetConstantPushTruth(current.OpCode, out bool truth)
+                        if (index + 1 >= block.Count || (!ConditionalConstants.TryGetTruth(current, out bool truth)
                             && !conditions.TryGetValue(current, out truth)))
                         {
                             next.Add(current);
@@ -1120,24 +1120,6 @@ namespace Neo.Optimizer
         private static Instruction CloneRegular(Instruction instruction)
         {
             return CreateInstruction(instruction.OpCode, instruction.Operand.ToArray());
-        }
-
-        private static bool TryGetConstantPushTruth(OpCode opcode, out bool truth)
-        {
-            switch (opcode)
-            {
-                case OpCode.PUSHF:
-                case OpCode.PUSH0:
-                    truth = false;
-                    return true;
-                case OpCode.PUSHT:
-                case OpCode.PUSH1:
-                    truth = true;
-                    return true;
-                default:
-                    truth = false;
-                    return false;
-            }
         }
 
         private static readonly HashSet<OpCode> singleShortJumpOpcodes =

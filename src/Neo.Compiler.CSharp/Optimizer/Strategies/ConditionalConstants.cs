@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Neo.VM;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using static Neo.Compiler.ControlFlow.OpCodeTypes;
@@ -67,8 +68,7 @@ internal static class ConditionalConstants
 
         private Value Read(Instruction input)
         {
-            if (input.OpCode is OpCode.PUSHF or OpCode.PUSH0) return new(false);
-            if (input.OpCode is OpCode.PUSHT or OpCode.PUSH1) return new(true);
+            if (TryGetTruth(input, out bool truth)) return new(truth);
             if (!loadLocalVariables.Contains(input.OpCode)) return default;
             byte slot = SlotIndex(input);
             if (definitions.TryGetValue(slot, out var defined)) return defined;
@@ -85,6 +85,29 @@ internal static class ConditionalConstants
                 else output.Remove(slot);
             }
             return output;
+        }
+    }
+
+    internal static bool TryGetTruth(Instruction input, out bool truth)
+    {
+        switch (input.OpCode)
+        {
+            case OpCode.PUSHF:
+            case OpCode.PUSH0:
+                truth = false;
+                return true;
+            case OpCode.PUSHT:
+            case OpCode.PUSHM1:
+            case >= OpCode.PUSH1 and <= OpCode.PUSH16:
+                truth = true;
+                return true;
+            case >= OpCode.PUSHINT8 and <= OpCode.PUSHINT256:
+                // Zero is the only all-zero signed integer encoding.
+                truth = input.Operand.Span.ContainsAnyExcept((byte)0);
+                return true;
+            default:
+                truth = false;
+                return false;
         }
     }
 
