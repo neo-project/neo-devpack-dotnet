@@ -620,6 +620,33 @@ namespace Neo.Optimizer
             return false;
         }
 
+        public void ReuseStoredExpressions()
+        {
+            if (!instructions.Any(i => storeLocalVariables.Contains(i.OpCode))) return;
+            var matches = AvailableExpressions.Find(BuildStructuralBlocks(), jumpTargetToSources, GetMethodEntryInstructions());
+            if (matches.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (!matches.TryGetValue(instructions[i], out byte slot))
+                {
+                    next.Add(instructions[i]);
+                    continue;
+                }
+                Instruction load = slot <= 6
+                    ? CreateInstruction(OpCode.LDLOC0 + slot)
+                    : CreateInstruction(OpCode.LDLOC, [slot]);
+                next.Add(load);
+                replacements.Add(instructions[i], load);
+                replacements.Add(instructions[i + 1], load);
+                replacements.Add(instructions[i + 2], load);
+                i += 2;
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         public void RemoveUnusedMethodTokens()
         {
             if (Tokens.Length == 0) return;

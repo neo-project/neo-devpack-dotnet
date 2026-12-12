@@ -108,6 +108,14 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 
 (NOP removal is part of the in-codegen cleanup, not a strategy pass.)
 
+#### Reusing stored expressions
+
+The optimizer records ordered binary scalar expressions of arguments and
+locals that have already been stored in a local. A later evaluation can load
+that slot if every incoming path agrees. Writes invalidate dependent facts.
+Calls, mutations, unknown operations, method entries, exception handlers and
+unresolved back edges prevent reuse. This introduces no new slots.
+
 ### 5. Constant Folding (`ConstantFold.cs`)
 
 **Purpose**: Folds operations whose operands are both constant pushes into a single constant push.
