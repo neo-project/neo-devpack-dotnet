@@ -65,6 +65,39 @@ public class LoopInvariantTests
     }
 
     [TestMethod]
+    public void BalancedBinaryBodyWithComparisonBackEdge()
+    {
+        // Decrement a counter and continue while the result is greater than zero.
+        byte[] original = Loop(OpCode.PUSH3);
+        byte[] script = [.. original[..14], .. Bytes(OpCode.PUSHF, OpCode.DROP, OpCode.LDLOC1,
+            OpCode.PUSH1, OpCode.SUB, OpCode.DUP, OpCode.STLOC1, OpCode.PUSH0, OpCode.JMPGT), 244,
+            .. original[20..]];
+        script[9] = 16;
+        var output = Hoist(script);
+        var expected = script.ToArray();
+        expected[23] = 248;
+        Assert.AreSequenceEqual(expected, output);
+        Assert.AreEqual(VMState.HALT, Run(output).State);
+        Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+        Assert.AreSequenceEqual(new[] { "Integer:21" }, Run(output).Stack);
+    }
+
+    [TestMethod]
+    public void RejectsBodiesThatConsumeValuesFromBeforeLoopEntry()
+    {
+        foreach (var operation in new[] { OpCode.SUB, OpCode.STLOC1, OpCode.DROP, OpCode.DUP, OpCode.INC })
+        {
+            var script = Loop(OpCode.PUSH2);
+            script[14] = (byte)operation;
+            Assert.AreSequenceEqual(script, Hoist(script));
+        }
+
+        var unconditional = Loop(OpCode.PUSH2);
+        unconditional[18] = (byte)OpCode.JMP;
+        Assert.AreSequenceEqual(unconditional, Hoist(unconditional));
+    }
+
+    [TestMethod]
     public void NoSpeculationOnZeroTripsAndFirstFaultIsPreserved()
     {
         foreach (var count in new[] { OpCode.PUSH0, OpCode.PUSH1 })
