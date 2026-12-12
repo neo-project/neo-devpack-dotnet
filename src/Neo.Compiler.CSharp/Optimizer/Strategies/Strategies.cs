@@ -22,6 +22,7 @@ namespace Neo.Optimizer
             nef = Peephole.Rewrite(nef, manifest, PeepholeRule.All);
             ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyStaticFieldConstants(graph.BuildCoverage());
+            graph.InlineScalarCalls();
             graph.RemoveUnusedInitialize();
             (nef, manifest, debugInfo) = graph.Emit();
             (nef, manifest, debugInfo) = ConstantFold.FoldConstants(nef, manifest, debugInfo);

@@ -375,6 +375,31 @@ namespace Neo.Optimizer
             if (replacements.Count > 0) Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
+        public void InlineScalarCalls()
+        {
+            if (trySourceToTargets.Count != 0 ||
+                !instructions.Exists(i => i.OpCode is OpCode.CALL or OpCode.CALL_L))
+                return;
+
+            var plans = ScalarInlining.FindCalls(BuildStructuralBlocks(), jumpSourceToTargets);
+            if (plans.Count == 0) return;
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            foreach (var instruction in instructions)
+            {
+                if (!plans.TryGetValue(instruction, out var plan))
+                {
+                    next.Add(instruction);
+                    continue;
+                }
+
+                int start = next.Count;
+                foreach (var op in plan) next.Add(CreateInstruction(op));
+                replacements.Add(instruction, next[start]);
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         private Dictionary<Instruction, Instruction> ResolveUnconditionalJumpTargets()
         {
             Dictionary<Instruction, Instruction> resolved = new();
