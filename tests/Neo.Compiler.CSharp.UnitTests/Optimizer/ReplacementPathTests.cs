@@ -15,6 +15,7 @@ using Neo.SmartContract;
 using Neo.SmartContract.Manifest;
 using Neo.VM;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 
 namespace Neo.Compiler.CSharp.UnitTests.Optimizer;
@@ -102,6 +103,57 @@ public class ReplacementPathTests
             Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
             Assert.AreSequenceEqual(new[] { condition == OpCode.PUSHT ? "Integer:2" : "Integer:1" }, Run(output).Stack);
         }
+    }
+
+    [TestMethod]
+    public void OnlyPathsEndingAtLiveInstructionsAreCompressed()
+    {
+        var code = Parse([.. Chain(4), (byte)OpCode.RET]).Instructions;
+        var (a, b, c, d, end) = (code[0], code[1], code[2], code[3], code[4]);
+        HashSet<Neo.VM.Instruction> live = [end];
+        Dictionary<Neo.VM.Instruction, Neo.VM.Instruction> map = new()
+        {
+            [a] = b,
+            [b] = c,
+            [c] = d,
+            [end] = a
+        };
+        Assert.AreSame(end, ScriptGraph.ResolveReplacement(end, live, map));
+        Assert.AreSame(d, ScriptGraph.ResolveReplacement(d, live, map));
+        Assert.AreSame(d, ScriptGraph.ResolveReplacement(a, live, map));
+        Assert.AreSame(b, map[a]);
+        Assert.AreSame(c, map[b]);
+
+        map[d] = end;
+        Assert.AreSame(end, ScriptGraph.ResolveReplacement(a, live, map));
+        foreach (var start in new[] { a, b, c, d })
+        {
+            Assert.AreSame(end, map[start]);
+            Assert.AreSame(end, ScriptGraph.ResolveReplacement(start, live, map));
+        }
+        Assert.AreSame(a, map[end]);
+    }
+
+    [TestMethod]
+    public void CyclesKeepTheFirstRepeatedInstructionForEachEntry()
+    {
+        var code = Parse([.. Chain(4), (byte)OpCode.RET]).Instructions;
+        var (a, b, c, d) = (code[0], code[1], code[2], code[3]);
+        Dictionary<Neo.VM.Instruction, Neo.VM.Instruction> map = new()
+        {
+            [a] = b,
+            [b] = c,
+            [c] = b,
+            [d] = d
+        };
+        Assert.AreSame(b, ScriptGraph.ResolveReplacement(a, [], map));
+        Assert.AreSame(b, ScriptGraph.ResolveReplacement(b, [], map));
+        Assert.AreSame(c, ScriptGraph.ResolveReplacement(c, [], map));
+        Assert.AreSame(d, ScriptGraph.ResolveReplacement(d, [], map));
+        Assert.AreSame(b, map[a]);
+        Assert.AreSame(c, map[b]);
+        Assert.AreSame(b, map[c]);
+        Assert.AreSame(d, map[d]);
     }
 
     private static ScriptGraph Parse(byte[] script, params int[] entries)
