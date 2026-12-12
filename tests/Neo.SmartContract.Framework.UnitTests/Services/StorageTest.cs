@@ -298,5 +298,28 @@ namespace Neo.SmartContract.Framework.UnitTests.Services
             got = Contract.TestLocalGetBytes(key);
             Assert.IsNull(got);
         }
+
+        [TestMethod]
+        public void Test_OneByteKey()
+        {
+            var value = new byte[] { 0x04, 0x05, 0x06 };
+            var empty = Array.Empty<byte>();
+
+            // The one-byte overloads write the key as a single byte, without a prefix.
+            Assert.IsTrue(Contract.TestPutOneByteKey(0xFD, value));
+            EnsureChanges(new byte[] { 0xFD }, empty, value, 1);
+            CollectionAssert.AreEqual(value, Contract.TestGetOneByteKey(0xFD));
+            Contract.TestDeleteOneByteKey(0xFD);
+            Assert.IsNull(Contract.TestGetOneByteKey(0xFD));
+
+            Assert.IsTrue(Contract.TestLocalPutOneByteKey(0xFE, value));
+            EnsureChanges(new byte[] { 0xFE }, empty, value, 1);
+            CollectionAssert.AreEqual(value, Contract.TestLocalGetOneByteKey(0xFE));
+            Contract.TestLocalDeleteOneByteKey(0xFE);
+            Assert.IsNull(Contract.TestLocalGetOneByteKey(0xFE));
+
+            Assert.IsTrue(Contract.TestLocalPutOneByteKeyInteger(0xFF, 1));
+            EnsureChanges(new byte[] { 0xFF }, empty, new byte[] { 0x01 }, 1);
+        }
     }
 }

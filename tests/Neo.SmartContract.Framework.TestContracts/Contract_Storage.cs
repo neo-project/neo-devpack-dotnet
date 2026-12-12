@@ -435,6 +435,48 @@ namespace Neo.SmartContract.Framework.UnitTests.TestClasses
         }
 
         #endregion
+
+        #region OneByteKey
+
+        public static bool TestPutOneByteKey(byte key, byte[] value)
+        {
+            Storage.Put(Storage.CurrentContext, key, (ByteString)value);
+            return true;
+        }
+
+        public static byte[] TestGetOneByteKey(byte key)
+        {
+            return (byte[])Storage.Get(Storage.CurrentReadOnlyContext, key)!;
+        }
+
+        public static void TestDeleteOneByteKey(byte key)
+        {
+            Storage.Delete(Storage.CurrentContext, key);
+        }
+
+        public static bool TestLocalPutOneByteKey(byte key, byte[] value)
+        {
+            Storage.Put(key, (ByteString)value);
+            return true;
+        }
+
+        public static byte[] TestLocalGetOneByteKey(byte key)
+        {
+            return (byte[])Storage.Get(key)!;
+        }
+
+        public static void TestLocalDeleteOneByteKey(byte key)
+        {
+            Storage.Delete(key);
+        }
+
+        public static bool TestLocalPutOneByteKeyInteger(byte key, BigInteger value)
+        {
+            Storage.Put(key, value);
+            return true;
+        }
+
+        #endregion
     }
 #pragma warning restore CS8604
 }
