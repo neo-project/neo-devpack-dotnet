@@ -533,6 +533,56 @@ internal partial class MethodConvert
         endTarget.Instruction = Nop();
     }
 
+
+    private void NullableNumberToString(SemanticModel model, ExpressionSyntax? expression = null)
+    {
+        JumpTarget notNullTarget = new(), endTarget = new();
+        if (expression is not null) ConvertExpression(model, expression);
+        Dup();
+        IsNull();
+        JumpIfFalse(notNullTarget);
+        Drop();
+        Push("");
+        JumpAlways(endTarget);
+        notNullTarget.Instruction = Nop();
+        CallContractMethod(NativeContract.StdLib.Hash, "itoa", 1, true);
+        endTarget.Instruction = Nop();
+    }
+
+    private void NullableCharToString(SemanticModel model, ExpressionSyntax? expression = null)
+    {
+        JumpTarget notNullTarget = new(), endTarget = new();
+        if (expression is not null) ConvertExpression(model, expression);
+        Dup();
+        IsNull();
+        JumpIfFalse(notNullTarget);
+        Drop();
+        Push("");
+        JumpAlways(endTarget);
+        notNullTarget.Instruction = Nop();
+        ConvertCharToUtf8(toByteString: true);
+        endTarget.Instruction = Nop();
+    }
+
+    private void NullableBoolToString(SemanticModel model, ExpressionSyntax? expression = null)
+    {
+        JumpTarget notNullTarget = new(), trueTarget = new(), endTarget = new();
+        if (expression is not null) ConvertExpression(model, expression);
+        Dup();                                       // Duplicate value for null check
+        IsNull();                                    // Check if value is null
+        JumpIfFalse(notNullTarget);                  // Jump if not null
+        Drop();                                      // Drop null value
+        Push("");                                    // Push empty string
+        JumpAlways(endTarget);
+
+        notNullTarget.Instruction = Nop();
+        JumpIfTrue(trueTarget);                      // Jump if true
+        Push("False");                               // Push "False" for false values
+        JumpAlways(endTarget);                       // Jump to end
+        trueTarget.Instruction = Push("True");       // Push "True" for true values
+        endTarget.Instruction = Nop();               // End target
+    }
+
     /// <summary>
     /// Converts an object to a string. Different conversion methods are used based on the type of the object.
     /// </summary>
@@ -548,6 +598,17 @@ internal partial class MethodConvert
         ITypeSymbol? type = ModelExtensions.GetTypeInfo(model, expression).Type;
         switch (type?.ToString())
         {
+            case "sbyte?":
+            case "byte?":
+            case "short?":
+            case "ushort?":
+            case "int?":
+            case "uint?":
+            case "long?":
+            case "ulong?":
+            case "System.Numerics.BigInteger?":
+                NullableNumberToString(model, expression);
+                return false; // NonNullable
             case "sbyte":
             case "byte":
             case "short":
@@ -559,6 +620,9 @@ internal partial class MethodConvert
             case "System.Numerics.BigInteger":
                 ConvertExpression(model, expression);
                 CallContractMethod(NativeContract.StdLib.Hash, "itoa", 1, true);
+                return false; // NonNullable
+            case "char?":
+                NullableCharToString(model, expression);
                 return false; // NonNullable
             case "char":
                 ConvertExpression(model, expression);
@@ -572,15 +636,18 @@ internal partial class MethodConvert
             case "Neo.SmartContract.Framework.UInt256":
                 ConvertExpression(model, expression);
                 return true; // Nullable
+            case "bool?":
+                NullableBoolToString(model, expression);
+                return false; // NonNullable
             case "bool":
                 ConvertExpression(model, expression);
                 JumpTarget falseTarget = new();
-                Jump(OpCode.JMPIFNOT_L, falseTarget);
+                JumpIfFalse(falseTarget);
                 Push("True");
                 JumpTarget endTarget = new();
-                Jump(OpCode.JMP_L, endTarget);
+                JumpAlways(endTarget);
                 falseTarget.Instruction = Push("False");
-                endTarget.Instruction = AddInstruction(OpCode.NOP);
+                endTarget.Instruction = Nop();
                 return false; // NonNullable
             case "byte[]":
                 Push("System.Byte[]");
