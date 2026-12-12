@@ -954,14 +954,18 @@ namespace Neo.Optimizer
                 {
                     isCandidate[index] = true;
                     shortOpcodes[index] = singleShortJumpOpcodes.Contains(opcode) ? opcode : opcode - 1;
-                    if (compressJumps && jumpSourceToTargets.TryGetValue(instruction, out var target))
+                    // A rewrite can move the destination beyond a short
+                    // displacement even when optional compression is disabled.
+                    if ((compressJumps || opcode == shortOpcodes[index])
+                        && jumpSourceToTargets.TryGetValue(instruction, out var target))
                         branches.Add(new(index, instructionToIndex[target]));
                 }
                 else if (opcode is OpCode.TRY or OpCode.TRY_L)
                 {
                     isCandidate[index] = true;
                     shortOpcodes[index] = OpCode.TRY;
-                    if (compressJumps && trySourceToTargets.TryGetValue(instruction, out var targets))
+                    if ((compressJumps || opcode == OpCode.TRY)
+                        && trySourceToTargets.TryGetValue(instruction, out var targets))
                         branches.Add(new(index, instructionToIndex[targets.Item1], instructionToIndex[targets.Item2]));
                 }
             }

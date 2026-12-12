@@ -165,6 +165,32 @@ public class BranchRelaxationTests
         }
     }
 
+    [TestMethod]
+    public void DisabledCompressionStillWidensInvalidatedDisplacements()
+    {
+        // Threading the short jump at 3 to offset 133 requires a long
+        // encoding. Its growth pushes the catch handler past +127.
+        byte[] script = [(byte)OpCode.TRY, 127, 0, (byte)OpCode.JMP, 2,
+            (byte)OpCode.JMP_L, 128, 0, 0, 0, .. Enumerable.Repeat((byte)OpCode.NOP, 117),
+            (byte)OpCode.DROP, (byte)OpCode.JMP_L, 5, 0, 0, 0, (byte)OpCode.RET];
+        var graph = Parse(script, 0, 133);
+        Assert.AreSequenceEqual(script, graph.Emit(false).Item1.Script.AsMemory().ToArray());
+        graph.NormalizeJumps(false, false);
+        var (nef, manifest, _) = graph.Emit(false);
+        var output = nef.Script;
+        Assert.AreEqual(OpCode.TRY_L, output.GetInstruction(0).OpCode);
+        Assert.AreEqual(136, output.GetInstruction(0).TokenI32);
+        Assert.AreEqual(OpCode.DROP, output.GetInstruction(136).OpCode);
+        Assert.AreEqual(OpCode.JMP_L, output.GetInstruction(9).OpCode);
+        Assert.AreEqual(142, 9 + output.GetInstruction(9).TokenI32);
+        Assert.AreEqual(142, manifest.Abi.Methods[1].Offset);
+        // The original near long jump must remain long when compression is off.
+        Assert.AreEqual(OpCode.JMP_L, output.GetInstruction(137).OpCode);
+        Assert.AreEqual(5, output.GetInstruction(137).TokenI32);
+        Assert.AreEqual(NefFile.ComputeChecksum(nef), nef.CheckSum);
+        Assert.AreSequenceEqual(output.AsMemory().ToArray(), graph.Emit(false).Item1.Script.AsMemory().ToArray());
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };
