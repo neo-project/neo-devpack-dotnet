@@ -337,6 +337,29 @@ namespace Neo.Optimizer
             if (replacements.Count > 0) Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
+        public void SimplifyStackPermutations()
+        {
+            bool previous = false;
+            foreach (var instruction in instructions)
+            {
+                if (instruction.OpCode == OpCode.NOP) continue;
+                bool current = StackPermutations.Depth(instruction.OpCode) != 0;
+                if (current && previous)
+                {
+                    Dictionary<Instruction, Instruction> replacements = [];
+                    foreach (var block in BuildStructuralBlocks())
+                        StackPermutations.Rewrite(block, replacements);
+                    if (replacements.Count > 0)
+                    {
+                        var next = instructions.ConvertAll(i => replacements.GetValueOrDefault(i, i));
+                        Apply(new ReplacementPlan(next, replacements, [], []));
+                    }
+                    return;
+                }
+                previous = current;
+            }
+        }
+
         private HashSet<Instruction> GetMethodEntryInstructions()
         {
             HashSet<Instruction> entries = [];

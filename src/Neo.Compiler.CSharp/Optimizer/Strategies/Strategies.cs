@@ -29,6 +29,7 @@ namespace Neo.Optimizer
             graph.ApplyConstantConditionalJumps();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
+            graph.SimplifyStackPermutations();
             graph.RemoveUnreachable();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
