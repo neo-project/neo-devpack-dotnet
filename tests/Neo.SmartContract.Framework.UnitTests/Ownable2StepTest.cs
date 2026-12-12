@@ -12,12 +12,15 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler;
+using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
 using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Coverage;
 using Neo.SmartContract.Testing.Exceptions;
+using Neo.SmartContract.Testing.TestingStandards;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -33,18 +36,46 @@ public class Ownable2StepTest
     private static readonly Signer Charlie = TestEngine.Charlie;
 
     private static (NefFile nef, ContractManifest manifest, NeoDebugInfo debugInfo) _compiled;
+    private GasExecutionScope? _gasScope;
+
+    public TestContext TestContext { get; set; } = null!;
 
     [ClassInitialize]
     public static void ClassInitialize(TestContext _) => _compiled = CompileContract();
+
+    [TestInitialize]
+    public void StartGasTracking()
+    {
+        // Start before deployment so the baseline covers InitializeOwner inside _deploy.
+        _gasScope = GasTrackingSession.Begin(GetType().Assembly,
+            GasExecutionTracker.CreateTestId(GetType().FullName!, TestContext.TestName!, null));
+    }
+
+    [TestCleanup]
+    public void FinishGasTracking()
+    {
+        if (_gasScope is not null)
+            GasTrackingSession.Complete(GetType().Assembly, _gasScope, TestContext.CurrentTestOutcome == UnitTestOutcome.Passed);
+    }
 
     [TestMethod]
     public void Deploy_InitializesOwnerToSender_NoPending()
     {
         var engine = CreateEngine();
+        var notifications = new List<(UInt160 Sender, string Name, Neo.VM.Types.Array State)>();
+        engine.OnRuntimeNotify += (sender, name, state) => notifications.Add((sender, name, state));
         var contract = Deploy(engine, out _, out _);
 
+        var notification = notifications.Single(n => n.Sender == contract.Hash);
+        Assert.AreEqual("OwnershipTransferred", notification.Name);
+        Assert.HasCount(2, notification.State);
+        Assert.IsTrue(notification.State[0].IsNull);
+        CollectionAssert.AreEqual(Alice.Account.ToArray(), notification.State[1].GetSpan().ToArray());
         Assert.AreEqual(Alice.Account, contract.GetOwner());
         Assert.IsNull(contract.GetPendingOwner());
+        Assert.IsTrue(contract.IsOwnerForTest());
+        engine.SetTransactionSigners(Bob);
+        Assert.IsFalse(contract.IsOwnerForTest());
         Merge(contract);
     }
 
@@ -190,10 +221,13 @@ public class Ownable2StepTest
     {
         var engine = CreateEngine();
         var contract = Deploy(engine, out _, out _);
+        var cancellations = new List<(UInt160?, UInt160?)>();
+        contract.OnOwnershipTransferCanceled += (owner, pending) => cancellations.Add((owner, pending));
 
         contract.TransferOwnership(Bob.Account);
         contract.CancelOwnershipTransfer();
 
+        Assert.AreEqual((Alice.Account, Bob.Account), cancellations.Single());
         Assert.AreEqual(Alice.Account, contract.GetOwner());
         Assert.IsNull(contract.GetPendingOwner());
 
@@ -233,6 +267,7 @@ public class Ownable2StepTest
 
         contract.RenounceOwnership();
         Assert.IsNull(contract.GetOwner());
+        Assert.IsFalse(contract.IsOwnerForTest());
 
         // Every owner-gated method is now permanently uncallable.
         Assert.ThrowsExactly<TestException>(() => contract.TransferOwnership(Bob.Account));
@@ -316,13 +351,65 @@ public class Ownable2StepTest
     public void InitializeOwner_UpdateDoesNotReinitializeAfterRenounce()
     {
         var engine = CreateEngine();
-        var contract = Deploy(engine, out _, out _);
+        var contract = Deploy(engine, out var nef, out var manifest);
 
         contract.RenounceOwnership();
-        contract.InitializeForTest(Bob.Account, true);
+        contract.UpdateForTest(nef.ToArray(), manifest.ToJson().ToString(), Bob.Account);
 
         Assert.IsNull(contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
         Assert.ThrowsExactly<TestException>(() => contract.TransferOwnership(Charlie.Account));
+        Merge(contract);
+    }
+
+    [TestMethod]
+    public void ContractUpdate_PreservesExistingOwnerAndPendingOwner()
+    {
+        var engine = CreateEngine();
+        var contract = Deploy(engine, out var nef, out var manifest);
+        contract.TransferOwnership(Bob.Account);
+        contract.OnOwnershipTransferred += (_, _) => Assert.Fail("Updating must not transfer ownership.");
+
+        contract.UpdateForTest(nef.ToArray(), manifest.ToJson().ToString(), Charlie.Account);
+
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
+        Merge(contract);
+    }
+
+    [TestMethod]
+    public void StorageLayout_PreservesLegacyKeysAndValues()
+    {
+        var engine = CreateEngine();
+        var contract = Deploy(engine, out _, out _);
+        var storage = contract.Storage;
+
+        CollectionAssert.AreEqual(Alice.Account.ToArray(), storage.Get(0xFD).ToArray());
+        CollectionAssert.AreEqual(new byte[] { 1 }, storage.Get(0xFB).ToArray());
+        Assert.IsFalse(storage.Contains(0xFC));
+
+        // Seed the exact legacy layout, without going through the getters or setters under test.
+        storage.Put(0xFD, Bob.Account.ToArray());
+        storage.Put(0xFC, Charlie.Account.ToArray());
+        Assert.AreEqual(Bob.Account, contract.GetOwner());
+        Assert.AreEqual(Charlie.Account, contract.GetPendingOwner());
+
+        engine.SetTransactionSigners(Bob);
+        contract.CancelOwnershipTransfer();
+        Assert.IsFalse(storage.Contains(0xFC));
+        contract.TransferOwnership(Alice.Account);
+        CollectionAssert.AreEqual(Alice.Account.ToArray(), storage.Get(0xFC).ToArray());
+
+        engine.SetTransactionSigners(Alice);
+        contract.AcceptOwnership();
+        CollectionAssert.AreEqual(Alice.Account.ToArray(), storage.Get(0xFD).ToArray());
+        Assert.IsFalse(storage.Contains(0xFC));
+
+        contract.TransferOwnership(Bob.Account);
+        contract.RenounceOwnership();
+        Assert.IsFalse(storage.Contains(0xFD));
+        Assert.IsFalse(storage.Contains(0xFC));
+        CollectionAssert.AreEqual(new byte[] { 1 }, storage.Get(0xFB).ToArray());
         Merge(contract);
     }
 
@@ -358,9 +445,10 @@ public class Ownable2StepTest
         UInt160? transferredPrev = null, transferredNew = null;
         UInt160? canceledOwner = null, canceledPending = null;
         bool transferredRaised = false;
-        contract.OnOwnershipTransferStarted += (p, n) => { startedPrev = p; startedNew = n; };
+        var order = new List<string>();
+        contract.OnOwnershipTransferStarted += (p, n) => { startedPrev = p; startedNew = n; order.Add("started"); };
         contract.OnOwnershipTransferred += (p, n) => { transferredPrev = p; transferredNew = n; transferredRaised = true; };
-        contract.OnOwnershipTransferCanceled += (o, c) => { canceledOwner = o; canceledPending = c; };
+        contract.OnOwnershipTransferCanceled += (o, c) => { canceledOwner = o; canceledPending = c; order.Add("canceled"); };
 
         // Propose -> Started(Alice, Bob)
         contract.TransferOwnership(Bob.Account);
@@ -368,7 +456,9 @@ public class Ownable2StepTest
         Assert.AreEqual(Bob.Account, startedNew);
 
         // Re-propose -> Canceled(Alice, Bob) then Started(Alice, Charlie)
+        order.Clear();
         contract.TransferOwnership(Charlie.Account);
+        CollectionAssert.AreEqual(new[] { "canceled", "started" }, order);
         Assert.AreEqual(Alice.Account, canceledOwner);
         Assert.AreEqual(Bob.Account, canceledPending);
         Assert.AreEqual(Charlie.Account, startedNew);
@@ -422,8 +512,11 @@ public class Ownable2StepTest
     private static (NefFile nef, ContractManifest manifest, NeoDebugInfo debugInfo) CompileContract()
     {
         const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
 using Neo.SmartContract.Framework.Services;
+using Neo.SmartContract.Framework.Native;
 
+[ContractPermissionAttribute(""0xfffdc93764dbaddd97c48f252a53ea4643faa3fd"", ""update"")]
 public class Contract : Ownable2Step
 {
     public static void _deploy(object data, bool update)
@@ -434,6 +527,13 @@ public class Contract : Ownable2Step
     public static void InitializeForTest(object data, bool update)
     {
         InitializeOwner(data, update);
+    }
+
+    public static bool IsOwnerForTest() => IsOwner();
+
+    public static void UpdateForTest(ByteString nef, string manifest, object data)
+    {
+        ContractManagement.Update(nef, manifest, data);
     }
 
     public static void SetPendingOwnerForTest(UInt160 pendingOwner)
@@ -512,6 +612,12 @@ public class Contract : Ownable2Step
 
         [DisplayName("initializeForTest")]
         public abstract void InitializeForTest(object data, bool update);
+
+        [DisplayName("isOwnerForTest")]
+        public abstract bool IsOwnerForTest();
+
+        [DisplayName("updateForTest")]
+        public abstract void UpdateForTest(byte[] nef, string manifest, UInt160 data);
 
         [DisplayName("setPendingOwnerForTest")]
         public abstract void SetPendingOwnerForTest(UInt160 pendingOwner);
