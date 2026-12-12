@@ -478,19 +478,8 @@ internal partial class MethodConvert
         return true;
     }
 
-    private void NormalizeShiftResult(ITypeSymbol type, bool preserveCheckedConversion = false)
+    private void NormalizeShiftResult(ITypeSymbol type)
     {
-        if (preserveCheckedConversion && type.SpecialType is
-            SpecialType.System_SByte or
-            SpecialType.System_Byte or
-            SpecialType.System_Int16 or
-            SpecialType.System_UInt16 or
-            SpecialType.System_Char)
-        {
-            EnsureIntegerInRange(type);
-            return;
-        }
-
         _checkedStack.Push(false);
         try
         {
