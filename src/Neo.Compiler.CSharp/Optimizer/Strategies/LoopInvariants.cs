@@ -16,53 +16,102 @@ using static Neo.Compiler.ControlFlow.OpCodeTypes;
 namespace Neo.Optimizer;
 
 /// <summary>
-/// Splits an invariant assignment off the front of a single-block loop.
+/// Splits an invariant assignment off the front of a single-entry loop.
 /// External entries still evaluate the assignment at its original location.
 /// Only the loop's own back edge skips it on later iterations.
 /// </summary>
 internal static class LoopInvariants
 {
-    public static bool CanSkipAssignment(List<Instruction> loop)
+    public static Dictionary<Instruction, Instruction> FindRedirects(List<Instruction> code,
+        Dictionary<Instruction, int> indices, Dictionary<Instruction, Instruction> targets,
+        Dictionary<Instruction, HashSet<Instruction>> incoming, HashSet<Instruction> entries)
     {
-        if (loop.Count < 6 || !IsInput(loop[0]) || !IsInput(loop[1]) || !IsBinary(loop[2].OpCode)
-            || !storeLocalVariables.Contains(loop[3].OpCode)) return false;
-
-        var branch = loop[^1].OpCode;
-        if (!conditionalJump.Contains(branch) && !conditionalJump_L.Contains(branch)) return false;
-        int destination = SlotIndex(loop[3]);
-        int left = Local(loop[0]);
-        int right = Local(loop[1]);
-        if (destination == left || destination == right) return false;
-
-        // Restrict the body to known stack effects and immutable scalar work.
-        // No calls, indirect writes, argument updates or other control transfers.
-        int depth = 0;
-        for (int i = 4; i < loop.Count - 1; i++)
+        Dictionary<Instruction, Instruction> redirects = [];
+        // A supported body contains only forward edges up to the latch. Reject
+        // overlapping candidates so the region scans are disjoint.
+        int previousBackEdge = -1;
+        for (int end = 0; end < code.Count; end++)
         {
-            var instruction = loop[i];
-            var op = instruction.OpCode;
-            if (IsInput(instruction)) depth++;
-            else if (storeLocalVariables.Contains(op))
-            {
-                int written = SlotIndex(instruction);
-                if (written == destination || written == left || written == right || depth < 1) return false;
-                depth--;
-            }
-            else if (IsBinary(op))
-            {
-                if (depth < 2) return false;
-                depth--;
-            }
-            else if (op == OpCode.DUP && depth > 0) depth++;
-            else if (op == OpCode.DROP && depth > 0) depth--;
-            else if (depth == 0 || op is not (OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS or OpCode.NZ or OpCode.NOT))
-                return false;
+            if (!targets.TryGetValue(code[end], out var head)) continue;
+            int start = indices[head];
+            if (start > end) continue;
+            if (start > previousBackEdge && IsConditional(code[end].OpCode) && CanSkipAssignment(start, end))
+                redirects.Add(code[end], code[start + 4]);
+            previousBackEdge = end;
         }
+        return redirects;
 
-        // Every trip must restore the stack depth at entry.
-        int consumed = branch is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L ? 1 : 2;
-        return depth == consumed;
+        bool CanSkipAssignment(int start, int end)
+        {
+            if (end - start < 5 || !IsInput(code[start]) || !IsInput(code[start + 1]) ||
+                !IsBinary(code[start + 2].OpCode) || !storeLocalVariables.Contains(code[start + 3].OpCode))
+                return false;
+
+            int destination = SlotIndex(code[start + 3]);
+            int left = Local(code[start]);
+            int right = Local(code[start + 1]);
+            if (destination == left || destination == right) return false;
+
+            // The header must dominate every internal instruction, including
+            // the latch. A handler, call or ABI entry could bypass the store.
+            for (int i = start + 1; i <= end; i++)
+            {
+                if (entries.Contains(code[i])) return false;
+                if (!incoming.TryGetValue(code[i], out var sources)) continue;
+                foreach (var source in sources)
+                    if (indices[source] < start + 4 || indices[source] >= i) return false;
+            }
+
+            // Propagate stack heights in topological order. Each join must
+            // agree on the height, and the latch must restore the entry height.
+            int?[] heights = new int?[end - start + 1];
+            heights[4] = 0;
+            for (int i = start + 4; i <= end; i++)
+            {
+                if (heights[i - start] is not int depth) return false;
+                var instruction = code[i];
+                var op = instruction.OpCode;
+                if (IsConditional(op) || unconditionalJump.Contains(op))
+                {
+                    bool conditional = IsConditional(op);
+                    if (conditional)
+                        depth -= op is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L ? 1 : 2;
+                    if (i == end) return depth == 0;
+                    int target = indices[targets[instruction]];
+                    if (target <= i || target > end || !Merge(target, depth)) return false;
+                    if (!conditional) continue;
+                }
+                else if (IsInput(instruction)) depth++;
+                else if (storeLocalVariables.Contains(op))
+                {
+                    int written = SlotIndex(instruction);
+                    if (written == destination || written == left || written == right) return false;
+                    depth--;
+                }
+                else if (IsBinary(op))
+                {
+                    if (depth < 2) return false;
+                    depth--;
+                }
+                else if (op == OpCode.DUP && depth > 0) depth++;
+                else if (op == OpCode.DROP) depth--;
+                else if (depth == 0 || op is not (OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS or OpCode.NZ or OpCode.NOT))
+                    return false;
+                if (!Merge(i + 1, depth)) return false;
+            }
+            return false;
+
+            bool Merge(int index, int depth)
+            {
+                if (depth < 0) return false;
+                ref int? previous = ref heights[index - start];
+                previous ??= depth;
+                return previous == depth;
+            }
+        }
     }
+
+    private static bool IsConditional(OpCode op) => conditionalJump.Contains(op) || conditionalJump_L.Contains(op);
 
     private static int Local(Instruction instruction) =>
         loadLocalVariables.Contains(instruction.OpCode) ? SlotIndex(instruction) : -1;

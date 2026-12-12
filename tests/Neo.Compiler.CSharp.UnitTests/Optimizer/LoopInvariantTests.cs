@@ -142,6 +142,60 @@ public class LoopInvariantTests
         Assert.AreSequenceEqual(entry, Hoist(entry, 0, 12));
     }
 
+    private static byte[] Diamond(OpCode count)
+    {
+        var single = Loop(count);
+        byte[] script = [.. single[..14], .. Bytes(OpCode.LDLOC1, OpCode.PUSH1, OpCode.AND, OpCode.JMPIF), 6,
+            .. Bytes(OpCode.PUSH2, OpCode.DROP, OpCode.JMP), 4, .. Bytes(OpCode.PUSH3, OpCode.DROP),
+            .. single[14..]];
+        script[9] = 23;
+        script[30] = 237;
+        return script;
+    }
+
+    [TestMethod]
+    public void DiamondWithBalancedArmsPreservesResultsAndSavesGas()
+    {
+        foreach (var count in new[] { OpCode.PUSH1, OpCode.PUSH2, OpCode.PUSH16 })
+        {
+            var script = Diamond(count);
+            var optimized = Hoist(script);
+            var expected = script.ToArray();
+            expected[30] = 241;
+            Assert.AreSequenceEqual(expected, optimized);
+            Assert.AreSequenceEqual(optimized, Hoist(optimized));
+            Assert.AreEqual(VMState.HALT, Run(optimized).State);
+            Assert.AreSequenceEqual(new[] { "Integer:21" }, Run(optimized).Stack);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(optimized).Stack);
+            var engine = new TestEngine(true);
+            engine.Execute(new Script(script));
+            long before = engine.FeeConsumed.Value;
+            engine.Execute(new Script(optimized));
+            TestContext.WriteLine($"METRIC Diamond {count} {before} -> {engine.FeeConsumed.Value} datoshi");
+            if (count == OpCode.PUSH1) Assert.AreEqual(before, engine.FeeConsumed.Value);
+            else Assert.IsTrue(engine.FeeConsumed.Value < before);
+        }
+    }
+
+    [TestMethod]
+    public void RejectsMultipleEntriesUnequalDepthsNestedCyclesAndConditionalWrites()
+    {
+        foreach (var (index, value) in new (int, byte)[]
+        {
+            (20, (byte)OpCode.STLOC0), (24, (byte)OpCode.STLOC0), (24, (byte)OpCode.DUP),
+            (20, (byte)OpCode.CALLA), (18, 14), (18, 250), (18, 252),
+            (17, (byte)OpCode.JMP), (21, (byte)OpCode.JMPGT), (9, 15)
+        })
+        {
+            var script = Diamond(OpCode.PUSH3);
+            script[index] = value;
+            Assert.AreSequenceEqual(script, Hoist(script), $"Index {index} value {value}");
+        }
+
+        var original = Diamond(OpCode.PUSH3);
+        Assert.AreSequenceEqual(original, Hoist(original, 0, 23));
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

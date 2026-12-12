@@ -291,14 +291,8 @@ namespace Neo.Optimizer
         public void HoistLoopInvariants()
         {
             if (!jumpSourceToTargets.Any(edge => instructionToIndex[edge.Value] < instructionToIndex[edge.Key])) return;
-            Dictionary<Instruction, Instruction> redirects = [];
-            foreach (var block in BuildStructuralBlocks())
-            {
-                var tail = block[^1];
-                if (jumpSourceToTargets.TryGetValue(tail, out var head) && head == block[0]
-                    && LoopInvariants.CanSkipAssignment(block))
-                    redirects.Add(tail, block[4]);
-            }
+            var redirects = LoopInvariants.FindRedirects(instructions, instructionToIndex,
+                jumpSourceToTargets, jumpTargetToSources, GetMethodEntryInstructions());
             if (redirects.Count != 0)
                 Apply(new ReplacementPlan(instructions, [], redirects, []));
         }
