@@ -171,6 +171,18 @@ public class ConditionalConstantsTests
         }
     }
 
+    [TestMethod]
+    public void FinallyCanChangeTheIntegerSeenByTheContinuation()
+    {
+        byte[] script = [(byte)OpCode.INITSLOT, 1, 0, (byte)OpCode.PUSHM1, (byte)OpCode.STLOC0,
+            (byte)OpCode.TRY, 0, 5, (byte)OpCode.ENDTRY, 5,
+            .. Bytes(OpCode.PUSH0, OpCode.STLOC0, OpCode.ENDFINALLY, OpCode.LDLOC0, OpCode.JMPIF), 4,
+            .. Bytes(OpCode.PUSH3, OpCode.RET, OpCode.PUSH4, OpCode.RET)];
+        var output = Fold(script);
+        Assert.AreSequenceEqual(script, output);
+        Assert.AreSequenceEqual(new[] { "Integer:3" }, Run(output).Stack);
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };
