@@ -28,6 +28,7 @@ namespace Neo.Optimizer
             graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyConstantConditionalJumps();
             graph.NormalizeJumps();
+            graph.EliminateRedundantCopies();
             graph.CollapseAdjacentReturns();
             graph.RemoveUnreachable();
             graph.NormalizeJumps();

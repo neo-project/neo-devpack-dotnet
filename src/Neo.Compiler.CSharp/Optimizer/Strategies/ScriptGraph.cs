@@ -397,6 +397,32 @@ namespace Neo.Optimizer
             return resolved;
         }
 
+        public void EliminateRedundantCopies()
+        {
+            if (!LocalSsa.HasCandidates(instructions)) return;
+            var entries = GetMethodEntryInstructions();
+            entries.Add(instructions[0]);
+            foreach (var (first, second) in trySourceToTargets.Values)
+            {
+                entries.Add(first);
+                entries.Add(second);
+            }
+            var redundant = LocalSsa.RedundantCopies(BuildStructuralBlocks(), jumpSourceToTargets, entries);
+            if (redundant.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = instructions.Count - 1; i >= 0; i--)
+            {
+                var instruction = instructions[i];
+                if (!redundant.Contains(instruction)) next.Add(instruction);
+                else if (next.Count > 0) replacements.Add(instruction, next[^1]);
+                else return;
+            }
+            next.Reverse();
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         public void ApplyStaticFieldConstants(CoverageSnapshot snapshot)
         {
             var coverage = snapshot.Coverage;
