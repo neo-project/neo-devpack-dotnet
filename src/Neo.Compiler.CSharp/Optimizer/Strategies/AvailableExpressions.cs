@@ -11,6 +11,7 @@
 
 using Neo.VM;
 using System.Collections.Generic;
+using System.Numerics;
 using static Neo.Compiler.ControlFlow.OpCodeTypes;
 
 namespace Neo.Optimizer;
@@ -21,7 +22,7 @@ namespace Neo.Optimizer;
 /// </summary>
 internal static class AvailableExpressions
 {
-    private readonly record struct Expression(int Left, int Right, OpCode Operation);
+    private readonly record struct Expression(int Left, int Right, OpCode Operation, BigInteger Literal = default);
 
     public static Dictionary<Instruction, byte> Find(List<List<Instruction>> blocks,
         Dictionary<Instruction, HashSet<Instruction>> incoming, HashSet<Instruction> entries)
@@ -65,7 +66,7 @@ internal static class AvailableExpressions
                 var op = instruction.OpCode;
                 if (IsScalar(op))
                 {
-                    if (i >= 2 && TryExpression(block, i, out var expression)
+                    if (available.Count != 0 && i >= 2 && TryExpression(block, i, out var expression)
                         && available.TryGetValue(expression, out var slot))
                         matches.Add(block[i - 2], slot);
                 }
@@ -109,12 +110,22 @@ internal static class AvailableExpressions
     private static bool TryExpression(List<Instruction> block, int end, out Expression result)
     {
         result = default;
-        if (!IsScalar(block[end].OpCode) || !IsLoad(block[end - 2].OpCode) || !IsLoad(block[end - 1].OpCode))
+        var op = block[end].OpCode;
+        if (!IsScalar(op)) return false;
+        var left = block[end - 2];
+        var right = block[end - 1];
+        bool leftLoad = IsLoad(left.OpCode);
+        bool rightLoad = IsLoad(right.OpCode);
+        if (leftLoad && rightLoad)
+            result = new(Input(left), Input(right), op);
+        else if (leftLoad != rightLoad && ConstantFold.TryGetPushedInteger(leftLoad ? right : left, out var value))
+            result = leftLoad ? new(Input(left), -1, op, value) : new(-1, Input(right), op, value);
+        else
             return false;
-        result = new Expression(Input(block[end - 2]), Input(block[end - 1]), block[end].OpCode);
         return true;
 
-        // Keep the two byte-indexed slot spaces disjoint.
+        // Locals and arguments occupy disjoint ranges. Only the literal
+        // operand uses -1, so a slot write cannot invalidate a literal.
         static int Input(Instruction load) => SlotIndex(load) + (loadArguments.Contains(load.OpCode) ? 256 : 0);
     }
 }

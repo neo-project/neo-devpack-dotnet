@@ -114,6 +114,64 @@ public class AvailableExpressionTests
         Assert.AreSequenceEqual(loop, Rewrite(loop));
     }
 
+    [TestMethod]
+    public void IntegerOperandsMatchBySignedValueAndPosition()
+    {
+        foreach (bool first in new[] { false, true })
+        {
+            byte[] Expression(byte[] value) => first
+                ? [.. value, (byte)OpCode.LDARG0, (byte)OpCode.SUB]
+                : [(byte)OpCode.LDARG0, .. value, (byte)OpCode.SUB];
+            byte[] prefix = [(byte)OpCode.PUSH7, (byte)OpCode.INITSLOT, 1, 1,
+                .. Expression([(byte)OpCode.PUSHM1]), (byte)OpCode.STLOC0, (byte)OpCode.JMP, 2];
+            byte[] script = [.. prefix, .. Expression([(byte)OpCode.PUSHINT16, 255, 255]), (byte)OpCode.RET];
+            var output = Rewrite(script);
+            Assert.AreSequenceEqual<byte>([.. prefix, (byte)OpCode.LDLOC0, (byte)OpCode.RET], output);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+            Assert.AreEqual(VMState.HALT, Run(output).State);
+            Assert.AreSequenceEqual(output, Rewrite(output));
+            var engine = new TestEngine(true);
+            engine.Execute(new Script(script));
+            var before = engine.FeeConsumed.Value;
+            engine.Execute(new Script(output));
+            TestContext.WriteLine($"METRIC Literal {script.Length} -> {output.Length} bytes, {before} -> {engine.FeeConsumed.Value} datoshi");
+            Assert.IsTrue(engine.FeeConsumed.Value < before);
+
+            foreach (byte[] other in new byte[][]
+            {
+                Expression([(byte)OpCode.PUSHINT16, 255, 0]),
+                Expression([(byte)OpCode.PUSHT]),
+                first ? Bytes(OpCode.LDARG0, OpCode.PUSHM1, OpCode.SUB) : Bytes(OpCode.PUSHM1, OpCode.LDARG0, OpCode.SUB)
+            })
+            {
+                byte[] different = [.. prefix, .. other, (byte)OpCode.RET];
+                Assert.AreSequenceEqual(different, Rewrite(different));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void LiteralExpressionsRespectWritesAndFaults()
+    {
+        byte[] start = [(byte)OpCode.INITSLOT, 2, 0, (byte)OpCode.PUSH7, (byte)OpCode.STLOC1];
+        foreach (var divisor in new[] { OpCode.PUSH0, OpCode.PUSH3 })
+        {
+            byte[] expression = Bytes(OpCode.LDLOC1, divisor, OpCode.DIV);
+            byte[] script = [.. start, .. expression, (byte)OpCode.STLOC0, .. expression, (byte)OpCode.RET];
+            byte[] output = Rewrite(script);
+            Assert.AreEqual(script.Length - 2, output.Length);
+            Assert.AreEqual(divisor == OpCode.PUSH0 ? VMState.FAULT : VMState.HALT, Run(output).State);
+            Assert.AreEqual(Run(script).State, Run(output).State);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+            foreach (var write in new[] { OpCode.STLOC0, OpCode.STLOC1 })
+            {
+                byte[] changed = [.. start, .. expression, (byte)OpCode.STLOC0, (byte)OpCode.PUSH9,
+                    (byte)write, .. expression, (byte)OpCode.RET];
+                Assert.AreSequenceEqual(changed, Rewrite(changed));
+            }
+        }
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

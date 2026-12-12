@@ -285,7 +285,7 @@ namespace Neo.Optimizer
             return null;
         }
 
-        private static bool TryGetPushedInteger(VmInstruction instruction, out BigInteger value)
+        internal static bool TryGetPushedInteger(VmInstruction instruction, out BigInteger value)
         {
             int opCode = (int)instruction.OpCode;
             if (opCode >= (int)OpCode.PUSH0 && opCode <= (int)OpCode.PUSH16)
