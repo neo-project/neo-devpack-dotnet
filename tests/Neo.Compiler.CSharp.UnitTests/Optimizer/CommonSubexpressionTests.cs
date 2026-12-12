@@ -99,19 +99,19 @@ public class CommonSubexpressionTests
     public void KeepsFirstFaultAndPreservesStackForOrderedArithmetic()
     {
         foreach (var op in new[] { OpCode.DIV, OpCode.MOD, OpCode.SUB, OpCode.MUL, OpCode.LT, OpCode.NUMEQUAL })
-        foreach (var left in new[] { OpCode.PUSHM1, OpCode.PUSH0, OpCode.PUSH3 })
-        foreach (var right in new[] { OpCode.PUSH0, OpCode.PUSH2 })
-        {
-            var script = Bytes(left, right, op, left, right, op, OpCode.RET);
-            var graph = Parse(script);
-            graph.EliminateCommonSubexpressions();
-            var optimized = graph.Emit().Item1.Script.AsMemory().ToArray();
-            Assert.AreSequenceEqual(Bytes(left, right, op, OpCode.DUP, OpCode.RET), optimized);
-            var before = Run(script);
-            var after = Run(optimized);
-            Assert.AreEqual(before.State, after.State);
-            Assert.AreSequenceEqual(before.Stack, after.Stack);
-        }
+            foreach (var left in new[] { OpCode.PUSHM1, OpCode.PUSH0, OpCode.PUSH3 })
+                foreach (var right in new[] { OpCode.PUSH0, OpCode.PUSH2 })
+                {
+                    var script = Bytes(left, right, op, left, right, op, OpCode.RET);
+                    var graph = Parse(script);
+                    graph.EliminateCommonSubexpressions();
+                    var optimized = graph.Emit().Item1.Script.AsMemory().ToArray();
+                    Assert.AreSequenceEqual(Bytes(left, right, op, OpCode.DUP, OpCode.RET), optimized);
+                    var before = Run(script);
+                    var after = Run(optimized);
+                    Assert.AreEqual(before.State, after.State);
+                    Assert.AreSequenceEqual(before.Stack, after.Stack);
+                }
     }
 
     [TestMethod]
@@ -152,7 +152,10 @@ public class CommonSubexpressionTests
                 Methods = (entries.Length == 0 ? new[] { 0 } : entries).Select(offset =>
                     new ContractMethodDescriptor
                     {
-                        Name = $"method{offset}", Offset = offset, Parameters = [], ReturnType = ContractParameterType.Any
+                        Name = $"method{offset}",
+                        Offset = offset,
+                        Parameters = [],
+                        ReturnType = ContractParameterType.Any
                     }).ToArray(),
                 Events = []
             }
