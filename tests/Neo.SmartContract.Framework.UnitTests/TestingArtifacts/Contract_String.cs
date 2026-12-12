@@ -18,7 +18,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHA7znO4OTpJcbCoGp54UQN2G/OrARpdG9hAQABBQAASlcCAhNweErYJgVFDAB5StgmBUUMAIvbKHFpDAVoZWxsb5cmBhRwIg9pDAV3b3JsZJcmBBVwaEBXAAJ4StgmBUUMAHk3AACL2yhAyaj97Q==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHA7znO4OTpJcbCoGp54UQN2G/OrARpdG9hAQABBQAASlcCAhNweErYJgVFDAB5StgmBUUiBYvbKHFpDAVoZWxsb5cmBhRwIg9pDAV3b3JsZJcmBBVwaEBXAAJ4StgmBUUMAHk3AACL2yhAy/dsYA==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,7 +28,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwICE3B4StgmBUUMAHlK2CYFRQwAi9socWkMBWhlbGxvlyYGFHAiD2kMBXdvcmxklyYEFXBoQA==
+    /// Script: VwICE3B4StgmBUUMAHlK2CYFRSIFi9socWkMBWhlbGxvlyYGFHAiD2kMBXdvcmxklyYEFXBoQA==
     /// INITSLOT 0202 [64 datoshi]
     /// PUSH3 [1 datoshi]
     /// STLOC0 [2 datoshi]
@@ -43,7 +43,7 @@ public abstract class Contract_String(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// STLOC1 [2 datoshi]
