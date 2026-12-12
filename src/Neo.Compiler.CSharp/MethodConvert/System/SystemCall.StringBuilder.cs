@@ -15,6 +15,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
+using Neo.VM.Types;
 
 namespace Neo.Compiler;
 
@@ -238,6 +239,7 @@ internal partial class MethodConvert
         methodConvert.ConvertExpression(model, instanceExpression);
         methodConvert.Push(0);
         methodConvert.PickItem();
+        methodConvert.ChangeType(StackItemType.ByteString);
     }
 
     private static void HandleStringBuilderLength(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
