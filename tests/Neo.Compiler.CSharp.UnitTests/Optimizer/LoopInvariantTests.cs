@@ -196,6 +196,31 @@ public class LoopInvariantTests
         Assert.AreSequenceEqual(original, Hoist(original, 0, 23));
     }
 
+    [TestMethod]
+    public void PipelineHandlesPeepholePaddingAndLiveConditionalStores()
+    {
+        foreach (bool live in new[] { false, true })
+        {
+            var script = Diamond(OpCode.PUSH16);
+            if (live)
+            {
+                script[3] = 3;
+                script[20] = script[24] = (byte)OpCode.STLOC2;
+                script = [.. script[..^1], .. Bytes(OpCode.LDLOC2, OpCode.ADD, OpCode.RET)];
+            }
+
+            var graph = Parse(script);
+            var (nef, _, _) = Neo.Optimizer.Optimizer.Optimize(graph.Nef, graph.Manifest);
+            var (address, back) = nef.Script.EnumerateInstructions()
+                .Single(p => p.instruction.OpCode == OpCode.JMPIF && p.instruction.TokenI8 < 0);
+            Assert.AreEqual(OpCode.LDLOC1, nef.Script.GetInstruction(address + back.TokenI8).OpCode);
+            byte[] optimized = nef.Script.AsMemory().ToArray();
+            Assert.AreEqual(VMState.HALT, Run(optimized).State);
+            Assert.AreSequenceEqual(new[] { live ? "Integer:24" : "Integer:21" }, Run(optimized).Stack);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(optimized).Stack);
+        }
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

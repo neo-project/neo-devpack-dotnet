@@ -95,7 +95,8 @@ internal static class LoopInvariants
                 }
                 else if (op == OpCode.DUP && depth > 0) depth++;
                 else if (op == OpCode.DROP) depth--;
-                else if (depth == 0 || op is not (OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS or OpCode.NZ or OpCode.NOT))
+                else if (op != OpCode.NOP && (depth == 0 ||
+                    op is not (OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS or OpCode.NZ or OpCode.NOT)))
                     return false;
                 if (!Merge(i + 1, depth)) return false;
             }
