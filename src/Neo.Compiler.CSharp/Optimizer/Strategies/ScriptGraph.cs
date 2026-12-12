@@ -232,7 +232,7 @@ namespace Neo.Optimizer
                         continue;
                     }
 
-                    Instruction resolved = resolvedTargets[target];
+                    Instruction resolved = resolvedTargets.GetValueOrDefault(target) ?? target;
                     if (unconditionalJump.Contains(instruction.OpCode))
                     {
                         int sourceAddress = instructionToAddress[instruction];
@@ -375,24 +375,29 @@ namespace Neo.Optimizer
             if (replacements.Count > 0) Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
-        private Dictionary<Instruction, Instruction> ResolveUnconditionalJumpTargets()
+        private Dictionary<Instruction, Instruction?> ResolveUnconditionalJumpTargets()
         {
-            Dictionary<Instruction, Instruction> resolved = new();
-            foreach (var instruction in instructions)
+            // Each unconditional jump has at most one successor. Cache each
+            // suffix once for this graph, before Apply changes the edges.
+            Dictionary<Instruction, Instruction?> resolved = new();
+            List<Instruction> path = [];
+            foreach (var target in jumpSourceToTargets.Values)
             {
-                if (!jumpSourceToTargets.TryGetValue(instruction, out Instruction? target)) continue;
+                if (!unconditionalJump.Contains(target.OpCode) || resolved.ContainsKey(target)) continue;
 
-                HashSet<Instruction> visited = [instruction];
+                path.Clear();
                 Instruction current = target;
                 while (unconditionalJump.Contains(current.OpCode)
-                    && !visited.Contains(current)
                     && jumpSourceToTargets.TryGetValue(current, out Instruction? next))
                 {
-                    visited.Add(current);
-                    if (visited.Contains(next)) break;
+                    // Null marks a visit in progress. Leave it in place on a
+                    // cycle so all paths into that cycle keep their own edges.
+                    if (!resolved.TryAdd(current, null)) break;
+                    path.Add(current);
                     current = next;
                 }
-                resolved[target] = current;
+                var destination = resolved.GetValueOrDefault(current, current);
+                foreach (var jump in path) resolved[jump] = destination;
             }
             return resolved;
         }

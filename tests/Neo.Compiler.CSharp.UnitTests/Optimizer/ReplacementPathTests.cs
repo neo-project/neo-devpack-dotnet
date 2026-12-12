@@ -156,6 +156,52 @@ public class ReplacementPathTests
         Assert.AreSame(d, map[d]);
     }
 
+    [TestMethod]
+    public void ThreadingSharedJumpSuffixesScalesWithInputLength()
+    {
+        long Measure(int count)
+        {
+            var graph = Parse([.. Chain(count), .. Bytes(OpCode.PUSH7, OpCode.RET)]);
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            graph.NormalizeJumps(false, false);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+            var output = graph.Emit().Item1.Script.AsMemory().ToArray();
+            var emitted = new Script(output, true);
+            int offset = 0;
+            for (int i = 0; i < count; i++)
+            {
+                var jump = emitted.GetInstruction(offset);
+                int delta = jump.OpCode == OpCode.JMP_L ? jump.TokenI32 : jump.TokenI8;
+                Assert.AreEqual(output.Length - 2, offset + delta);
+                offset += jump.Size;
+            }
+            Assert.AreSequenceEqual(new[] { "Integer:7" }, Run(output).Stack);
+            TestContext.WriteLine($"METRIC Thread {count} allocated {allocated} bytes");
+            return allocated;
+        }
+
+        Measure(16);
+        long small = Measure(256);
+        long large = Measure(1024);
+        Assert.IsTrue(large < small * 8, $"Allocated {large} bytes vs {small} bytes");
+    }
+
+    [TestMethod]
+    [Timeout(5000)]
+    public void ThreadingPreservesCyclesAndTheirIncomingEdges()
+    {
+        // A three-node cycle has no terminal instruction. Redirecting each
+        // edge to the previous node would reverse it on every iteration.
+        byte[] script = [(byte)OpCode.PUSHA, 10, 0, 0, 0, (byte)OpCode.DROP,
+            (byte)OpCode.PUSHT, (byte)OpCode.JMPIF, 5, (byte)OpCode.RET,
+            .. Chain(3), (byte)OpCode.JMP, 252, (byte)OpCode.JMP, 0, (byte)OpCode.RET];
+        var graph = Parse(script);
+        graph.NormalizeJumps(false, false);
+        Assert.AreSequenceEqual(script, graph.Emit().Item1.Script.AsMemory().ToArray());
+        graph.NormalizeJumps(false, false);
+        Assert.AreSequenceEqual(script, graph.Emit().Item1.Script.AsMemory().ToArray());
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };
