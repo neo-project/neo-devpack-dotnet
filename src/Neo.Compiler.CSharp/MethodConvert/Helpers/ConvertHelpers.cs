@@ -62,12 +62,9 @@ internal partial class MethodConvert
 
         // Captures need the callee's registration and parameter initialization before
         // any branch runs. Reusing the caller's slots across expansions loses writes.
-        if (syntax.DescendantNodes().OfType<AnonymousFunctionExpressionSyntax>().Any())
-        {
-            SyntaxNode? body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody?.Expression;
-            if (body is not null && (syntax.SyntaxTree != model.SyntaxTree || !model.AnalyzeDataFlow(body).Captured.IsEmpty))
-                return false;
-        }
+        if (syntax.DescendantNodes().OfType<AnonymousFunctionExpressionSyntax>().Any(lambda =>
+            lambda.SyntaxTree != model.SyntaxTree || !model.AnalyzeDataFlow((SyntaxNode)lambda).CapturedInside.IsEmpty))
+            return false;
 
         IReadOnlyList<SyntaxNode>? inlineArguments = GetInlineArguments(symbol, inlineSymbol, instanceExpression, arguments);
         if (inlineArguments is null && inlineSymbol.Parameters.Length > 0)

@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Numerics;
 
 namespace Neo.Compiler.CSharp.UnitTests;
@@ -92,6 +93,56 @@ public class UnitTest_InlineCaptures
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
         var contract = new TestEngine(true).Deploy<ParameterContract>(context.CreateExecutable(), context.CreateManifest());
         Assert.AreEqual(8, contract.Parameter());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void HelpersWithNonCapturingLambdasWorkAcrossFiles(bool separateFile)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class Contract : SmartContract
+            {
+                public static int Sum(int a, int b) => Helpers.AddOne(a) + Helpers.AddOne(b);
+            }
+            """;
+        const string helper = """
+            public static class Helpers
+            {
+                [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+                public static int AddOne(int x)
+                {
+                    System.Func<int, int> add = n => n + 1;
+                    return add(x);
+                }
+            }
+            """;
+
+        var directory = Directory.CreateTempSubdirectory();
+        CompilationContext context;
+        try
+        {
+            var mainPath = Path.Combine(directory.FullName, "Contract.cs");
+            var helperPath = Path.Combine(directory.FullName, "Helpers.cs");
+            File.WriteAllText(mainPath, separateFile ? source : source + Environment.NewLine + helper);
+            if (separateFile)
+                File.WriteAllText(helperPath, helper);
+
+            var engine = new CompilationEngine(TestHelper.CreateDefaultOptions());
+            var references = TestHelper.CompilerReferences.Value;
+            var contexts = engine.Compile(separateFile ? [mainPath, helperPath] : [mainPath], references.All, references.Framework);
+            Assert.AreEqual(1, contexts.Count);
+            context = contexts[0];
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<CaptureContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(9, contract.Sum(3, 4));
     }
 
     public abstract class CaptureContract(SmartContractInitialize initialize) : SmartContract.Testing.SmartContract(initialize)
