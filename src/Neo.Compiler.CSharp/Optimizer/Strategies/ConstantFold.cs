@@ -42,7 +42,7 @@ namespace Neo.Optimizer
     /// Folding is skipped when a jump or exception-handler entry point targets the operand
     /// or the operation itself, because such a path would observe only part of the pattern.
     /// </remarks>
-    public static class ConstantFold
+    public static partial class ConstantFold
     {
         private static readonly HashSet<OpCode> NumericPushOpCodes = new()
         {
@@ -82,6 +82,7 @@ namespace Neo.Optimizer
                 oldContractCoverage.jumpTargetToSources);
             System.Collections.Specialized.OrderedDictionary simplifiedInstructionsToAddress = new();
             Dictionary<int, int> oldSequencePointAddressToNew = new();
+            var leafCalls = FindLeafCalls(contractInBasicBlocks);
             int currentAddress = 0;
             foreach ((int oldStartAddr, List<VmInstruction> basicBlock) in contractInBasicBlocks.sortedListInstructions)
             {
@@ -92,7 +93,16 @@ namespace Neo.Optimizer
 
                     VmInstruction? folded = null;
                     int consumed = 1;
-                    if (index + 2 < basicBlock.Count)
+                    if (leafCalls.TryGetValue(current, out var leaf))
+                    {
+                        folded = leaf.Result;
+                        consumed = leaf.Consumed;
+                        var call = basicBlock[index + consumed - 1];
+                        if (jumpSourceToTargets.Remove(call, out var callee) &&
+                            jumpTargetToSources.TryGetValue(callee, out var sources))
+                            sources.Remove(call);
+                    }
+                    else if (index + 2 < basicBlock.Count)
                     {
                         VmInstruction second = basicBlock[index + 1];
                         VmInstruction third = basicBlock[index + 2];
