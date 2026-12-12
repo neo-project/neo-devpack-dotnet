@@ -99,6 +99,18 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 - Removes unused exception handlers
 - Eliminates unreachable branches
 
+#### Conditional propagation through locals
+
+Before folding conditional jumps, the optimizer summarizes each block using
+entry parameters, literal truth values and local copies. A copy binds to the
+value at the time of the load. A join keeps a fact only when all executable
+incoming edges agree. Newly reachable edges and loop back edges can invalidate
+facts, so the optimizer waits for the worklist to settle before rewriting.
+
+The analysis only replaces local loads used directly by boolean branches.
+It never substitutes a boolean for an integer in data uses. Method entries,
+handler targets and continuations after a possible finally start without facts.
+
 ### 4. Miscellaneous Optimizations (`Miscellaneous.cs`)
 
 **Purpose**: Various small optimizations that don't fit other categories.
