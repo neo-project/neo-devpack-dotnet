@@ -88,9 +88,7 @@ internal partial class MethodConvert
 
         // A delegate is currently just a code pointer. It cannot carry the values
         // from the activation that created it when it leaves that activation.
-        SyntaxNode value = expression;
-        while (value.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-            value = value.Parent;
+        SyntaxNode value = FollowForwardedCapture(model, expression);
 
         ISymbol? local = value.Parent switch
         {

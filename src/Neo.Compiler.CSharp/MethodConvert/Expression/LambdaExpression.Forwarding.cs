@@ -1,0 +1,92 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// LambdaExpression.Forwarding.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Neo.Compiler;
+
+internal partial class MethodConvert
+{
+    // A helper that returns its callback passes the lifetime decision to the
+    // caller. Validate the use of the returned value just like the lambda itself.
+    private static SyntaxNode FollowForwardedCapture(SemanticModel model, LambdaExpressionSyntax expression)
+    {
+        SyntaxNode value = expression;
+        while (true)
+        {
+            while (value.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+                value = value.Parent;
+
+            if (value.Parent is not ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument ||
+                model.GetOperation(argument) is not IArgumentOperation { Parameter: { } parameter } ||
+                !ReturnsCallback(model.Compilation, parameter, new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default)))
+                return value;
+
+            value = call;
+        }
+    }
+
+    private static bool ReturnsCallback(Compilation compilation, IParameterSymbol parameter, HashSet<IParameterSymbol> path)
+    {
+        if (parameter.ContainingSymbol is not IMethodSymbol method || method.ReturnsVoid || method.ReturnType.IsValueType ||
+            !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly))
+            return false;
+
+        parameter = parameter.OriginalDefinition;
+        if (!path.Add(parameter))
+            return false;
+        try
+        {
+            foreach (var reference in method.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax() is not MethodDeclarationSyntax declaration)
+                    continue;
+
+                var model = compilation.GetSemanticModel(declaration.SyntaxTree);
+                if (model.GetOperation(declaration) is { } body && ReturnsValue(body))
+                    return true;
+            }
+            return false;
+        }
+        finally
+        {
+            path.Remove(parameter);
+        }
+
+        // Both expression bodies and explicit return statements have a return
+        // operation. Returns in nested functions belong to a different call.
+        bool ReturnsValue(IOperation operation) => operation switch
+        {
+            IReturnOperation result => Forwards(result.ReturnedValue),
+            IAnonymousFunctionOperation or ILocalFunctionOperation => false,
+            _ => operation.ChildOperations.Any(ReturnsValue)
+        };
+
+        bool Forwards(IOperation? value) => value switch
+        {
+            ILocalReferenceOperation local when local.Local.DeclaringSyntaxReferences.FirstOrDefault() is { } declaration &&
+                local.SemanticModel?.GetOperation(declaration.GetSyntax()) is IVariableDeclaratorOperation variable
+                => Forwards(variable.Initializer?.Value),
+            IParameterReferenceOperation p => SymbolEqualityComparer.Default.Equals(p.Parameter, parameter),
+            IConversionOperation conversion when !conversion.Conversion.IsUserDefined => Forwards(conversion.Operand),
+            IParenthesizedOperation parentheses => Forwards(parentheses.Operand),
+            IConditionalOperation conditional => Forwards(conditional.WhenTrue) || Forwards(conditional.WhenFalse),
+            ICoalesceOperation coalesce => Forwards(coalesce.Value) || Forwards(coalesce.WhenNull),
+            IInvocationOperation call => call.Arguments.Any(a => a.Parameter is not null && Forwards(a.Value) &&
+                ReturnsCallback(compilation, a.Parameter, path)),
+            _ => false
+        };
+    }
+}
