@@ -148,6 +148,30 @@ namespace Neo.Optimizer
             return blocks;
         }
 
+        public void EliminateCommonSubexpressions()
+        {
+            var matches = LocalValueNumbering.FindReplacements(BuildStructuralBlocks());
+            if (matches.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = 0; i < instructions.Count;)
+            {
+                if (!matches.TryGetValue(instructions[i], out var match))
+                {
+                    next.Add(instructions[i++]);
+                    continue;
+                }
+
+                // Taking the outer span also consumes any nested matches.
+                var copy = CreateInstruction(match.Code);
+                next.Add(copy);
+                for (int j = 0; j < match.Length; j++)
+                    replacements.Add(instructions[i++], copy);
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         public void ApplyConstantConditionalJumps()
         {
             bool changed;
