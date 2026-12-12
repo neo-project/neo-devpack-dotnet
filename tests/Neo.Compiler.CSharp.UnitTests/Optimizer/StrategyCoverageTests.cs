@@ -26,6 +26,37 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
     public class StrategyCoverageTests
     {
         [TestMethod]
+        public void Peephole_UsesByteOffsetsAcrossManyBlocksAndPreservesEntryPoints()
+        {
+            // The first ADD is a jump target and the second is an ABI entry.
+            List<byte> script = [(byte)OpCode.JMPIF, 4,
+                (byte)OpCode.PUSHINT8, 1, (byte)OpCode.ADD,
+                (byte)OpCode.PUSH1, (byte)OpCode.ADD, (byte)OpCode.RET];
+            List<byte> expected = [.. script];
+            for (int i = 0; i < 1024; i++)
+            {
+                script.AddRange([(byte)OpCode.PUSHINT16, 1, 0, (byte)OpCode.ADD, (byte)OpCode.RET]);
+                expected.AddRange([(byte)OpCode.INC, (byte)OpCode.NOP, (byte)OpCode.NOP, (byte)OpCode.NOP, (byte)OpCode.RET]);
+            }
+            // Flush the last block even when there is no explicit terminator.
+            script.AddRange([(byte)OpCode.PUSH1, (byte)OpCode.SUB]);
+            expected.AddRange([(byte)OpCode.DEC, (byte)OpCode.NOP]);
+
+            var nef = Peephole.Rewrite(CreateNefFile(script.ToArray()), CreateManifest(0, 6), PeepholeRule.UseIncDec);
+            Assert.AreSequenceEqual(expected.ToArray(), nef.Script.AsMemory().ToArray());
+            Assert.AreEqual(NefFile.ComputeChecksum(nef), nef.CheckSum);
+        }
+
+        [TestMethod]
+        public void Peephole_PreservesHandlerEntries()
+        {
+            byte[] script = [(byte)OpCode.TRY, 4, 6, (byte)OpCode.PUSH1, (byte)OpCode.ADD,
+                (byte)OpCode.PUSH1, (byte)OpCode.SUB, (byte)OpCode.RET];
+            var nef = Peephole.Rewrite(CreateNefFile(script), CreateManifest(), PeepholeRule.UseIncDec);
+            Assert.AreSequenceEqual(script, nef.Script.AsMemory().ToArray());
+        }
+
+        [TestMethod]
         public void UseIsNull_RewritesEqualityWithNull()
         {
             var (optimizedNef, _, _) = Strategies.ApplyPeephole(
