@@ -356,8 +356,8 @@ internal partial class MethodConvert
                 methodConvert.AccessSlot(OpCode.STLOC, slot);
                 return slot;
             case SpecialType.System_Object:
-                methodConvert.ConvertObjectToString(model, ExtractExpression(argument));
-                methodConvert.CoalesceNullStringToEmpty(model);
+                var nullable = methodConvert.ConvertObjectToString(model, ExtractExpression(argument));
+                if (nullable) methodConvert.CoalesceNullStringToEmpty(model);
                 slot = methodConvert.AddAnonymousVariable();
                 methodConvert.AccessSlot(OpCode.STLOC, slot);
                 return slot;
