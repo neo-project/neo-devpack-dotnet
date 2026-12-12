@@ -27,17 +27,16 @@ internal static class LoopInvariants
         Dictionary<Instruction, HashSet<Instruction>> incoming, HashSet<Instruction> entries)
     {
         Dictionary<Instruction, Instruction> redirects = [];
-        // A supported body contains only forward edges up to the latch. Reject
-        // overlapping candidates so the region scans are disjoint.
-        int previousBackEdge = -1;
-        for (int end = 0; end < code.Count; end++)
+        // Nested candidates can revisit the same instructions and incoming
+        // edges. Limit total work even on deeply nested or overlapping regions.
+        long budget = 32L * code.Count;
+        for (int end = 0; end < code.Count && budget > 0; end++)
         {
-            if (!targets.TryGetValue(code[end], out var head)) continue;
+            if (!targets.TryGetValue(code[end], out var head) || !IsConditional(code[end].OpCode))
+                continue;
             int start = indices[head];
-            if (start > end) continue;
-            if (start > previousBackEdge && IsConditional(code[end].OpCode) && CanSkipAssignment(start, end))
+            if (CanSkipAssignment(start, end))
                 redirects.Add(code[end], code[start + 4]);
-            previousBackEdge = end;
         }
         return redirects;
 
@@ -52,18 +51,22 @@ internal static class LoopInvariants
             int right = Local(code[start + 1]);
             if (destination == left || destination == right) return false;
 
+            budget -= end - start + 1;
+            if (budget < 0) return false;
+
             // The header must dominate every internal instruction, including
             // the latch. A handler, call or ABI entry could bypass the store.
             for (int i = start + 1; i <= end; i++)
             {
                 if (entries.Contains(code[i])) return false;
                 if (!incoming.TryGetValue(code[i], out var sources)) continue;
+                if (i < start + 4) return false;
                 foreach (var source in sources)
-                    if (indices[source] < start + 4 || indices[source] >= i) return false;
+                    if (--budget < 0 || indices[source] < start + 4 || indices[source] > end) return false;
             }
 
-            // Propagate stack heights in topological order. Each join must
-            // agree on the height, and the latch must restore the entry height.
+            // Each instruction has one stack height. A nested back edge must
+            // agree with its already visited target, so no iteration is needed.
             int?[] heights = new int?[end - start + 1];
             heights[4] = 0;
             for (int i = start + 4; i <= end; i++)
@@ -78,7 +81,9 @@ internal static class LoopInvariants
                         depth -= op is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L ? 1 : 2;
                     if (i == end) return depth == 0;
                     int target = indices[targets[instruction]];
-                    if (target <= i || target > end || !Merge(target, depth)) return false;
+                    if (target < start + 4 || target > end || target == i) return false;
+                    if (target < i && (!conditional || depth != 0)) return false;
+                    if (!Merge(target, depth)) return false;
                     if (!conditional) continue;
                 }
                 else if (IsInput(instruction)) depth++;

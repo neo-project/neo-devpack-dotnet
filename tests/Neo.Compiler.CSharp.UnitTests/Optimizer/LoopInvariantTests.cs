@@ -178,7 +178,7 @@ public class LoopInvariantTests
     }
 
     [TestMethod]
-    public void RejectsMultipleEntriesUnequalDepthsNestedCyclesAndConditionalWrites()
+    public void RejectsMultipleEntriesUnequalDepthsHeaderReentryAndConditionalWrites()
     {
         foreach (var (index, value) in new (int, byte)[]
         {
@@ -219,6 +219,84 @@ public class LoopInvariantTests
             Assert.AreSequenceEqual(new[] { live ? "Integer:24" : "Integer:21" }, Run(optimized).Stack);
             Assert.AreSequenceEqual(Run(script).Stack, Run(optimized).Stack);
         }
+    }
+
+    private static byte[] Nested(OpCode outer, OpCode inner) =>
+    [
+        .. Bytes(OpCode.PUSH3, OpCode.PUSH7, OpCode.INITSLOT), 4, 2,
+        .. Bytes(outer, OpCode.STLOC1, OpCode.LDARG0, OpCode.LDARG1, OpCode.MUL, OpCode.STLOC0),
+        .. Bytes(inner, OpCode.STLOC3, OpCode.LDARG0, OpCode.LDARG1, OpCode.SUB, OpCode.STLOC2),
+        .. Bytes(OpCode.LDLOC3, OpCode.DEC, OpCode.DUP, OpCode.STLOC3, OpCode.JMPIF), 248,
+        .. Bytes(OpCode.LDLOC1, OpCode.DEC, OpCode.DUP, OpCode.STLOC1, OpCode.JMPIF), 236,
+        .. Bytes(OpCode.LDLOC0, OpCode.LDLOC2, OpCode.ADD, OpCode.RET)
+    ];
+
+    [TestMethod]
+    public void NestedLoopsSkipOnlyTheirOwnAssignment()
+    {
+        foreach (var (outer, inner) in new[]
+        {
+            (OpCode.PUSH1, OpCode.PUSH1), (OpCode.PUSH4, OpCode.PUSH1),
+            (OpCode.PUSH1, OpCode.PUSH3), (OpCode.PUSH4, OpCode.PUSH3)
+        })
+        {
+            var script = Nested(outer, inner);
+            var expected = script.ToArray();
+            expected[22] = 252;
+            expected[28] = 240;
+            var output = Hoist(script);
+            Assert.AreSequenceEqual(expected, output);
+            Assert.AreSequenceEqual(output, Hoist(output));
+            Assert.AreSequenceEqual(new[] { "Integer:25" }, Run(output).Stack);
+            var engine = new TestEngine(true);
+            engine.Execute(new Script(script));
+            long before = engine.FeeConsumed.Value;
+            engine.Execute(new Script(output));
+            TestContext.WriteLine($"METRIC Nested {outer} x {inner} {before} -> {engine.FeeConsumed.Value} datoshi");
+            if (outer == OpCode.PUSH1 && inner == OpCode.PUSH1) Assert.AreEqual(before, engine.FeeConsumed.Value);
+            else Assert.IsTrue(engine.FeeConsumed.Value < before);
+
+            var graph = Parse(script);
+            var (nef, _, _) = Neo.Optimizer.Optimizer.Optimize(graph.Nef, graph.Manifest);
+            var result = nef.Script.AsMemory().ToArray();
+            Assert.AreEqual(VMState.HALT, Run(result).State);
+            Assert.AreSequenceEqual(Run(script).Stack, Run(result).Stack);
+            Assert.AreEqual(NefFile.ComputeChecksum(nef), nef.CheckSum);
+        }
+    }
+
+    [TestMethod]
+    public void InnerLoopMayDependOnOuterCounterButCannotOverwriteOuterResult()
+    {
+        var script = Nested(OpCode.PUSH4, OpCode.PUSH3);
+        script[13] = (byte)OpCode.LDLOC1;
+        var output = Hoist(script);
+        Assert.AreEqual(252, output[22]);
+        Assert.AreEqual(240, output[28]);
+        Assert.AreSequenceEqual(new[] { "Integer:19" }, Run(output).Stack);
+        Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+
+        script[16] = (byte)OpCode.STLOC0;
+        script[30] = (byte)OpCode.LDLOC0;
+        output = Hoist(script);
+        Assert.AreEqual(252, output[22]);
+        Assert.AreEqual(236, output[28]);
+        Assert.AreSequenceEqual(Run(script).Stack, Run(output).Stack);
+    }
+
+    [TestMethod]
+    public void InnerEdgesMustRespectEntryAndStackDepth()
+    {
+        foreach (byte offset in new byte[] { 0, 249, 247, 243, 244 })
+        {
+            var script = Nested(OpCode.PUSH4, OpCode.PUSH3);
+            script[22] = offset;
+            Assert.AreSequenceEqual(script, Hoist(script), $"Back edge {offset}");
+        }
+        var entry = Nested(OpCode.PUSH4, OpCode.PUSH3);
+        Assert.AreSequenceEqual(entry, Hoist(entry, 0, 17));
+        entry[21] = (byte)OpCode.JMP;
+        Assert.AreSequenceEqual(entry, Hoist(entry));
     }
 
     private static ScriptGraph Parse(byte[] script, params int[] entries)
