@@ -107,6 +107,7 @@ internal partial class MethodConvert
     /// </summary>
     private void ConvertDefaultValueForType(SemanticModel model, ExpressionSyntax expression, ITypeSymbol type)
     {
+        type = ResolveTypeParameters(model, type);
         switch (type.SpecialType)
         {
             case SpecialType.System_Boolean:

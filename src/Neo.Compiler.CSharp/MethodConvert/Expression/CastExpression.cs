@@ -45,8 +45,10 @@ internal partial class MethodConvert
     /// <seealso href="https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/type-testing-and-cast#cast-expression">Cast expression</seealso>
     private void ConvertCastExpression(SemanticModel model, CastExpressionSyntax expression)
     {
-        ITypeSymbol sType = model.GetTypeInfo(expression.Expression).Type!;
-        ITypeSymbol tType = model.GetTypeInfo(expression.Type).Type!;
+        ITypeSymbol? rawSourceType = model.GetTypeInfo(expression.Expression).Type;
+        ITypeSymbol rawTargetType = model.GetTypeInfo(expression.Type).Type!;
+        ITypeSymbol? sType = rawSourceType is null ? null : ResolveTypeParameters(model, rawSourceType);
+        ITypeSymbol tType = ResolveTypeParameters(model, rawTargetType);
 
         // (Func<int, int>)(x => x + 1) and (Func<int, int>)Method create a delegate exactly like
         // assigning the lambda or method group to a delegate variable; the operand has no type.
@@ -56,11 +58,11 @@ internal partial class MethodConvert
             return;
         }
 
-        if (IsByteArrayToByteStringCast(sType, tType) && TryConvertConstantByteArrayToByteString(model, expression.Expression))
+        if (sType is not null && IsByteArrayToByteStringCast(sType, tType) && TryConvertConstantByteArrayToByteString(model, expression.Expression))
             return;
 
         IMethodSymbol? method = model.GetSymbolInfo(expression).Symbol as IMethodSymbol
-            ?? (sType is not null ? model.ClassifyConversion(expression.Expression, tType).MethodSymbol : null);
+            ?? (rawSourceType is not null ? model.ClassifyConversion(expression.Expression, rawTargetType).MethodSymbol : null);
         if (method is not null)
         {
             ConvertMethodBackedCast(model, expression.Expression, sType, tType, method);
@@ -79,10 +81,14 @@ internal partial class MethodConvert
 
         ConvertExpression(model, expression.Expression);
 
-        var castConversion = model.ClassifyConversion(expression.Expression, tType);
-        if (sType is not null && sType.IsStructArray() && castConversion.IsBoxing)
+        var castConversion = model.ClassifyConversion(expression.Expression, rawTargetType);
+        bool genericBoxing = rawSourceType is ITypeParameterSymbol && sType is not null &&
+            sType.IsStructArray() && tType.SpecialType == SpecialType.System_Object;
+        bool genericUnboxing = rawTargetType is ITypeParameterSymbol && tType.IsStructArray() &&
+            sType?.SpecialType == SpecialType.System_Object;
+        if (sType is not null && sType.IsStructArray() && (castConversion.IsBoxing || genericBoxing))
             CopyStructValue(sType);
-        else if (castConversion.IsUnboxing)
+        else if (castConversion.IsUnboxing || genericUnboxing)
         {
             // Unboxing produces a value copy in C#, so a mutating receiver such as
             // ((Point)boxed).SetX(99) must not write through to the boxed instance. Copy at the
@@ -111,6 +117,7 @@ internal partial class MethodConvert
             }
         }
 
+        bool nullableTarget = IsNullableValueType(tType);
         sType = GetNonNullableValueType(sType!);
         tType = GetNonNullableValueType(tType);
         if (sType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } sEnum)
@@ -118,7 +125,7 @@ internal partial class MethodConvert
         if (tType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } tEnum)
             tType = tEnum.EnumUnderlyingType;
         if (sType.SpecialType == SpecialType.System_Object)
-            GuardObjectCast(tType, IsNullableValueType(model.GetTypeInfo(expression.Type).Type));
+            GuardObjectCast(tType, nullableTarget);
         switch ((sType.Name, tType.Name))
         {
             case ("ByteString", "ECPoint"):
