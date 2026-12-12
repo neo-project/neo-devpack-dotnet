@@ -70,6 +70,7 @@ nccs MyContract.csproj --optimize all          # All optimizations
 **Purpose**: Pattern-based local optimizations that replace inefficient instruction sequences with more efficient equivalents.
 
 **Key Optimizations**:
+- **Dead local stores** (`RemoveDeadLocalStores`) propagates liveness backwards across branches and loops with an unambiguous `INITSLOT` frame. It removes literal or in-range slot loads and their stores when the destination is overwritten before a read or dies at `RET`. At unknown exits and potential faults it assumes every slot may be read. Calls, arithmetic, allocations and field reads are never discarded by this rule.
 - **Push/drop removal** (`RemovePushDrop`): removes a stack-producing instruction whose result is immediately discarded by `DROP`
 - **Stack-operation fusion** (`StackOpFusion`): combines equivalent adjacent stack permutations such as `SWAP DROP -> NIP`
 - **Redundant DUP/DROP removal** (`RemoveDupDrop`): eliminates a `DUP` whose value is immediately dropped or overwritten
