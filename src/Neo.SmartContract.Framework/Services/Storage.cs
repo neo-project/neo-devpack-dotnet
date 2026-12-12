@@ -52,6 +52,12 @@ namespace Neo.SmartContract.Framework.Services
         public static extern ByteString? Get(StorageContext context, byte[] key);
 
         /// <summary>
+        /// Returns the value corresponding to the given one-byte key for Storage context
+        /// </summary>
+        public static ByteString? Get(StorageContext context, byte key)
+            => Get(context, (ByteString)new byte[] { key });
+
+        /// <summary>
         /// Returns the value corresponding to the given key for the current contract (faster: generates opcode directly)
         /// </summary>
         [Syscall("System.Storage.Local.Get")]
@@ -62,6 +68,12 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         [Syscall("System.Storage.Local.Get")]
         public static extern ByteString? Get(byte[] key);
+
+        /// <summary>
+        /// Returns the value corresponding to the given one-byte key for the current contract
+        /// </summary>
+        public static ByteString? Get(byte key)
+            => Get((ByteString)new byte[] { key });
 
         #endregion
 
@@ -128,6 +140,24 @@ namespace Neo.SmartContract.Framework.Services
         public static extern void Put(StorageContext context, byte[] key, BigInteger value);
 
         /// <summary>
+        /// Writes the key/value pair for the given Storage context using a one-byte key
+        /// </summary>
+        public static void Put(StorageContext context, byte key, ByteString value)
+            => Put(context, (ByteString)new byte[] { key }, value);
+
+        /// <summary>
+        /// Writes the key/value pair for the given Storage context using a one-byte key
+        /// </summary>
+        public static void Put(StorageContext context, byte key, byte[] value)
+            => Put(context, (ByteString)new byte[] { key }, (ByteString)value);
+
+        /// <summary>
+        /// Writes the key/value pair for the given Storage context using a one-byte key
+        /// </summary>
+        public static void Put(StorageContext context, byte key, BigInteger value)
+            => Put(context, (ByteString)new byte[] { key }, value);
+
+        /// <summary>
         /// Writes the key/value pair for the current contract (faster: generates opcode directly)
         /// <para>
         /// The execution will fail if:
@@ -182,6 +212,24 @@ namespace Neo.SmartContract.Framework.Services
         [Syscall("System.Storage.Local.Put")]
         public static extern void Put(byte[] key, BigInteger value);
 
+        /// <summary>
+        /// Writes the key/value pair for the current contract using a one-byte key
+        /// </summary>
+        public static void Put(byte key, ByteString value)
+            => Put((ByteString)new byte[] { key }, value);
+
+        /// <summary>
+        /// Writes the key/value pair for the current contract using a one-byte key
+        /// </summary>
+        public static void Put(byte key, byte[] value)
+            => Put((ByteString)new byte[] { key }, (ByteString)value);
+
+        /// <summary>
+        /// Writes the key/value pair for the current contract using a one-byte key
+        /// </summary>
+        public static void Put(byte key, BigInteger value)
+            => Put((ByteString)new byte[] { key }, value);
+
         #endregion
 
         #region Delete
@@ -205,6 +253,12 @@ namespace Neo.SmartContract.Framework.Services
         public static extern void Delete(StorageContext context, byte[] key);
 
         /// <summary>
+        /// Deletes the entry with the given one-byte key from the given Storage context
+        /// </summary>
+        public static void Delete(StorageContext context, byte key)
+            => Delete(context, (ByteString)new byte[] { key });
+
+        /// <summary>
         /// Deletes the entry from the current contract (faster: generates opcode directly)
         /// </summary>
         [Syscall("System.Storage.Local.Delete")]
@@ -215,6 +269,12 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         [Syscall("System.Storage.Local.Delete")]
         public static extern void Delete(byte[] key);
+
+        /// <summary>
+        /// Deletes the entry with the given one-byte key from the current contract
+        /// </summary>
+        public static void Delete(byte key)
+            => Delete((ByteString)new byte[] { key });
 
         #endregion
 

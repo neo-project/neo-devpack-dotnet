@@ -214,6 +214,11 @@ tracked; they replaced the former hardcoded `AssertGasConsumedCore` values. The 
 - `NEO_GAS_BASELINE_MODE=Off` disables the mechanism. External consumers of `Neo.SmartContract.Testing`
   are unaffected: it is off unless a test project opts in.
 
+`Ownable2StepTest` starts its tracking scope before deployment so its baseline includes `_deploy`
+and the native deployment fee, not just the ownership methods. It also tracks calls through
+native contract update, whose GAS includes the size-dependent update fee. Use an unfiltered
+framework test run to verify this baseline in `Verify` mode.
+
 A GAS increase is accepted by committing the regenerated baseline; reviewers see it in the diff and in the
 PR summary.
 
