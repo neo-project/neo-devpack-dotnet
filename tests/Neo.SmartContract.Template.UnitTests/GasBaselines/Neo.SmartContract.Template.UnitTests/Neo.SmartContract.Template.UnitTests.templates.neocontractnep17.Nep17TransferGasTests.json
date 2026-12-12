@@ -1,0 +1,5 @@
+{
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17TransferGasTests.TestSelfTransfer:full-balance-self-transfer": 1171261,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17TransferGasTests.TestSelfTransfer:partial-self-transfer": 1171261,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17TransferGasTests.TestSelfTransferToContract:full-balance-transfer-to-another-contract": 5610615
+}

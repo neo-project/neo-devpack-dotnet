@@ -14,7 +14,7 @@ and versions use [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Updated the Neo dependency to `v3.11.3`.
-- Reduced GAS consumption for NEP-17 self-transfers by skipping redundant balance updates.
+- Reduced GAS consumption for NEP-17 self-transfers by skipping redundant balance updates. In the Neo VM tests, partial self-transfers went from 3,543,747 to 1,171,261 datoshi (67% less), and full-balance self-transfers went from 5,543,837 to 1,171,261 datoshi (79% less). A full-balance transfer to another contract increased from 5,610,462 to 5,610,615 datoshi (+153).
 - Changes merged after `v3.10.1` are tracked here until the next release is published.
 
 ## [3.10.1] - 2026-07-23
