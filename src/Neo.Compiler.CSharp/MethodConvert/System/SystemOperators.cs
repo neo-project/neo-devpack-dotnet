@@ -19,6 +19,34 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
+
+    private void CatIfTopNotNull(SemanticModel model, ExpressionSyntax? operand)
+    {
+        if (operand is not null && model.GetConstantValue(operand) is { HasValue: true, Value: var value })
+        {
+            if (value is null)
+            {
+                Drop();
+            }
+            else
+            {
+                Cat();
+                ChangeType(VM.Types.StackItemType.ByteString);
+            }
+            return;
+        }
+
+        JumpTarget catTarget = new(), endTarget = new();
+        Dup();
+        IsNull();
+        JumpIfFalse(catTarget);
+        Drop();
+        JumpAlways(endTarget);
+        catTarget.Instruction = Cat();
+        ChangeType(VM.Types.StackItemType.ByteString);
+        endTarget.Instruction = Nop();
+    }
+
     /// <summary>
     /// Attempts to process system operators. Performs different processing operations based on the method symbol.
     /// </summary>
@@ -48,9 +76,7 @@ internal partial class MethodConvert
                 ConvertExpression(model, arguments[0]);
                 CoalesceNullStringToEmpty(model, arguments[0]);
                 ConvertExpression(model, arguments[1]);
-                CoalesceNullStringToEmpty(model, arguments[1]);
-                Cat();
-                ChangeType(VM.Types.StackItemType.ByteString);
+                CatIfTopNotNull(model, arguments[1]);
                 return true;
             //Handles cases of string concatenation operator (+), concatenating a string with an object.
             //Unsupported interpolation: object
@@ -58,9 +84,14 @@ internal partial class MethodConvert
                 ConvertExpression(model, arguments[0]);
                 CoalesceNullStringToEmpty(model, arguments[0]);
                 if (ConvertObjectToString(model, arguments[1]))
-                    CoalesceNullStringToEmpty(model, arguments[1]);
-                Cat();
-                ChangeType(VM.Types.StackItemType.ByteString);
+                {
+                    CatIfTopNotNull(model, arguments[1]);
+                }
+                else
+                {
+                    Cat();
+                    ChangeType(VM.Types.StackItemType.ByteString);
+                }
                 return true;
             //Handles cases of string concatenation operator (+), concatenating an object with a string.
             //Unsupported interpolation: object
@@ -68,9 +99,7 @@ internal partial class MethodConvert
                 if (ConvertObjectToString(model, arguments[0]))
                     CoalesceNullStringToEmpty(model, arguments[0]);
                 ConvertExpression(model, arguments[1]);
-                CoalesceNullStringToEmpty(model, arguments[1]);
-                Cat();
-                ChangeType(VM.Types.StackItemType.ByteString);
+                CatIfTopNotNull(model, arguments[1]);
                 return true;
             default:
                 return false;
