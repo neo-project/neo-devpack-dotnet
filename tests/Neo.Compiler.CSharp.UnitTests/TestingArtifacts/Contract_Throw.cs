@@ -18,7 +18,7 @@ public abstract class Contract_Throw(Neo.SmartContract.Testing.SmartContractInit
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKhXAQF4yhG4Jgd4EM4iKQwkUGxlYXNlIHN1cHBseSBhdCBsZWFzdCBvbmUgYXJndW1lbnQuOnBAVwEADARib29tcGg6VwIAQ3E7DAAMBGJvb21waDpwQ2kyBUUi+wwHY2F1Z2h0OmhK2CYFRQwAi9soPQJAVwIAQ3E7EQAMCWV4Y2VwdGlvbnBoOnBDaTIFRSL7DAdjYXVnaHQ6aErYJgVFDACL2yg9AkC94cCq").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAKhXAQF4yhG4Jgd4EM4iKQwkUGxlYXNlIHN1cHBseSBhdCBsZWFzdCBvbmUgYXJndW1lbnQuOnBAVwEADARib29tcGg6VwIAQ3E7DAAMBGJvb21waDpwQ2kyBUUi+wwHY2F1Z2h0OmhK2CYFRT0Hi9soPQJAVwIAQ3E7EQAMCWV4Y2VwdGlvbnBoOnBDaTIFRSL7DAdjYXVnaHQ6aErYJgVFPQeL2yg9AkD+x+jt").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -42,7 +42,7 @@ public abstract class Contract_Throw(Neo.SmartContract.Testing.SmartContractInit
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIAQ3E7EQAMCWV4Y2VwdGlvbnBoOnBDaTIFRSL7DAdjYXVnaHQ6aErYJgVFDACL2yg9AkA=
+    /// Script: VwIAQ3E7EQAMCWV4Y2VwdGlvbnBoOnBDaTIFRSL7DAdjYXVnaHQ6aErYJgVFPQeL2yg9AkA=
     /// INITSLOT 0200 [64 datoshi]
     /// DEPTH [2 datoshi]
     /// STLOC1 [2 datoshi]
@@ -63,7 +63,7 @@ public abstract class Contract_Throw(Neo.SmartContract.Testing.SmartContractInit
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// ENDTRY 07 [4 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// ENDTRY 02 [4 datoshi]
@@ -76,7 +76,7 @@ public abstract class Contract_Throw(Neo.SmartContract.Testing.SmartContractInit
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIAQ3E7DAAMBGJvb21waDpwQ2kyBUUi+wwHY2F1Z2h0OmhK2CYFRQwAi9soPQJA
+    /// Script: VwIAQ3E7DAAMBGJvb21waDpwQ2kyBUUi+wwHY2F1Z2h0OmhK2CYFRT0Hi9soPQJA
     /// INITSLOT 0200 [64 datoshi]
     /// DEPTH [2 datoshi]
     /// STLOC1 [2 datoshi]
@@ -97,7 +97,7 @@ public abstract class Contract_Throw(Neo.SmartContract.Testing.SmartContractInit
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// ENDTRY 07 [4 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// ENDTRY 02 [4 datoshi]
