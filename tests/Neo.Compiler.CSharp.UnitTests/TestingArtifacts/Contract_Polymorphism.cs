@@ -18,7 +18,7 @@ public abstract class Contract_Polymorphism(Neo.SmartContract.Testing.SmartContr
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP0vAlcAA3l6nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAEMCXRlc3RGaW5hbEBXAAF4NChK2CYFRQwAeDQoStgmBUUMAIvbKErYJgVFDAAMBS50ZXN0i9soQFcAAQwEdGVzdEBXAAF4NBVK2CYFRQwADAYudGVzdDKL2yhAVwABDAViYXNlMkBXAAF4NCBK2CYFRQwADBFvdmVycmlkZW5BYnN0cmFjdIvbKEBXAAEMDGFic3RyYWN0VGVzdEBXAAN5eqBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwADeXqfSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFcAA3p5eDWaAAAAeXqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3pKyhEyDwH/AJFKAH8yBgEAAZ95SsoRMg8B/wCRSgB/MgYBAAGfeDVg////nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAN6eXg1Q/7//0BWAwsKwP7//wopAAAAE8BgCr7+//8KX/7//wpL/v//E8BhCwqg/v//CgkAAAATwGJAVwABDARiYXNlQFgRwCP//f//WRHAIx/+//9ZEcAjJv7//1kRwCN4/v//WhHAI6b+//9ZEcAj7v7//0Bof5Ot").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP0vAlcAA3l6nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAEMCXRlc3RGaW5hbEBXAAF4NChK2CYFRQwAeDQoStgmBUUiBYvbKErYJgVFDAAMBS50ZXN0i9soQFcAAQwEdGVzdEBXAAF4NBVK2CYFRQwADAYudGVzdDKL2yhAVwABDAViYXNlMkBXAAF4NCBK2CYFRQwADBFvdmVycmlkZW5BYnN0cmFjdIvbKEBXAAEMDGFic3RyYWN0VGVzdEBXAAN5eqBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AVwADeXqfSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFcAA3p5eDWaAAAAeXqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3pKyhEyDwH/AJFKAH8yBgEAAZ95SsoRMg8B/wCRSgB/MgYBAAGfeDVg////nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAN6eXg1Q/7//0BWAwsKwP7//wopAAAAE8BgCr7+//8KX/7//wpL/v//E8BhCwqg/v//CgkAAAATwGJAVwABDARiYXNlQFgRwCP//f//WRHAIx/+//9ZEcAjJv7//1kRwCN4/v//WhHAI6b+//9ZEcAj7v7//0AlWcdn").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -190,7 +190,7 @@ public abstract class Contract_Polymorphism(Neo.SmartContract.Testing.SmartContr
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwABeDQoStgmBUUMAHg0KErYJgVFDACL2yhK2CYFRQwADAUudGVzdIvbKEA=
+    /// Script: VwABeDQoStgmBUUMAHg0KErYJgVFIgWL2yhK2CYFRQwADAUudGVzdIvbKEA=
     /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// CALL 28 [512 datoshi]
@@ -205,7 +205,7 @@ public abstract class Contract_Polymorphism(Neo.SmartContract.Testing.SmartContr
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]

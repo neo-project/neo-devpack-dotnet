@@ -370,9 +370,14 @@ internal partial class MethodConvert
         {
             CoalesceNullStringToEmpty(model, null);
             if (ConvertObjectToString(model, right))
-                CoalesceNullStringToEmpty(model, right);
-            Cat();
-            ChangeType(VM.Types.StackItemType.ByteString);
+            {
+                CatIfTopNotNull(model, right);
+            }
+            else
+            {
+                Cat();
+                ChangeType(VM.Types.StackItemType.ByteString);
+            }
             return;
         }
 
