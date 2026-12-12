@@ -14,6 +14,7 @@ and versions use [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Updated the Neo dependency to `v3.11.3`.
+- Reduced GAS consumption for NEP-17 self-transfers by skipping redundant balance updates.
 - Changes merged after `v3.10.1` are tracked here until the next release is published.
 
 ## [3.10.1] - 2026-07-23

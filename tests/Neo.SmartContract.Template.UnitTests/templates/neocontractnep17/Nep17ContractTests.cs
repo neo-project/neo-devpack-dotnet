@@ -10,12 +10,15 @@
 // modifications are permitted.
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Moq;
 using Neo.Extensions;
+using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Exceptions;
 using Neo.SmartContract.Testing.InvalidTypes;
 using System.Numerics;
 using Neo.SmartContract.Testing.TestingStandards;
+using Neo.VM.Types;
 
 namespace Neo.SmartContract.Template.UnitTests.templates.neocontractnep17
 {
@@ -77,6 +80,93 @@ namespace Neo.SmartContract.Template.UnitTests.templates.neocontractnep17
             AssertGasConsumedCore(507051);
 
             Assert.AreEqual(0, Contract.TotalSupply);
+        }
+
+        [TestMethod]
+        public void TestSelfTransfer()
+        {
+            Engine.SetTransactionSigners(Alice);
+            Contract.Mint(Alice.Account, 10);
+            AssertTransferEvent(null, Alice.Account, 10);
+
+            Assert.IsTrue(Contract.Transfer(Alice.Account, Alice.Account, 3));
+            AssertGasConsumedCore(1171261);
+            AssertTransferEvent(Alice.Account, Alice.Account, 3);
+            Assert.AreEqual(10, Contract.BalanceOf(Alice.Account));
+
+            Assert.IsTrue(Contract.Transfer(Alice.Account, Alice.Account, 10));
+            AssertGasConsumedCore(1171261);
+            AssertTransferEvent(Alice.Account, Alice.Account, 10);
+            Assert.AreEqual(10, Contract.BalanceOf(Alice.Account));
+
+            Assert.IsFalse(Contract.Transfer(Alice.Account, Alice.Account, 11));
+            AssertNoTransferEvent();
+
+            Engine.SetTransactionSigners(Bob);
+            Assert.IsFalse(Contract.Transfer(Alice.Account, Alice.Account, 1));
+            Assert.IsFalse(Contract.Transfer(Alice.Account, Alice.Account, 0));
+            Assert.IsFalse(Contract.Transfer(Bob.Account, Bob.Account, 1));
+            AssertNoTransferEvent();
+
+            Assert.IsTrue(Contract.Transfer(Bob.Account, Bob.Account, 0));
+            AssertTransferEvent(Bob.Account, Bob.Account, 0);
+            Assert.AreEqual(0, Contract.BalanceOf(Bob.Account));
+            Assert.AreEqual(10, Contract.BalanceOf(Alice.Account));
+            Assert.AreEqual(10, Contract.TotalSupply);
+        }
+
+        [TestMethod]
+        public void TestSelfTransferToContract()
+        {
+            Engine.SetTransactionSigners(Alice);
+            Contract.Mint(Alice.Account, 10);
+            AssertTransferEvent(null, Alice.Account, 10);
+
+            var manifest = ContractManifest.Parse(Manifest.ToJson().ToString());
+            manifest.Name = "Nep17PaymentReceiver";
+            manifest.Abi.Methods =
+            [
+                new()
+                {
+                    Name = "onNEP17Payment",
+                    ReturnType = ContractParameterType.Void,
+                    Parameters =
+                    [
+                        new() { Name = "from", Type = ContractParameterType.Hash160 },
+                        new() { Name = "amount", Type = ContractParameterType.Integer },
+                        new() { Name = "data", Type = ContractParameterType.Any }
+                    ]
+                }
+            ];
+
+            var callbacks = new List<(UInt160? From, BigInteger? Amount, string? Data)>();
+            var receiver = Engine.Deploy<onNEP17PaymentContract>(NefFile, manifest, null, mock => mock
+                .Setup(contract => contract.onNEP17Payment(It.IsAny<UInt160>(), It.IsAny<BigInteger?>(), It.IsAny<object>()))
+                .Callback<UInt160?, BigInteger?, object?>((from, amount, data) =>
+                    callbacks.Add((from, amount, ((ByteString)data!).GetString()))));
+
+            Assert.IsTrue(Contract.Transfer(Alice.Account, receiver.Hash, 10, "regular"));
+            AssertGasConsumedCore(5610615);
+            AssertTransferEvent(Alice.Account, receiver.Hash, 10);
+            Assert.AreEqual(0, Contract.BalanceOf(Alice.Account));
+            Assert.AreEqual(10, Contract.BalanceOf(receiver.Hash));
+
+            Engine.SetTransactionSigners(receiver.Hash);
+            Assert.IsFalse(Contract.Transfer(receiver.Hash, receiver.Hash, 11, "insufficient"));
+            AssertNoTransferEvent();
+            Assert.IsTrue(Contract.Transfer(receiver.Hash, receiver.Hash, 10, "self"));
+            AssertTransferEvent(receiver.Hash, receiver.Hash, 10);
+            Assert.IsTrue(Contract.Transfer(receiver.Hash, receiver.Hash, 0, "zero"));
+            AssertTransferEvent(receiver.Hash, receiver.Hash, 0);
+            Assert.AreEqual(10, Contract.BalanceOf(receiver.Hash));
+            Assert.AreEqual(10, Contract.TotalSupply);
+
+            CollectionAssert.AreEqual(new (UInt160? From, BigInteger? Amount, string? Data)[]
+            {
+                (Alice.Account, 10, "regular"),
+                (receiver.Hash, 10, "self"),
+                (receiver.Hash, 0, "zero")
+            }, callbacks);
         }
 
         [TestMethod]
