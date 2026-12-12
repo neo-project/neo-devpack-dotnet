@@ -197,7 +197,7 @@ The Compiler, Framework and Template unit test projects own their baselines unde
 In the Template project the NEP-11 and NEP-17 template tests (including their inherited standard tests) are
 tracked; they replaced the former hardcoded `AssertGasConsumedCore` values. The project declares the `Neo.GasBaselines.Directory` and
 `Neo.GasBaselines.Mode` assembly metadata in its `.csproj`. Its `[AssemblyCleanup]` calls
-`GasTrackingSession.Finish` once for the assembly.
+`GasTrackingSession.Finish` once for the assembly and still runs coverage reporting and merging if GAS verification fails.
 
 - **Locally**, a normal `dotnet test` rewrites the committed JSON files in the source tree when the
   assembly finishes (`NEO_GAS_BASELINE_MODE=Update`, set through assembly metadata). Review and commit the

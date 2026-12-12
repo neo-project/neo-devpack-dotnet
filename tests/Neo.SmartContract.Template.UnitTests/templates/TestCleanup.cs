@@ -30,9 +30,15 @@ namespace Neo.SmartContract.Template.UnitTests.templates
         [AssemblyCleanup]
         public static void EnsureCoverage()
         {
-            GasTrackingSession.Finish(Assembly.GetExecutingAssembly());
-
-            EnsureCoverageInternal(Assembly.GetExecutingAssembly(), CachedContracts.Select(u => (u.Key, u.Value.DbgInfo)));
+            var assembly = Assembly.GetExecutingAssembly();
+            try
+            {
+                GasTrackingSession.Finish(assembly);
+            }
+            finally
+            {
+                EnsureCoverageInternal(assembly, CachedContracts.Select(u => (u.Key, u.Value.DbgInfo)));
+            }
         }
 
         [TestMethod]
