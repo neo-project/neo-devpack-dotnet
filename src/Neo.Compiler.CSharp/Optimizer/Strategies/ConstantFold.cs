@@ -108,6 +108,10 @@ namespace Neo.Optimizer
                         if (IsSafeToRemove(second, jumpTargetToSources, trySourceToTargets))
                         {
                             folded = TryFoldUnary(current, second);
+                            if (folded is null && second.OpCode is OpCode.MUL or OpCode.DIV or OpCode.XOR
+                                && TryGetPushedInteger(current, out var value) && value == BigInteger.MinusOne
+                                && !manifest.Abi.Methods.Any(m => m.Offset == oldAddr + current.Size))
+                                folded = TryReduceMinusOne(current, second);
                             if (folded is not null) consumed = 2;
                         }
                     }
@@ -255,6 +259,18 @@ namespace Neo.Optimizer
             }
 
             return null;
+        }
+
+        // The other operand is already on the stack. Keep its integer conversion
+        // and any range fault in the VM. Only use identities that also save GAS
+        // on the legacy schedule, verified against each supported hardfork.
+        private static VmInstruction? TryReduceMinusOne(VmInstruction operand, VmInstruction operation)
+        {
+            OpCode replacement = operation.OpCode == OpCode.XOR ? OpCode.INVERT : OpCode.NEGATE;
+            var prices = ApplicationEngine.OpCodePriceTable;
+            return prices[(byte)replacement] < prices[(byte)operand.OpCode] + prices[(byte)operation.OpCode]
+                ? ScriptGraph.CreateInstruction(replacement)
+                : null;
         }
 
         private static VmInstruction? TryFoldUnary(VmInstruction first, VmInstruction op)
