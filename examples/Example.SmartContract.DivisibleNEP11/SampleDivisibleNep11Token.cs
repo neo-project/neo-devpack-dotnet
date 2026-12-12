@@ -239,7 +239,7 @@ namespace DivisibleNEP11
         private static BigInteger GetInteger(ByteString key)
         {
             ByteString? value = Storage.Get(key);
-            return value is null ? 0 : (BigInteger)value;
+            return (BigInteger)value;
         }
 
         private static void EnsureTokenExists(ByteString tokenId)
