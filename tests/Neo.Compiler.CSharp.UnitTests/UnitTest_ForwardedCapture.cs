@@ -1,0 +1,161 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UnitTest_ForwardedCapture.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.SmartContract.Testing;
+using System.Linq;
+using System;
+using System.ComponentModel;
+using System.Numerics;
+
+namespace Neo.Compiler.CSharp.UnitTests;
+
+[TestClass]
+public class UnitTest_ForwardedCapture
+{
+    [TestMethod]
+    [DataRow("Pass(() => n)")]
+    [DataRow("Block(() => n)")]
+    [DataRow("Relay(() => n)")]
+    [DataRow("Alias(() => n)")]
+    [DataRow("Coalesce(() => n)")]
+    [DataRow("Parenthesized(() => n)")]
+    [DataRow("Pass(Pass(() => n))")]
+    [DataRow("Select(second: () => n, first: Zero)")]
+    [DataRow("Maybe(() => n, n == 0)")]
+    [DataRow("Identity<Func<int>>(() => n)")]
+    [DataRow("((() => n))")]
+    [DataRow("(Func<int>)(() => n)")]
+    [DataRow("First(() => n, n == 0)")]
+    [DataRow("Fallback(() => n)")]
+    public void ForwardedCaptureCannotEscape(string factory)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int Zero() => 0;
+                private static Func<int> Pass(Func<int> f) => f;
+                private static Func<int> Block(Func<int> f) { return f; }
+                private static Func<int> Relay(Func<int> f) => Pass(f);
+                private static Func<int> Alias(Func<int> f) { var copy = f; return Pass(copy); }
+                private static Func<int> Coalesce(Func<int> f) => f ?? Zero;
+                private static Func<int> Parenthesized(Func<int> f) => (f);
+                private static Func<int> Select(Func<int> first, Func<int> second) => second;
+                private static Func<int> Maybe(Func<int> f, bool flag) => flag ? Zero : f;
+                private static Func<int> First(Func<int> f, bool flag) => flag ? f : Zero;
+                private static Func<int> Factory() => Zero;
+                private static Func<int> Fallback(Func<int> f) => Factory() ?? f;
+                private static T Identity<T>(T f) => f;
+                private static Func<int> Make(int n) => {{factory}};
+
+                public static int Run(int n)
+                {
+                    var a = Make(n);
+                    var b = Make(n + 1);
+                    return a() * 10 + b();
+                }
+            }
+            """;
+        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
+            CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = optimization;
+            var context = TestHelper.CompileSingleContract(source, options);
+            Assert.IsFalse(context.Success, $"{optimization}: {factory}");
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+                string.Join(Environment.NewLine, context.Diagnostics));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ForwardedCallbacksCanBeConsumedLocally(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int Zero() => 0;
+                private static Func<int> Pass(Func<int> f) => f;
+                private static int Invoke(Func<int> f) => f();
+                private static Func<int> Select(Func<int> first, Func<int> second) => second;
+                private static Func<int> Other(int n) => Select(() => n, Zero);
+
+                public static int Run(int n)
+                {
+                    Func<int> local = Pass(() => n);
+                    var other = Other(n);
+                    return local() + Invoke(Pass(() => n)) + other();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<ForwardContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(6, contract.Run(3));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ForwardingStopsWhenTheHelperDoesNotReturnTheCallback(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int Zero() => 0;
+                private static Func<int> Ping(Func<int> f) => Pong(f);
+                private static Func<int> Pong(Func<int> f) => Ping(f);
+                private static Func<int> Trap(Func<int> f)
+                {
+                    Func<Func<int>> anonymous = () => f;
+                    return Zero;
+                }
+                private static void Use(Func<int> f) { }
+
+                public static int Run(int n)
+                {
+                    var cyclic = Ping(() => n);
+                    var trapped = Trap(() => n);
+                    // A delegate parameter is not a forwarding helper.
+                    var applied = ((Func<Func<int>, Func<int>>)(g => () => 0))(() => n);
+                    Use(() => n);
+                    return cyclic() + trapped() + applied();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        Assert.IsFalse(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+            string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    public abstract class ForwardContract(SmartContractInitialize initialize) : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("run")] public abstract BigInteger? Run(BigInteger n);
+    }
+}
