@@ -499,12 +499,22 @@ internal partial class MethodConvert
             Nz();
         }
 
-        if (checkResult)
+        if (!checkResult) return;
+        if (opcode != OpCode.SHL)
         {
-            if (operatorToken.ValueText == "<<=")
-                NormalizeShiftResult(type, preserveCheckedConversion: true);
-            else
-                EnsureIntegerInRange(type);
+            EnsureIntegerInRange(type);
+            return;
         }
+
+        // A shift on a narrow operand truncates to int before the checked
+        // conversion back to the target. Unchecked shifts can truncate directly.
+        if (_checkedStack.Peek() && type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte
+            or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char)
+        {
+            NormalizeShiftResult(model.Compilation.GetSpecialType(SpecialType.System_Int32));
+            EnsureIntegerInRange(type);
+        }
+        else
+            NormalizeShiftResult(type);
     }
 }
