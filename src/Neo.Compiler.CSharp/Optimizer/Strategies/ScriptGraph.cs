@@ -232,7 +232,7 @@ namespace Neo.Optimizer
                         continue;
                     }
 
-                    Instruction resolved = resolvedTargets[target];
+                    Instruction resolved = resolvedTargets.GetValueOrDefault(target, target);
                     if (unconditionalJump.Contains(instruction.OpCode))
                     {
                         int sourceAddress = instructionToAddress[instruction];
@@ -377,22 +377,31 @@ namespace Neo.Optimizer
 
         private Dictionary<Instruction, Instruction> ResolveUnconditionalJumpTargets()
         {
+            // Each unconditional jump has at most one successor. Cache each
+            // suffix once for this graph, before Apply changes the edges.
             Dictionary<Instruction, Instruction> resolved = new();
-            foreach (var instruction in instructions)
+            List<Instruction> path = [];
+            foreach (var target in jumpSourceToTargets.Values)
             {
-                if (!jumpSourceToTargets.TryGetValue(instruction, out Instruction? target)) continue;
+                if (!unconditionalJump.Contains(target.OpCode) || resolved.ContainsKey(target)) continue;
 
-                HashSet<Instruction> visited = [instruction];
+                path.Clear();
                 Instruction current = target;
                 while (unconditionalJump.Contains(current.OpCode)
-                    && !visited.Contains(current)
                     && jumpSourceToTargets.TryGetValue(current, out Instruction? next))
                 {
-                    visited.Add(current);
-                    if (visited.Contains(next)) break;
+                    // An identity mapping marks a visit in progress. Leave it
+                    // in place on cycles and on every path entering a cycle.
+                    if (!resolved.TryAdd(current, current)) break;
+                    path.Add(current);
                     current = next;
                 }
-                resolved[target] = current;
+                if (resolved.TryGetValue(current, out var destination))
+                {
+                    if (destination == current) continue;
+                    current = destination;
+                }
+                foreach (var jump in path) resolved[jump] = current;
             }
             return resolved;
         }
@@ -692,20 +701,31 @@ namespace Neo.Optimizer
             return result;
         }
 
+        internal static Instruction ResolveReplacement(Instruction instruction, HashSet<Instruction> live,
+            Dictionary<Instruction, Instruction> replacements)
+        {
+            if (live.Contains(instruction) || !replacements.TryGetValue(instruction, out var current))
+                return instruction;
+            if (live.Contains(current)) return current;
+
+            // Deleted instructions can share a long suffix. Compress it
+            // only after reaching a live destination in this plan. A
+            // cycle must still stop at the first repeated instruction.
+            HashSet<Instruction> path = [instruction];
+            while (!live.Contains(current))
+            {
+                if (!path.Add(current) || !replacements.TryGetValue(current, out var next))
+                    return current;
+                current = next;
+            }
+            foreach (var source in path) replacements[source] = current;
+            return current;
+        }
+
         private void Apply(ReplacementPlan plan)
         {
             var live = plan.Instructions.ToHashSet();
-            var replacements = plan.Replacements;
-            Instruction Resolve(Instruction instruction)
-            {
-                HashSet<Instruction> visited = [];
-                Instruction current = instruction;
-                while (!live.Contains(current) && replacements.TryGetValue(current, out var replacement) && visited.Add(current))
-                {
-                    current = replacement;
-                }
-                return current;
-            }
+            Instruction Resolve(Instruction instruction) => ResolveReplacement(instruction, live, plan.Replacements);
 
             Dictionary<Instruction, Instruction> jumpTargets = new();
             Dictionary<Instruction, (Instruction, Instruction)> tryTargets = new();
