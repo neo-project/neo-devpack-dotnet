@@ -438,24 +438,18 @@ internal partial class MethodConvert
     /// </remarks>
     private static void HandleNullableToString(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
-        JumpTarget endTarget = new();
-        JumpTarget endTarget2 = new();
         if (instanceExpression is not null)
             methodConvert.ConvertExpression(model, instanceExpression);
         if (arguments is not null)
             methodConvert.PrepareArgumentsForMethod(model, symbol, arguments);
-        methodConvert.Dup();                                       // Duplicate value for null check
-        methodConvert.IsNull();                                    // Check if value is null
-        methodConvert.JumpIfTrue(endTarget);                       // Jump if null
         if (IsNullableChar(symbol.ContainingType))
-            methodConvert.ConvertCharToUtf8(toByteString: true);
+        {
+            methodConvert.NullableCharToString(model);
+        }
         else
-            methodConvert.CallContractMethod(NativeContract.StdLib.Hash, "itoa", 1, true);
-        methodConvert.JumpAlwaysLong(endTarget2);                   // Jump to end
-        endTarget.Instruction = methodConvert.Nop();               // Null case target
-        methodConvert.Drop();                                      // Drop null value
-        methodConvert.Push("");                                    // Push empty string
-        endTarget2.Instruction = methodConvert.Nop();              // End target
+        {
+            methodConvert.NullableNumberToString(model);
+        }
     }
 
     private static bool IsNullableChar(INamedTypeSymbol type)
@@ -477,23 +471,11 @@ internal partial class MethodConvert
     /// </remarks>
     private static void HandleNullableBoolToString(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
-        JumpTarget trueTarget = new(), nullTarget = new(), endTarget = new();
         if (instanceExpression is not null)
             methodConvert.ConvertExpression(model, instanceExpression);
         if (arguments is not null)
             methodConvert.PrepareArgumentsForMethod(model, symbol, arguments);
-        methodConvert.Dup();                                       // Duplicate value for null check
-        methodConvert.IsNull();                                    // Check if value is null
-        methodConvert.JumpIfTrueLong(nullTarget);                  // Jump if null
-        methodConvert.JumpIfTrueLong(trueTarget);                  // Jump if true
-        methodConvert.Push("False");                               // Push "False" for false values
-        methodConvert.JumpAlwaysLong(endTarget);                   // Jump to end
-        trueTarget.Instruction = methodConvert.Push("True");       // Push "True" for true values
-        methodConvert.JumpAlwaysLong(endTarget);                   // Jump to end
-        nullTarget.Instruction = methodConvert.Nop();              // Null case target
-        methodConvert.Drop();                                      // Drop null value
-        methodConvert.Push("");                                    // Push empty string
-        endTarget.Instruction = methodConvert.Nop();               // End target
+        methodConvert.NullableBoolToString(model);
     }
 
     /// <summary>
