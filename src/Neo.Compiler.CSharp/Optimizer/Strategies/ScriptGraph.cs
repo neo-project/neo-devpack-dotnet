@@ -698,12 +698,21 @@ namespace Neo.Optimizer
             var replacements = plan.Replacements;
             Instruction Resolve(Instruction instruction)
             {
-                HashSet<Instruction> visited = [];
-                Instruction current = instruction;
-                while (!live.Contains(current) && replacements.TryGetValue(current, out var replacement) && visited.Add(current))
+                if (live.Contains(instruction) || !replacements.TryGetValue(instruction, out var current))
+                    return instruction;
+                if (live.Contains(current)) return current;
+
+                // Deleted instructions can share a long suffix. Compress it
+                // only after reaching a live destination in this plan. A
+                // cycle must still stop at the first repeated instruction.
+                HashSet<Instruction> path = [instruction];
+                while (!live.Contains(current))
                 {
-                    current = replacement;
+                    if (!path.Add(current) || !replacements.TryGetValue(current, out var next))
+                        return current;
+                    current = next;
                 }
+                foreach (var source in path) replacements[source] = current;
                 return current;
             }
 
