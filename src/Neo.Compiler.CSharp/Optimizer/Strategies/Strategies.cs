@@ -27,6 +27,7 @@ namespace Neo.Optimizer
             (nef, manifest, debugInfo) = ConstantFold.FoldConstants(nef, manifest, debugInfo);
             graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyConstantConditionalJumps();
+            graph.HoistLoopInvariants();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
             graph.RemoveUnreachable();
