@@ -144,6 +144,27 @@ public class BranchRelaxationTests
         }
     }
 
+    [TestMethod]
+    public void AbsentHandlerKeepsItsZeroOffset()
+    {
+        foreach (bool hasCatch in new[] { true, false })
+        {
+            var handler = new CompilerInstruction { OpCode = OpCode.RET };
+            var entry = new CompilerInstruction
+            {
+                OpCode = OpCode.TRY_L,
+                Target = new JumpTarget { Instruction = hasCatch ? handler : null },
+                Target2 = new JumpTarget { Instruction = hasCatch ? null : handler }
+            };
+            List<CompilerInstruction> code = [entry, handler];
+            code.RebuildOffsets();
+            BasicOptimizer.CompressJumps(code);
+            code.RebuildOperands();
+            Assert.AreEqual(OpCode.TRY, entry.OpCode);
+            Assert.AreSequenceEqual(hasCatch ? new byte[] { 3, 0 } : new byte[] { 0, 3 }, entry.Operand!);
+        }
+    }
+
     private static ScriptGraph Parse(byte[] script, params int[] entries)
     {
         var nef = new NefFile { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };

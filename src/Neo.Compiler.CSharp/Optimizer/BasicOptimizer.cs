@@ -63,16 +63,20 @@ namespace Neo.Compiler.Optimizer
             for (int i = 0; i < instructions.Count; i++)
             {
                 Instruction instruction = instructions[i];
-                if (instruction.Target?.Instruction is not Instruction target ||
-                    !indexByInstruction.TryGetValue(target, out int first)) continue;
-
                 OpCode opcode = instruction.OpCode;
-                if (opcode == OpCode.ENDTRY_L ||
-                    (opcode >= OpCode.JMP && opcode <= OpCode.CALL_L && (opcode - OpCode.JMP) % 2 != 0))
-                    branches.Add(new(i, first));
-                else if (opcode == OpCode.TRY_L && instruction.Target2?.Instruction is Instruction other &&
-                    indexByInstruction.TryGetValue(other, out int second))
-                    branches.Add(new(i, first, second));
+                if (instruction.Target is null) continue;
+                if (opcode == OpCode.TRY_L)
+                {
+                    // RebuildOperands encodes a missing handler as offset zero.
+                    if (instruction.Target2 is not null &&
+                        indexByInstruction.TryGetValue(instruction.Target.Instruction ?? instruction, out int first) &&
+                        indexByInstruction.TryGetValue(instruction.Target2.Instruction ?? instruction, out int second))
+                        branches.Add(new(i, first, second));
+                }
+                else if ((opcode == OpCode.ENDTRY_L ||
+                    (opcode >= OpCode.JMP && opcode <= OpCode.CALL_L && (opcode - OpCode.JMP) % 2 != 0)) &&
+                    instruction.Target.Instruction is Instruction target && indexByInstruction.TryGetValue(target, out int index))
+                    branches.Add(new(i, index));
             }
 
             BranchRelaxation.Solve(sizes, branches);
