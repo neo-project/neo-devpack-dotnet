@@ -69,7 +69,7 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         public UInt160IndexedSet(byte[] prefix)
         {
-            ExecutionEngine.Assert(prefix.Length > 0 && prefix.Length <= MaxPrefixLength, "invalid prefix length");
+            ExecutionEngine.Assert(((BigInteger)prefix.Length).Within(1, MaxPrefixLength + 1), "invalid prefix length");
             map = new LocalStorageMap(prefix);
         }
 
@@ -99,8 +99,10 @@ namespace Neo.SmartContract.Framework.Services
 
             BigInteger index = Length;
             map.Put(IndexKey(index), value);
-            map.Put(valueKey, index + 1);
-            map.Put(new byte[] { TAG_COUNT }, index + 1);
+
+            BigInteger next = index + 1;
+            map.Put(valueKey, next);
+            map.Put(new byte[] { TAG_COUNT }, next);
             return true;
         }
 
@@ -139,7 +141,7 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         public UInt160 At(BigInteger index)
         {
-            ExecutionEngine.Assert(index >= 0 && index < Length, "index out of range");
+            ExecutionEngine.Assert(index.Within(0, Length), "index out of range");
             return map.GetUInt160(IndexKey(index));
         }
 
