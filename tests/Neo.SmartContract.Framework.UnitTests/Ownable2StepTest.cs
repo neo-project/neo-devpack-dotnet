@@ -36,6 +36,8 @@ public class Ownable2StepTest
     private static readonly Signer Charlie = TestEngine.Charlie;
 
     private static (NefFile nef, ContractManifest manifest, NeoDebugInfo debugInfo) _compiled;
+    private static readonly Lazy<(NefFile nef, ContractManifest manifest, NeoDebugInfo debugInfo)> LegacyCompiled
+        = new(() => CompileContract(LegacySource));
     private GasExecutionScope? _gasScope;
 
     public TestContext TestContext { get; set; } = null!;
@@ -115,8 +117,11 @@ public class Ownable2StepTest
         var engine = CreateEngine();
         var contract = Deploy(engine, out _, out _);
 
+        contract.TransferOwnership(Charlie.Account);
         engine.SetTransactionSigners(Bob);
         Assert.ThrowsExactly<TestException>(() => contract.TransferOwnership(Bob.Account));
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Charlie.Account, contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -126,7 +131,10 @@ public class Ownable2StepTest
         var engine = CreateEngine();
         var contract = Deploy(engine, out _, out _);
 
+        contract.TransferOwnership(Bob.Account);
         Assert.ThrowsExactly<TestException>(() => contract.TransferOwnership(Alice.Account));
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -136,7 +144,10 @@ public class Ownable2StepTest
         var engine = CreateEngine();
         var contract = Deploy(engine, out _, out _);
 
+        contract.TransferOwnership(Bob.Account);
         Assert.ThrowsExactly<TestException>(() => contract.TransferOwnership(UInt160.Zero));
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -148,6 +159,8 @@ public class Ownable2StepTest
 
         engine.SetTransactionSigners(Bob);
         Assert.ThrowsExactly<TestException>(() => contract.AcceptOwnership());
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -161,6 +174,8 @@ public class Ownable2StepTest
 
         Assert.AreEqual(UInt160.Zero, contract.GetPendingOwner());
         Assert.ThrowsExactly<TestException>(() => contract.AcceptOwnership());
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(UInt160.Zero, contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -180,6 +195,7 @@ public class Ownable2StepTest
         Assert.ThrowsExactly<TestException>(() => contract.AcceptOwnership());
 
         // Pending is still Bob; the offer survives the failed attempts.
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
         Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
         Merge(contract);
     }
@@ -195,6 +211,8 @@ public class Ownable2StepTest
         contract.AcceptOwnership();
 
         Assert.ThrowsExactly<TestException>(() => contract.AcceptOwnership());
+        Assert.AreEqual(Bob.Account, contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -244,6 +262,8 @@ public class Ownable2StepTest
         var contract = Deploy(engine, out _, out _);
 
         Assert.ThrowsExactly<TestException>(() => contract.CancelOwnershipTransfer());
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -256,6 +276,8 @@ public class Ownable2StepTest
         contract.TransferOwnership(Bob.Account);
         engine.SetTransactionSigners(Charlie);
         Assert.ThrowsExactly<TestException>(() => contract.CancelOwnershipTransfer());
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -282,8 +304,11 @@ public class Ownable2StepTest
         var engine = CreateEngine();
         var contract = Deploy(engine, out _, out _);
 
+        contract.TransferOwnership(Bob.Account);
         engine.SetTransactionSigners(Bob);
         Assert.ThrowsExactly<TestException>(() => contract.RenounceOwnership());
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
         Merge(contract);
     }
 
@@ -375,6 +400,78 @@ public class Ownable2StepTest
         Assert.AreEqual(Alice.Account, contract.GetOwner());
         Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
         Merge(contract);
+    }
+
+    [TestMethod]
+    public void ContractUpdate_FromLegacy_PreservesOwnerAndLetsPendingOwnerAccept()
+    {
+        var engine = CreateEngine();
+        var contract = DeployLegacy(engine);
+        contract.TransferOwnership(Bob.Account);
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
+        CollectionAssert.AreEqual(new byte[] { 1 }, contract.Storage.Get(0xFB).ToArray());
+
+        UpdateFromLegacy(engine, contract);
+
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
+        CollectionAssert.AreEqual(new byte[] { 1 }, contract.Storage.Get(0xFB).ToArray());
+
+        engine.SetTransactionSigners(Bob);
+        contract.AcceptOwnership();
+        Assert.AreEqual(Bob.Account, contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
+    }
+
+    [TestMethod]
+    public void ContractUpdate_FromLegacy_DoesNotReviveRenouncedOwnership()
+    {
+        var engine = CreateEngine();
+        var contract = DeployLegacy(engine);
+        contract.TransferOwnership(Bob.Account);
+        contract.RenounceOwnership();
+        Assert.IsNull(contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
+        CollectionAssert.AreEqual(new byte[] { 1 }, contract.Storage.Get(0xFB).ToArray());
+
+        UpdateFromLegacy(engine, contract);
+
+        Assert.IsFalse(contract.IsOwnerForTest());
+        Assert.ThrowsExactly<TestException>(() => contract.TransferOwnership(Bob.Account));
+        engine.SetTransactionSigners(Bob);
+        Assert.ThrowsExactly<TestException>(() => contract.AcceptOwnership());
+
+        Assert.IsNull(contract.GetOwner());
+        Assert.IsNull(contract.GetPendingOwner());
+        CollectionAssert.AreEqual(new byte[] { 1 }, contract.Storage.Get(0xFB).ToArray());
+    }
+
+    [TestMethod]
+    public void ContractUpdate_FromLegacy_UsesMarkerTruthinessRatherThanPresenceOrExactValue()
+    {
+        var engine = CreateEngine();
+        var contract = DeployLegacy(engine);
+        contract.TransferOwnership(Bob.Account);
+
+        // A present but false marker leaves the existing owner inconsistent, so the update rolls back.
+        contract.Storage.Put(0xFB, new byte[] { 0 });
+        Assert.ThrowsExactly<TestException>(() => contract.UpdateForTest(
+            _compiled.nef.ToArray(), _compiled.manifest.ToJson().ToString(), Charlie.Account));
+        var state = engine.Native.ContractManagement.GetContract(contract.Hash)!;
+        Assert.AreEqual(0, state.UpdateCounter);
+        Assert.AreEqual(LegacyCompiled.Value.nef.CheckSum, state.Nef.CheckSum);
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
+        CollectionAssert.AreEqual(new byte[] { 0 }, contract.Storage.Get(0xFB).ToArray());
+
+        // The legacy VM boolean conversion accepts nonzero bytes, not just the canonical one.
+        contract.Storage.Put(0xFB, new byte[] { 2 });
+        UpdateFromLegacy(engine, contract);
+
+        Assert.AreEqual(Alice.Account, contract.GetOwner());
+        Assert.AreEqual(Bob.Account, contract.GetPendingOwner());
+        CollectionAssert.AreEqual(new byte[] { 2 }, contract.Storage.Get(0xFB).ToArray());
     }
 
     [TestMethod]
@@ -502,6 +599,40 @@ public class Ownable2StepTest
     private static void Merge(OwnableTwoStepProxy contract)
         => DynamicCoverageMergeHelper.Merge(contract, _compiled.debugInfo);
 
+    private static OwnableTwoStepProxy DeployLegacy(TestEngine engine)
+    {
+        // Legacy and replacement scripts run under the same hash but have different instruction offsets.
+        engine.EnableCoverageCapture = false;
+        var (nef, manifest, _) = LegacyCompiled.Value;
+        return engine.Deploy<OwnableTwoStepProxy>(nef, manifest);
+    }
+
+    private static void UpdateFromLegacy(TestEngine engine, OwnableTwoStepProxy contract)
+    {
+        var notifications = new List<string>();
+        void OnNotify(UInt160 sender, string name, Neo.VM.Types.Array _)
+        {
+            if (sender == contract.Hash)
+                notifications.Add(name);
+        }
+
+        engine.OnRuntimeNotify += OnNotify;
+        try
+        {
+            contract.UpdateForTest(_compiled.nef.ToArray(), _compiled.manifest.ToJson().ToString(), Charlie.Account);
+        }
+        finally
+        {
+            engine.OnRuntimeNotify -= OnNotify;
+        }
+
+        Assert.HasCount(0, notifications, "The update must not emit an ownership notification.");
+        var state = engine.Native.ContractManagement.GetContract(contract.Hash)!;
+        Assert.AreEqual(1, state.UpdateCounter);
+        Assert.AreNotEqual(LegacyCompiled.Value.nef.CheckSum, state.Nef.CheckSum);
+        Assert.AreEqual(_compiled.nef.CheckSum, state.Nef.CheckSum);
+    }
+
     private static TestEngine CreateEngine()
     {
         var engine = new TestEngine(true);
@@ -559,6 +690,11 @@ public class Contract : Ownable2Step
     }
 }";
 
+        return CompileContract(source);
+    }
+
+    private static (NefFile nef, ContractManifest manifest, NeoDebugInfo debugInfo) CompileContract(string source)
+    {
         var tempFile = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");
         File.WriteAllText(tempFile, source);
         try
@@ -587,6 +723,100 @@ public class Contract : Ownable2Step
                 File.Delete(tempFile);
         }
     }
+
+    // The exercised Ownable2Step methods from upstream master-n3 (b01f6af5), with a native update entry point.
+    private const string LegacySource = """
+        using Neo.SmartContract.Framework;
+        using Neo.SmartContract.Framework.Attributes;
+        using Neo.SmartContract.Framework.Native;
+        using Neo.SmartContract.Framework.Services;
+        using System.ComponentModel;
+
+        [ContractPermissionAttribute("0xfffdc93764dbaddd97c48f252a53ea4643faa3fd", "update")]
+        public class Contract : SmartContract
+        {
+            private static LocalStorageMap OwnerStorage => new(0xFD);
+            private static LocalStorageMap PendingOwnerStorage => new(0xFC);
+            private static LocalStorageMap OwnerInitializedStorage => new(0xFB);
+
+            [Safe]
+            public static UInt160? GetOwner() => (UInt160)OwnerStorage.Get(ByteString.Empty)!;
+
+            [Safe]
+            public static UInt160? GetPendingOwner() => (UInt160)PendingOwnerStorage.Get(ByteString.Empty)!;
+
+            private static bool IsOwner()
+            {
+                UInt160? owner = GetOwner();
+                return owner is not null && Runtime.CheckWitness(owner);
+            }
+
+            public delegate void OwnershipChange(UInt160? previousOwner, UInt160? newOwner);
+
+            [DisplayName("OwnershipTransferStarted")]
+            public static event OwnershipChange OnOwnershipTransferStarted = null!;
+
+            [DisplayName("OwnershipTransferred")]
+            public static event OwnershipChange OnOwnershipTransferred = null!;
+
+            [DisplayName("OwnershipTransferCanceled")]
+            public static event OwnershipChange OnOwnershipTransferCanceled = null!;
+
+            public static void _deploy(object? data, bool update)
+            {
+                if (update)
+                {
+                    if (OwnerInitializedStorage.GetBoolean(ByteString.Empty))
+                        return;
+
+                    ExecutionEngine.Assert(GetOwner() is null, "owner initialization state is inconsistent");
+                }
+
+                data ??= Runtime.Transaction.Sender;
+                UInt160 initialOwner = (UInt160)data;
+                ExecutionEngine.Assert(initialOwner.IsValidAndNotZero, "owner must be valid");
+
+                OwnerStorage.Put(ByteString.Empty, initialOwner);
+                OwnerInitializedStorage.Put(ByteString.Empty, true);
+                OnOwnershipTransferred(null, initialOwner);
+            }
+
+            public static void TransferOwnership(UInt160 newOwner)
+            {
+                if (!IsOwner())
+                    throw new System.InvalidOperationException("No Authorization!");
+
+                ExecutionEngine.Assert(newOwner.IsValidAndNotZero, "owner must be valid");
+                UInt160? previousOwner = GetOwner();
+                ExecutionEngine.Assert(previousOwner != newOwner, "owner must change");
+
+                var pendingOwnerStorage = PendingOwnerStorage;
+                UInt160? oldPending = (UInt160)pendingOwnerStorage.Get(ByteString.Empty)!;
+                if (oldPending is not null)
+                    OnOwnershipTransferCanceled(previousOwner, oldPending);
+
+                pendingOwnerStorage.Put(ByteString.Empty, newOwner);
+                OnOwnershipTransferStarted(previousOwner, newOwner);
+            }
+
+            public static void RenounceOwnership()
+            {
+                if (!IsOwner())
+                    throw new System.InvalidOperationException("No Authorization!");
+
+                UInt160? previousOwner = GetOwner();
+                OwnerStorage.Delete(ByteString.Empty);
+                OwnerInitializedStorage.Put(ByteString.Empty, true);
+                PendingOwnerStorage.Delete(ByteString.Empty);
+                OnOwnershipTransferred(previousOwner, null);
+            }
+
+            public static void UpdateForTest(ByteString nef, string manifest, object data)
+            {
+                ContractManagement.Update(nef, manifest, data);
+            }
+        }
+        """;
 
     public abstract class OwnableTwoStepProxy(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)

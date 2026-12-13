@@ -55,7 +55,7 @@ namespace Neo.SmartContract.Framework.Services
         /// Returns the value corresponding to the given one-byte key for Storage context
         /// </summary>
         public static ByteString? Get(StorageContext context, byte key)
-            => Get(context, (ByteString)new byte[] { key });
+            => Get(context, new byte[] { key });
 
         /// <summary>
         /// Returns the value corresponding to the given key for the current contract (faster: generates opcode directly)
@@ -73,7 +73,7 @@ namespace Neo.SmartContract.Framework.Services
         /// Returns the value corresponding to the given one-byte key for the current contract
         /// </summary>
         public static ByteString? Get(byte key)
-            => Get((ByteString)new byte[] { key });
+            => Get(new byte[] { key });
 
         #endregion
 
@@ -143,19 +143,19 @@ namespace Neo.SmartContract.Framework.Services
         /// Writes the key/value pair for the given Storage context using a one-byte key
         /// </summary>
         public static void Put(StorageContext context, byte key, ByteString value)
-            => Put(context, (ByteString)new byte[] { key }, value);
+            => Put(context, new byte[] { key }, value);
 
         /// <summary>
         /// Writes the key/value pair for the given Storage context using a one-byte key
         /// </summary>
         public static void Put(StorageContext context, byte key, byte[] value)
-            => Put(context, (ByteString)new byte[] { key }, (ByteString)value);
+            => Put(context, new byte[] { key }, value);
 
         /// <summary>
         /// Writes the key/value pair for the given Storage context using a one-byte key
         /// </summary>
         public static void Put(StorageContext context, byte key, BigInteger value)
-            => Put(context, (ByteString)new byte[] { key }, value);
+            => Put(context, new byte[] { key }, value);
 
         /// <summary>
         /// Writes the key/value pair for the current contract (faster: generates opcode directly)
@@ -216,19 +216,19 @@ namespace Neo.SmartContract.Framework.Services
         /// Writes the key/value pair for the current contract using a one-byte key
         /// </summary>
         public static void Put(byte key, ByteString value)
-            => Put((ByteString)new byte[] { key }, value);
+            => Put(new byte[] { key }, value);
 
         /// <summary>
         /// Writes the key/value pair for the current contract using a one-byte key
         /// </summary>
         public static void Put(byte key, byte[] value)
-            => Put((ByteString)new byte[] { key }, (ByteString)value);
+            => Put(new byte[] { key }, value);
 
         /// <summary>
         /// Writes the key/value pair for the current contract using a one-byte key
         /// </summary>
         public static void Put(byte key, BigInteger value)
-            => Put((ByteString)new byte[] { key }, value);
+            => Put(new byte[] { key }, value);
 
         #endregion
 
@@ -256,7 +256,7 @@ namespace Neo.SmartContract.Framework.Services
         /// Deletes the entry with the given one-byte key from the given Storage context
         /// </summary>
         public static void Delete(StorageContext context, byte key)
-            => Delete(context, (ByteString)new byte[] { key });
+            => Delete(context, new byte[] { key });
 
         /// <summary>
         /// Deletes the entry from the current contract (faster: generates opcode directly)
@@ -274,7 +274,7 @@ namespace Neo.SmartContract.Framework.Services
         /// Deletes the entry with the given one-byte key from the current contract
         /// </summary>
         public static void Delete(byte key)
-            => Delete((ByteString)new byte[] { key });
+            => Delete(new byte[] { key });
 
         #endregion
 

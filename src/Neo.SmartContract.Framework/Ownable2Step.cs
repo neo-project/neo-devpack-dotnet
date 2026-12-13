@@ -41,6 +41,9 @@ namespace Neo.SmartContract.Framework
     [ExcludeFromCodeCoverage]
     public abstract class Ownable2Step : SmartContract
     {
+        // Keep the ByteString casts at the storage call sites: the compiler emits these
+        // constant keys as literals, but a byte passed to Storage.Get/Put/Delete still
+        // needs a one-byte buffer inside the overload.
         // The current confirmed owner. Absent (null) means renounced or not yet initialized.
         private const byte Prefix_Owner = 0xFD;
 
@@ -63,7 +66,6 @@ namespace Neo.SmartContract.Framework
         [Safe]
         public static UInt160? GetOwner()
         {
-            // The ByteString cast lets the compiler emit a literal key without allocating a VM buffer.
             return (UInt160)Storage.Get((ByteString)new[] { Prefix_Owner })!;
         }
 

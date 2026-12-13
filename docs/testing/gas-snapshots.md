@@ -219,6 +219,12 @@ and the native deployment fee, not just the ownership methods. It also tracks ca
 native contract update, whose GAS includes the size-dependent update fee. Use an unfiltered
 framework test run to verify this baseline in `Verify` mode.
 
+`Storage.Get`, `Put`, and `Delete` accept a `byte` key for both local and explicit contexts.
+These overloads pass a one-byte buffer directly to the syscall. For hot paths with constant
+keys, such as `Ownable2Step`, casting a constant byte-array initializer to `ByteString`
+lets the compiler emit a literal (`PUSHDATA1`) instead. Aggressive inlining removes the
+wrapper call but does not currently propagate the constant into its array initializer.
+
 A GAS increase is accepted by committing the regenerated baseline; reviewers see it in the diff and in the
 PR summary.
 
