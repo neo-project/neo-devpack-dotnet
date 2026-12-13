@@ -32,6 +32,8 @@ jobs:
         fetch-depth: 0
     - name: Test CI selection rules
       run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+    - name: Test GAS baseline comparison
+      run: python3 -m unittest discover -s scripts/gas -p 'test_*.py'
     - name: Select validation scope
       id: scope
       run: python3 scripts/ci/select_tests.py
@@ -205,6 +207,15 @@ jobs:
         ${{ env.COVERLET_EXCLUDE_COVERAGE }} \
         /p:CoverletOutput=${{ github.workspace }}/coverage/lcov \
         /p:CoverletOutputFormat=lcov
+    - name: Codecov
+      if: steps.scope.outputs.full == 'true'
+      uses: codecov/codecov-action@v7
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        files: ${{ github.workspace }}/coverage/lcov.info
+        disable_search: true
+        flags: merged-tests
+        fail_ci_if_error: false
     - name: GAS regression summary
       if: always() && steps.scope.outputs.full == 'true'
       shell: pwsh
@@ -216,26 +227,18 @@ jobs:
           else { "No $file was generated." | Add-Content $env:GITHUB_STEP_SUMMARY }
         }
     - name: GAS differences against the target branch
-      if: steps.scope.outputs.full == 'true' && github.event_name == 'pull_request'
+      id: gas-diff
+      if: ${{ !cancelled() && steps.scope.outputs.full == 'true' && github.event_name == 'pull_request' }}
       run: |
         mkdir -p gas-diff
         python3 scripts/gas/compare_baselines.py "${{ github.event.pull_request.base.sha }}" gas-diff/gas-baseline-diff.json >> "$GITHUB_STEP_SUMMARY"
     - name: Upload GAS differences
-      if: steps.scope.outputs.full == 'true' && github.event_name == 'pull_request'
+      if: ${{ !cancelled() && steps.gas-diff.outcome == 'success' }}
       uses: actions/upload-artifact@v7.0.2
       with:
         name: gas-baseline-diff
         path: gas-diff/gas-baseline-diff.json
-        if-no-files-found: ignore
-    - name: Codecov
-      if: steps.scope.outputs.full == 'true'
-      uses: codecov/codecov-action@v7
-      with:
-        token: ${{ secrets.CODECOV_TOKEN }}
-        files: ${{ github.workspace }}/coverage/lcov.info
-        disable_search: true
-        flags: merged-tests
-        fail_ci_if_error: false
+        if-no-files-found: error
 
     - name: Test analyzer and documentation references
       if: steps.scope.outputs.analyzer == 'true'
