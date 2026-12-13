@@ -20,25 +20,6 @@ using System.Diagnostics;
 
 namespace Neo.Optimizer;
 
-/// <summary>Selectable post-codegen passes, listed in execution order.</summary>
-[Flags]
-public enum OptimizationPass
-{
-    None = 0,
-    Peephole = 1,
-    StaticFields = 2,
-    ConstantFolding = 4,
-    ControlFlow = 8,
-    All = Peephole | StaticFields | ConstantFolding | ControlFlow
-}
-
-/// <summary>Script sizes at pass boundaries, including any pending NOP padding.</summary>
-public sealed record PassMeasurement(OptimizationPass Pass, int InputBytes, int OutputBytes, TimeSpan Elapsed);
-
-/// <summary>Optimized copies and the measurements for the passes that actually ran.</summary>
-public sealed record OptimizationReport(NefFile Nef, ContractManifest Manifest, JObject? DebugInfo,
-    IReadOnlyList<PassMeasurement> Measurements);
-
 /// <summary>Schedules post-codegen passes and their required finalization.</summary>
 public static class PassManager
 {
