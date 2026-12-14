@@ -152,7 +152,7 @@ namespace Neo.SmartContract.Framework
         {
             byte[] key = new byte[] { Prefix_TokenId };
             ByteString? id = Storage.Get(key);
-            Storage.Put(key, (BigInteger)(id ?? ByteString.Empty) + 1);
+            Storage.Put(key, (BigInteger)id + 1);
             if (id is not null) salt += id;
             return CryptoLib.Sha256(salt);
         }
