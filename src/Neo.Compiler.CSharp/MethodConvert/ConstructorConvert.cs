@@ -72,6 +72,7 @@ internal partial class MethodConvert
     {
         HashSet<INamedTypeSymbol> initializedClasses = new(SymbolEqualityComparer.Default);
         HashSet<INamedTypeSymbol> initializingClasses = new(SymbolEqualityComparer.Default);
+        HashSet<IFieldSymbol> fieldsReadDuringInitialization = new(SymbolEqualityComparer.Default);
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
         int staticFieldInitializationStart = _instructions.Count;
         bool initializedAny;
@@ -143,6 +144,26 @@ internal partial class MethodConvert
         }
         while (initializedAny);
 
+        // INITSSLOT fills every slot with Null. Fields reached by an initializer
+        // need their C# defaults before that initializer can read them.
+        int defaultsStart = _instructions.Count;
+        foreach (IFieldSymbol field in _context.StaticFieldSymbols.Where(fieldsReadDuringInitialization.Contains).ToArray())
+        {
+            if (field.Type.TypeKind != TypeKind.Enum
+                && field.Type.GetStackItemType() != VM.Types.StackItemType.Integer
+                && field.Type.GetStackItemType() != VM.Types.StackItemType.Boolean)
+                continue;
+
+            PushDefault(field.Type);
+            AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
+        }
+        if (defaultsStart < _instructions.Count)
+        {
+            var defaults = _instructions[defaultsStart..];
+            _instructions.RemoveRange(defaultsStart, defaults.Count);
+            _instructions.InsertRange(0, defaults);
+        }
+
         void InitializeClass(INamedTypeSymbol @class)
         {
             // Types from metadata (string, Math, ...) have no static slots in a contract.
@@ -185,9 +206,13 @@ internal partial class MethodConvert
                 switch (semanticModel.GetSymbolInfo(node).Symbol)
                 {
                     case IFieldSymbol { IsStatic: true, IsConst: false } field:
+                        fieldsReadDuringInitialization.Add(field);
                         InitializeClass(field.ContainingType);
                         break;
                     case IPropertySymbol { IsStatic: true } property:
+                        foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
+                            if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
+                                fieldsReadDuringInitialization.Add(backingField);
                         InitializeClass(property.ContainingType);
                         ScanMember(property.GetMethod, visitedMembers);
                         break;

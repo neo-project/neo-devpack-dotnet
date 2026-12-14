@@ -134,6 +134,63 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        public void ForwardReferencedStaticFieldsReadTypeDefaults()
+        {
+            const string source = """
+                using Neo.SmartContract.Framework;
+                using System.ComponentModel;
+
+                public class Contract : SmartContract
+                {
+                    private static int _cap = _limit;
+                    private static int _limit = 100;
+                    private static bool _closed = _enabled;
+                    private static bool _enabled = true;
+                    private static State _initialState = _configuredState;
+                    private static State _configuredState = State.Ready;
+                    private static int _fromHelper = ReadLaterValue();
+                    private static int _laterValue = 50;
+                    private static int _fromProperty = LaterProperty;
+                    private static int LaterProperty { get; } = 75;
+
+                    public enum State { None, Ready }
+
+                    private static int ReadLaterValue() => _laterValue;
+
+                    [DisplayName("allowsPositive")]
+                    public static bool AllowsPositive(int amount) => !(amount > _cap);
+
+                    [DisplayName("getCap")]
+                    public static int GetCap() => _cap;
+
+                    [DisplayName("getClosed")]
+                    public static bool GetClosed() => _closed;
+
+                    [DisplayName("getInitialState")]
+                    public static State GetInitialState() => _initialState;
+
+                    [DisplayName("getFromHelper")]
+                    public static int GetFromHelper() => _fromHelper;
+
+                    [DisplayName("getFromProperty")]
+                    public static int GetFromProperty() => _fromProperty;
+                }
+                """;
+
+            var context = TestHelper.CompileSingleContract(source);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            var engine = new TestEngine(true);
+            var contract = engine.Deploy<ForwardReferenceContract>(context.CreateExecutable(), context.CreateManifest());
+
+            Assert.AreEqual(new BigInteger(0), contract.GetCap());
+            Assert.IsFalse(contract.AllowsPositive(1));
+            Assert.IsFalse(contract.GetClosed());
+            Assert.AreEqual(new BigInteger(0), contract.GetInitialState());
+            Assert.AreEqual(new BigInteger(0), contract.GetFromHelper());
+            Assert.AreEqual(new BigInteger(0), contract.GetFromProperty());
+        }
+
+        [TestMethod]
         public void StaticPropertyDependenciesInitializeBeforeDependents()
         {
             const string source = """
@@ -451,6 +508,28 @@ namespace Neo.Compiler.CSharp.UnitTests
         {
             [DisplayName("read")]
             public abstract BigInteger? Read();
+        }
+
+        public abstract class ForwardReferenceContract(SmartContractInitialize initialize)
+            : SmartContract.Testing.SmartContract(initialize)
+        {
+            [DisplayName("allowsPositive")]
+            public abstract bool AllowsPositive(BigInteger amount);
+
+            [DisplayName("getCap")]
+            public abstract BigInteger? GetCap();
+
+            [DisplayName("getClosed")]
+            public abstract bool GetClosed();
+
+            [DisplayName("getInitialState")]
+            public abstract BigInteger? GetInitialState();
+
+            [DisplayName("getFromHelper")]
+            public abstract BigInteger? GetFromHelper();
+
+            [DisplayName("getFromProperty")]
+            public abstract BigInteger? GetFromProperty();
         }
     }
 }
