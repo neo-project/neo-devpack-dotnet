@@ -20,21 +20,6 @@ using static Neo.Compiler.ControlFlow.OpCodeTypes;
 
 namespace Neo.Optimizer;
 
-/// <summary>Why a structural opcode price range could not be computed.</summary>
-public enum CostLimit
-{
-    None,
-    Cycle,
-    DynamicCall,
-    Interop,
-    ExceptionFlow,
-    InvalidTarget,
-    Overflow
-}
-
-/// <summary>Base opcode prices along normal paths from one ABI entry.</summary>
-public sealed record MethodCost(string Name, int Offset, long? Minimum, long? Maximum, CostLimit Limit);
-
 /// <summary>
 /// Static script inventory and per-entry ranges in base opcode price units.
 /// These values exclude runtime fee factors, storage costs and interop fees.
