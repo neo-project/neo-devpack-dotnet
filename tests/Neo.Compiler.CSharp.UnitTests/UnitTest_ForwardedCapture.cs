@@ -29,6 +29,11 @@ public class UnitTest_ForwardedCapture
     [DataRow("Reassigned(() => n)")]
     [DataRow("MaybeOverwrite(() => n, false)")]
     [DataRow("MaybeSkip(() => n, 0)")]
+    [DataRow("Deferred(() => n)")]
+    [DataRow("Kept(() => n, false)")]
+    [DataRow("Inline(() => n, false)")]
+    [DataRow("Section(() => n, 1)")]
+    [DataRow("Converted(() => n)")]
     [DataRow("Coalesce(() => n)")]
     [DataRow("Parenthesized(() => n)")]
     [DataRow("Pass(Pass(() => n))")]
@@ -55,8 +60,13 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> Reassigned(Func<int> f) { var copy = Zero; copy = f; return copy; }
                 private static Func<int> MaybeOverwrite(Func<int> f, bool flag) { var copy = f; if (flag) copy = Zero; return copy; }
                 private static Func<int> MaybeSkip(Func<int> f, int count) { var copy = f; for (int i = 0; i < count; i++) copy = Zero; return copy; }
+                private static Func<int> Deferred(Func<int> f) { var copy = f; Action overwrite = () => copy = Zero; return copy; }
+                private static Func<int> Kept(Func<int> f, bool flag) { var copy = f; copy = flag ? Zero : copy; return copy; }
+                private static Func<int> Inline(Func<int> f, bool flag) { var copy = f; Func<int> unused = flag ? (copy = Zero) : copy; return copy; }
+                private static Func<int> Section(Func<int> f, int n) { var copy = f; switch (n) { case 0: return Zero; default: return copy; } }
                 private static Func<int> Coalesce(Func<int> f) => f ?? Zero;
                 private static Func<int> Parenthesized(Func<int> f) => (f);
+                private static Func<int> Converted(Func<int> f) { object boxed = f; return (Func<int>)boxed; }
                 private static Func<int> Select(Func<int> first, Func<int> second) => second;
                 private static Func<int> Maybe(Func<int> f, bool flag) => flag ? Zero : f;
                 private static Func<int> First(Func<int> f, bool flag) => flag ? f : Zero;

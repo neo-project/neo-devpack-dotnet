@@ -91,9 +91,9 @@ internal partial class MethodConvert
         };
 
         // A local alias forwards the value of the assignment that reaches the
-        // reference. A reassignment that is skipped or that runs in another
-        // branch or in a loop lets an earlier value through, so then any
-        // forwarding assignment counts.
+        // reference. A reassignment that is skipped, that runs in another
+        // branch or in a loop, or that keeps the previous value lets an
+        // earlier value through, so then any forwarding assignment counts.
         bool ForwardsAlias(ILocalReferenceOperation reference, IVariableDeclaratorOperation variable)
         {
             if (!aliases.Add(reference.Local)) return false;
@@ -114,7 +114,8 @@ internal partial class MethodConvert
                 var before = writes.Where(w => w.Node.Span.End <= reference.Syntax.SpanStart).ToArray();
                 if (before.Length == 0) return false;
                 var last = before[^1];
-                return before.Length == writes.Length && !last.Compound && AlwaysRuns(last.Node, block)
+                return before.Length == writes.Length && !last.Compound && !ReadsAlias(last.Value) &&
+                    AlwaysRuns(last.Node, block)
                     ? Forwards(last.Value)
                     : writes.Any(w => Forwards(w.Value));
             }
@@ -122,6 +123,10 @@ internal partial class MethodConvert
             {
                 aliases.Remove(reference.Local);
             }
+
+            // A write that reads the alias keeps whatever it held before.
+            bool ReadsAlias(IOperation? value) => value?.Syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
+                .Any(i => SymbolEqualityComparer.Default.Equals(reference.SemanticModel!.GetSymbolInfo(i).Symbol, reference.Local)) == true;
         }
 
         // The write runs before the reference only when it belongs to a
@@ -129,12 +134,11 @@ internal partial class MethodConvert
         // a conditional expression.
         static bool AlwaysRuns(SyntaxNode node, BlockSyntax? block)
         {
-            for (var current = node; block is not null && current is not BlockSyntax; current = current.Parent)
+            for (var current = node; block is not null && current.Parent is not null && current is not BlockSyntax;
+                current = current.Parent)
             {
                 switch (current.Parent)
                 {
-                    case null:
-                        return false;
                     case LambdaExpressionSyntax or AnonymousMethodExpressionSyntax or LocalFunctionStatementSyntax:
                     case ConditionalExpressionSyntax or SwitchExpressionSyntax:
                         return false;
