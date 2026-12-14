@@ -38,6 +38,10 @@ namespace Neo.Optimizer
 
         public static (NefFile, ContractManifest, JObject?) Optimize(NefFile nef, ContractManifest manifest,
             JObject? debugInfo = null, CompilationOptions.OptimizationType optimizationType = CompilationOptions.OptimizationType.All)
+            => Optimize(nef, manifest, debugInfo, optimizationType, []);
+
+        internal static (NefFile, ContractManifest, JObject?) Optimize(NefFile nef, ContractManifest manifest,
+            JObject? debugInfo, CompilationOptions.OptimizationType optimizationType, (int First, int Last)[] log2Regions)
         {
             if (!optimizationType.HasFlag(CompilationOptions.OptimizationType.Experimental))
                 return (nef, manifest, debugInfo);
@@ -45,7 +49,7 @@ namespace Neo.Optimizer
             manifest.Extra ??= new JObject();
             manifest.Extra["nef"] = new JObject();
             manifest.Extra["nef"]!["optimization"] = optimizationType.ToString();
-            return Strategies.Run(nef, manifest, debugInfo);
+            return PassManager.Run(nef, manifest, debugInfo, log2Regions: log2Regions);
         }
     }
 }

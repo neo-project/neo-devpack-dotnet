@@ -762,7 +762,7 @@ internal partial class MethodConvert
         JumpTarget loopStart = new();
         JumpTarget doneTarget = new();
 
-        methodConvert.Dup();                                       // [value, value]
+        var first = methodConvert.Dup();                           // [value, value]
         methodConvert.Push0();                                     // [value, value, 0]
         methodConvert.JumpIfGreaterOrEqual(nonNegativeTarget);     // [value]
         methodConvert.Throw();                                     // Throw if negative
@@ -781,6 +781,7 @@ internal partial class MethodConvert
         methodConvert.Push1();                                     // [value, n, value >> n, 1]
         methodConvert.JumpIfGreater(loopStart);                    // continue while (value >> n) > 1
         doneTarget.Instruction = methodConvert.Nip();              // [n]
+        methodConvert._context.Log2Regions.Add((first, doneTarget.Instruction));
     }
 
     /// <summary>

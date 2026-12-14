@@ -110,6 +110,12 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 
 ### 5. Constant Folding (`ConstantFold.cs`)
 
+For `Log2`, the compiler supplies the bounds of the lowered intrinsic separately from the NEF.
+The optimizer consumes these annotations after static-field propagation, before the first graph layout.
+It folds a nonnegative integer push or a safe integer expression to a compact push, leaving negative
+inputs, alternate entries and unknown values alone. Optimizing a standalone NEF does not attempt
+to infer intrinsics from loop shapes.
+
 **Purpose**: Folds operations whose operands are both constant pushes into a single constant push.
 
 **Key Optimizations**:

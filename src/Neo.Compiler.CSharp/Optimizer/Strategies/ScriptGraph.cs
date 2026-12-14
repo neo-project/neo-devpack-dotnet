@@ -397,6 +397,48 @@ namespace Neo.Optimizer
             return resolved;
         }
 
+        internal void FoldLog2((int First, int Last)[] regions)
+        {
+            var entries = GetMethodEntryInstructions();
+            Dictionary<Instruction, Instruction> replacements = [];
+            List<Instruction> result = new(instructions.Count);
+            int next = 0;
+            foreach (var region in regions.OrderBy(r => r.First))
+            {
+                if (!instructionToIndex.TryGetValue(ResolveOriginalAddress(region.First), out int first)
+                    || !instructionToIndex.TryGetValue(ResolveOriginalAddress(region.Last), out int last)
+                    || first < next || last < first) continue;
+                while (next < first) result.Add(instructions[next++]);
+                int start = result.Count;
+                var push = ConstantFold.TryFoldLog2(result, ref start);
+                if (push is null || !IsSingleEntry(start, first, last)) continue;
+
+                // A later expression can consume this new push, but not across an entry point.
+                if (entries.Contains(result[start]) || jumpTargetToSources.ContainsKey(result[start])) entries.Add(push);
+                for (int i = start; i < result.Count; i++) replacements[result[i]] = push;
+                result.RemoveRange(start, result.Count - start);
+                while (next <= last) replacements[instructions[next++]] = push;
+                result.Add(push);
+            }
+            if (replacements.Count == 0) return;
+            while (next < instructions.Count) result.Add(instructions[next++]);
+            Apply(new(result, replacements, [], []));
+
+            bool IsSingleEntry(int start, int first, int last)
+            {
+                for (int i = start + 1; i < result.Count; i++)
+                    if (entries.Contains(result[i]) || jumpTargetToSources.ContainsKey(result[i])) return false;
+                for (int i = first; i <= last; i++)
+                {
+                    var instruction = instructions[i];
+                    if (entries.Contains(instruction) || trySourceToTargets.ContainsKey(instruction)) return false;
+                    if (jumpTargetToSources.TryGetValue(instruction, out var sources)
+                        && sources.Any(s => instructionToIndex[s] < first || instructionToIndex[s] > last)) return false;
+                }
+                return true;
+            }
+        }
+
         public void ApplyStaticFieldConstants(CoverageSnapshot snapshot)
         {
             var coverage = snapshot.Coverage;

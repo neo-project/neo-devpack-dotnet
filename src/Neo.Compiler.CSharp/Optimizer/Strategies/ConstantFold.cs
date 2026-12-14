@@ -202,6 +202,39 @@ namespace Neo.Optimizer
             return true;
         }
 
+        internal static VmInstruction? TryFoldLog2(IReadOnlyList<VmInstruction> instructions, ref int start)
+        {
+            int cursor = start;
+            var operand = ReadInteger(0);
+            if (operand is null || !TryGetPushedInteger(operand, out var value) || value.Sign < 0)
+                return null;
+            start = cursor;
+            return PushInteger(value.IsZero ? 0 : value.GetBitLength() - 1);
+
+            // Walk only the pure postfix expression feeding this intrinsic. Each intermediate
+            // must fit a signed VM integer; in particular, never fold through an overflowing SHL.
+            VmInstruction? ReadInteger(int depth)
+            {
+                // Fixed-width peephole rewrites can leave padding after INC/DEC.
+                while (cursor > 0 && instructions[cursor - 1].OpCode == OpCode.NOP) cursor--;
+                if (cursor == 0 || depth >= 32) return null;
+                var op = instructions[--cursor];
+                if (TryGetPushedInteger(op, out _)) return op;
+                if (op.OpCode is OpCode.INC or OpCode.DEC)
+                {
+                    var arg = ReadInteger(depth + 1);
+                    return arg is not null && TryGetPushedInteger(arg, out var n)
+                        ? PushInteger(op.OpCode == OpCode.INC ? n + 1 : n - 1) : null;
+                }
+                if (op.OpCode is not (OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.MOD
+                    or OpCode.AND or OpCode.OR or OpCode.XOR or OpCode.SHL or OpCode.SHR)) return null;
+                var right = ReadInteger(depth + 1);
+                if (right is null) return null;
+                var left = ReadInteger(depth + 1);
+                return left is null ? null : TryFoldBinary(left, right, op);
+            }
+        }
+
         private static VmInstruction? TryFoldBinary(VmInstruction left, VmInstruction right, VmInstruction op)
         {
             if (TryGetPushedInteger(left, out BigInteger l) && TryGetPushedInteger(right, out BigInteger r))
