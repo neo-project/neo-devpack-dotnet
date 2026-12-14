@@ -35,46 +35,27 @@ namespace Neo.Optimizer
 
             Script parsedScript = nef.Script;
             var instructions = parsedScript.EnumerateInstructions().ToList();
-            var addressByInstruction = instructions.ToDictionary(static item => item.instruction, static item => item.address);
-            var (jumpTargets, tryTargets, incomingTargets) = FindAllJumpAndTrySourceToTargets(instructions);
+            var (_, _, incomingTargets) = FindAllJumpAndTrySourceToTargets(instructions);
+            var methodEntries = manifest.Abi.Methods.Select(static method => method.Offset).ToHashSet();
 
-            HashSet<int> starts = [0];
-            foreach (Instruction target in jumpTargets.Values)
-                starts.Add(addressByInstruction[target]);
-            foreach ((Instruction target1, Instruction target2) in tryTargets.Values)
-            {
-                starts.Add(addressByInstruction[target1]);
-                starts.Add(addressByInstruction[target2]);
-            }
-            foreach (ContractMethodDescriptor method in manifest.Abi.Methods)
-                starts.Add(method.Offset);
-
-            List<List<Instruction>> blocks = [];
-            List<Instruction> current = [];
+            // Discover targets before rewriting, then consume each block once.
+            // Rewrites only touch the output buffer and preserve all offsets.
+            byte[] output = nef.Script.AsMemory().ToArray();
+            List<Instruction> block = [];
+            int blockAddress = 0;
             foreach ((int address, Instruction instruction) in instructions)
             {
-                if (current.Count > 0 && (starts.Contains(address) || allowedBasicBlockEnds.Contains(current[^1].OpCode)))
+                if (block.Count > 0 && (allowedBasicBlockEnds.Contains(block[^1].OpCode)
+                    || incomingTargets.ContainsKey(instruction) || methodEntries.Contains(address)))
                 {
-                    blocks.Add(current);
-                    current = [];
+                    RewriteBlock(block, blockAddress, output, rules);
+                    block.Clear();
+                    blockAddress = address;
                 }
-                current.Add(instruction);
-                if (allowedBasicBlockEnds.Contains(instruction.OpCode))
-                {
-                    blocks.Add(current);
-                    current = [];
-                }
+                block.Add(instruction);
             }
-
-            if (current.Count > 0)
-                blocks.Add(current);
-
-            byte[] output = nef.Script.AsMemory().ToArray();
-            foreach (List<Instruction> block in blocks)
-            {
-                int blockAddress = instructions.First(item => item.instruction == block[0]).address;
+            if (block.Count > 0)
                 RewriteBlock(block, blockAddress, output, rules);
-            }
 
             nef.Script = output;
             nef.CheckSum = NefFile.ComputeChecksum(nef);
