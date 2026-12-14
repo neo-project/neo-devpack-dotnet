@@ -41,12 +41,10 @@ public class UnitTest_NullableToString
             """;
 
         var context = TestHelper.CompileSingleContract(source);
-
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
 
         var engine = new TestEngine(true);
         var contract = engine.Deploy<NullableToStringContract>(context.CreateExecutable(), context.CreateManifest());
-
         Assert.AreEqual("42", contract.Direct(42));
         Assert.AreEqual("", contract.Direct(null));
         Assert.AreEqual("42|done", contract.WithSuffix(42));
@@ -56,8 +54,55 @@ public class UnitTest_NullableToString
         var receiverLoads = methodBlock
             .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
             .Count(line => line.Contains("LDARG 0", StringComparison.Ordinal));
-
         Assert.AreEqual(1, receiverLoads, $"Nullable<T>.ToString() should leave only the string result on the stack.\n{methodBlock}");
+    }
+
+    [TestMethod]
+    public void NullableIntegerToString()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+            using System.Numerics;
+
+            public class Contract : SmartContract
+            {
+                [DisplayName("interpolated")]
+                public static string Interpolated()
+                {
+                    sbyte? sbyteNull = null;
+                    sbyte? sbyteValue = -8;
+                    byte? byteNull = null;
+                    byte? byteValue = 9;
+                    short? shortNull = null;
+                    short? shortValue = -10;
+                    ushort? ushortNull = null;
+                    ushort? ushortValue = 11;
+                    int? intNull = null;
+                    int? intValue = -12;
+                    uint? uintNull = null;
+                    uint? uintValue = 13;
+                    long? longNull = null;
+                    long? longValue = -14;
+                    ulong? ulongNull = null;
+                    ulong? ulongValue = 15;
+                    BigInteger? bigIntegerNull = null;
+                    BigInteger? bigIntegerValue = -16;
+                    bool? boolValue = true;
+                    return $"{sbyteNull}|{sbyteValue}|{byteNull}|{byteValue}|{shortNull}|{shortValue}"
+                        + $"|{ushortNull}|{ushortValue}|{intNull}|{intValue}|{uintNull}|{uintValue}"
+                        + $"|{longNull}|{longValue}|{ulongNull}|{ulongValue}|{bigIntegerNull}|{bigIntegerValue}|{boolValue}";
+                }
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<NullableIntegerToStringContract>(context.CreateExecutable(), context.CreateManifest());
+        const string expected = "|-8||9||-10||11||-12||13||-14||15||-16|True";
+        Assert.AreEqual(expected, contract.Interpolated());
     }
 
     [TestMethod]
@@ -81,17 +126,14 @@ public class UnitTest_NullableToString
             """;
 
         var context = TestHelper.CompileSingleContract(source);
-
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
 
         var engine = new TestEngine(true);
         var contract = engine.Deploy<NullableCharToStringContract>(context.CreateExecutable(), context.CreateManifest());
-
         Assert.AreEqual("A", contract.Direct('A'));
         Assert.AreEqual("", contract.Direct(null));
         Assert.AreEqual("A|done", contract.WithSuffix('A'));
         Assert.AreEqual("|done", contract.WithSuffix(null));
-
         CollectionAssert.AreEqual(Array.Empty<byte>(), contract.Bytes(null));
         CollectionAssert.AreEqual(new byte[] { 0x00 }, contract.Bytes('\0'));
         CollectionAssert.AreEqual(new byte[] { 0x7F }, contract.Bytes('\u007F'));
@@ -123,6 +165,13 @@ public class UnitTest_NullableToString
 
         [DisplayName("withSuffix")]
         public abstract string? WithSuffix(BigInteger? value);
+    }
+
+    public abstract class NullableIntegerToStringContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("interpolated")]
+        public abstract string? Interpolated();
     }
 
     public abstract class NullableCharToStringContract(SmartContractInitialize initialize)
