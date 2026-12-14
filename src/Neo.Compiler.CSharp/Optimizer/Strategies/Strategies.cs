@@ -37,6 +37,7 @@ namespace Neo.Optimizer
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
             graph.RemoveUnreachable();
+            graph.EliminateCommonSubexpressions();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
             graph.RemoveUnusedMethodTokens();
