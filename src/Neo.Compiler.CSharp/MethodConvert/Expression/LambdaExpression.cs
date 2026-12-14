@@ -153,7 +153,7 @@ internal partial class MethodConvert
     private static bool CanCallMethod(SemanticModel model, IMethodSymbol current, IMethodSymbol target,
         HashSet<IMethodSymbol> visited)
     {
-        if (!visited.Add(current))
+        if (!visited.Add(current.OriginalDefinition))
             return false;
         foreach (SyntaxReference reference in current.DeclaringSyntaxReferences)
         {
@@ -164,9 +164,12 @@ internal partial class MethodConvert
             {
                 if (methodModel.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
                     continue;
-                if (SymbolEqualityComparer.Default.Equals(callee.OriginalDefinition, target.OriginalDefinition))
+                // A helper in another type can call back into the capturing method.
+                // Only follow bodies belonging to this compilation.
+                callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
+                if (SymbolEqualityComparer.Default.Equals(callee, target.OriginalDefinition))
                     return true;
-                if (SymbolEqualityComparer.Default.Equals(callee.ContainingType, target.ContainingType) &&
+                if (SymbolEqualityComparer.Default.Equals(callee.ContainingAssembly, model.Compilation.Assembly) &&
                     CanCallMethod(model, callee, target, visited))
                     return true;
             }
