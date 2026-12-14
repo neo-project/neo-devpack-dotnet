@@ -63,7 +63,7 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         public UInt160Set(byte[] prefix)
         {
-            ExecutionEngine.Assert(prefix.Length > 0 && prefix.Length <= MaxPrefixLength, "invalid prefix length");
+            ExecutionEngine.Assert(((BigInteger)prefix.Length).Within(1, MaxPrefixLength + 1), "invalid prefix length");
             map = new LocalStorageMap(prefix);
         }
 
