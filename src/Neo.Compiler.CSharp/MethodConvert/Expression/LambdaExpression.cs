@@ -168,22 +168,45 @@ internal partial class MethodConvert
         {
             SyntaxNode syntax = reference.GetSyntax();
             SemanticModel methodModel = model.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes(descendIntoChildren: node =>
-                node == syntax || node is not LambdaExpressionSyntax).OfType<InvocationExpressionSyntax>())
+            foreach (SyntaxNode call in syntax.DescendantNodes().Where(node => node is
+                InvocationExpressionSyntax or ObjectCreationExpressionSyntax or
+                ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax))
             {
                 if (methodModel.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
                     continue;
-                // A helper in another type can call back into the capturing method.
-                // Only follow bodies belonging to this compilation.
                 callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
-                if (SymbolEqualityComparer.Default.Equals(callee, target.OriginalDefinition))
-                    return true;
-                if (SymbolEqualityComparer.Default.Equals(callee.ContainingAssembly, model.Compilation.Assembly) &&
-                    CanCallMethod(model, callee, target, visited))
-                    return true;
+                foreach (IMethodSymbol possibleCallee in GetDispatchTargets(model.Compilation, callee))
+                {
+                    if (SymbolEqualityComparer.Default.Equals(possibleCallee, target.OriginalDefinition))
+                        return true;
+                    // A helper in another type, including a constructor or virtual override,
+                    // can call back into the capturing method. Follow only source bodies.
+                    if (SymbolEqualityComparer.Default.Equals(possibleCallee.ContainingAssembly, model.Compilation.Assembly) &&
+                        CanCallMethod(model, possibleCallee, target, visited))
+                        return true;
+                }
             }
         }
         return false;
+    }
+
+    private static IEnumerable<IMethodSymbol> GetDispatchTargets(Compilation compilation, IMethodSymbol callee)
+    {
+        yield return callee;
+        if (!callee.IsVirtual && !callee.IsAbstract && !callee.IsOverride)
+            yield break;
+
+        foreach (IMethodSymbol candidate in compilation.GetSymbolsWithName(callee.Name, SymbolFilter.Member).OfType<IMethodSymbol>())
+        {
+            for (IMethodSymbol? overridden = candidate.OverriddenMethod; overridden is not null;
+                overridden = overridden.OverriddenMethod)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(overridden.OriginalDefinition, callee))
+                    continue;
+                yield return candidate.OriginalDefinition;
+                break;
+            }
+        }
     }
 
     private static void RejectCapturedInstance(SemanticModel model, LambdaExpressionSyntax expression)
