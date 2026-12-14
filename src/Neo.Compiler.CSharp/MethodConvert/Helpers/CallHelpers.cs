@@ -481,6 +481,8 @@ internal partial class MethodConvert
             {
                 string parameterName = argument.NameColon.Name.Identifier.ValueText;
                 targetParameter = symbol.Parameters.FirstOrDefault(p => p.Name == parameterName);
+                if (targetParameter is not null)
+                    positionalIndex = Math.Max(positionalIndex, targetParameter.Ordinal + 1);
             }
 
             if (targetParameter is null) continue;

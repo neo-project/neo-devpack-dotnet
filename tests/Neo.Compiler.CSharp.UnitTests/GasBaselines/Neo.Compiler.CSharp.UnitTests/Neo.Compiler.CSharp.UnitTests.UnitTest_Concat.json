@@ -1,6 +1,20 @@
 {
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd1#1": 270966,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd1#2": 271045,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd2#1": 271461,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd2#2": 271540,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd2#3": 271337,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd2#4": 271417,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd3#1": 271957,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#1": 272454
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd3#2": 272036,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd3#3": 271833,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd3#4": 271833,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd3#5": 271789,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#1": 272454,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#2": 272532,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#3": 272329,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#4": 272329,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#5": 272329,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#6": 272205,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Concat.TestStringAdd4#7": 272160
 }

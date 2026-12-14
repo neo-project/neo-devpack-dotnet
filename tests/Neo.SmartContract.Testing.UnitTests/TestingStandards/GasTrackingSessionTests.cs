@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.SmartContract.Testing.GasRegression;
 using Neo.SmartContract.Testing.TestingStandards;
 using System;
 using System.Collections.Generic;
@@ -112,6 +113,147 @@ namespace Neo.SmartContract.Testing.UnitTests.TestingStandards
                 Environment.SetEnvironmentVariable(GasTrackingSession.DirectoryVariable, previousDir);
                 GasTrackingSession.Reset();
                 Directory.Delete(dir, true);
+            }
+        }
+
+        [TestMethod]
+        public void VerifyRejectsMissingBaselineParentEvenWhenNoTrackedTestRuns()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "neo-gas-" + Guid.NewGuid().ToString("N"));
+            var baseline = Path.Combine(root, "GasBaselines", "Fixture");
+
+            WithGasConfiguration("Verify", baseline, root, () =>
+            {
+                var error = Assert.ThrowsExactly<InvalidOperationException>(() => GasTrackingSession.Finish(typeof(GasTrackingSessionTests).Assembly));
+                Assert.Contains("parent directory", error.Message);
+                Assert.Contains(baseline, error.Message);
+                Assert.IsFalse(Directory.Exists(root));
+            });
+        }
+
+        [TestMethod]
+        [DataRow(null, true)]
+        [DataRow("Off", false)]
+        public void ExplicitOffSkipsCopiedBaselineButUnmanagedModeUsesIt(string? mode, bool tracks)
+        {
+            var name = "GasOutputFixture" + Guid.NewGuid().ToString("N");
+            var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName(name), AssemblyBuilderAccess.Run);
+            var directory = Path.Combine(AppContext.BaseDirectory, "GasBaselines", name);
+            Directory.CreateDirectory(directory);
+            try
+            {
+                File.WriteAllText(Path.Combine(directory, "Fixture.json"), "{\"Fixture.Check#1\": 10}");
+                WithGasConfiguration(mode, null, null, () =>
+                {
+                    using var scope = GasTrackingSession.Begin(assembly, "Fixture.Check");
+                    if (tracks)
+                        Assert.IsNotNull(scope);
+                    else
+                        Assert.IsNull(scope);
+                });
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [TestMethod]
+        public void UpdateCreatesBaselineAndVerifyRejectsMissingOrChangedMeasurements()
+        {
+            var assembly = CreateManagedFixture();
+            var root = Directory.CreateTempSubdirectory("neo-gas-");
+            var baseline = Path.Combine(root.FullName, "Fixture");
+            var output = Path.Combine(root.FullName, "generated");
+            try
+            {
+                WithGasConfiguration("Update", baseline, output, () =>
+                {
+                    RecordExecution(assembly, 10);
+                    GasTrackingSession.Finish(assembly);
+                });
+                Assert.AreEqual(10L, GasBaselineStore.Load(baseline)["TrackedClass.Active#1"]);
+
+                WithGasConfiguration("Verify", baseline, output, () =>
+                {
+                    RecordExecution(assembly, 10);
+                    GasTrackingSession.Finish(assembly);
+                });
+
+                WithGasConfiguration("Verify", baseline, output, () =>
+                {
+                    var incomplete = Assert.ThrowsExactly<AssertFailedException>(() => GasTrackingSession.Finish(assembly));
+                    Assert.Contains("run was not complete", incomplete.Message);
+                });
+
+                WithGasConfiguration("Verify", baseline, output, () =>
+                {
+                    RecordExecution(assembly, 11);
+                    var regression = Assert.ThrowsExactly<AssertFailedException>(() => GasTrackingSession.Finish(assembly));
+                    Assert.Contains("TrackedClass.Active#1: 10 -> 11", regression.Message);
+                });
+                Assert.AreEqual(10L, GasBaselineStore.Load(baseline)["TrackedClass.Active#1"]);
+
+                File.Delete(Path.Combine(baseline, "TrackedClass.json"));
+                WithGasConfiguration("Verify", baseline, output, () =>
+                {
+                    RecordExecution(assembly, 10);
+                    var missing = Assert.ThrowsExactly<AssertFailedException>(() => GasTrackingSession.Finish(assembly));
+                    Assert.Contains("out of date", missing.Message);
+                });
+                Assert.IsEmpty(GasBaselineStore.Load(baseline));
+            }
+            finally
+            {
+                root.Delete(true);
+            }
+        }
+
+        private static Assembly CreateManagedFixture()
+        {
+            var assembly = AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("GasManagedFixture"), AssemblyBuilderAccess.Run);
+            var module = assembly.DefineDynamicModule("Main");
+            var type = module.DefineType("TrackedClass", TypeAttributes.Public, typeof(TestBaseWithGasTracking<InventoryContract>));
+            type.SetCustomAttribute(new CustomAttributeBuilder(typeof(TestClassAttribute).GetConstructor(Type.EmptyTypes)!, []));
+            var attribute = typeof(GasTrackingSessionTests).GetMethod(nameof(UpdateCreatesBaselineAndVerifyRejectsMissingOrChangedMeasurements))!
+                .CustomAttributes.Single(a => a.AttributeType == typeof(TestMethodAttribute));
+            var method = type.DefineMethod("Active", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
+            method.SetCustomAttribute(new CustomAttributeBuilder(attribute.Constructor, attribute.ConstructorArguments.Select(a => a.Value).ToArray()));
+            method.GetILGenerator().Emit(OpCodes.Ret);
+            type.CreateType();
+            return assembly;
+        }
+
+        private static void RecordExecution(Assembly assembly, long gas)
+        {
+            using var scope = GasTrackingSession.Begin(assembly, "TrackedClass.Active");
+            Assert.IsNotNull(scope);
+            GasExecutionTracker.Record(gas, halted: true);
+            GasTrackingSession.Complete(assembly, scope, testCompleted: true);
+        }
+
+        private static void WithGasConfiguration(string? mode, string? baseline, string? output, Action action)
+        {
+            (string Name, string? Value)[] variables =
+            [
+                (GasTrackingSession.ModeVariable, mode),
+                (GasTrackingSession.DirectoryVariable, baseline),
+                (GasTrackingSession.OutputDirectoryVariable, output),
+                (GasRegressionReport.ReportDirectoryVariable, null),
+            ];
+            var previous = variables.Select(v => Environment.GetEnvironmentVariable(v.Name)).ToArray();
+            GasTrackingSession.Reset();
+            try
+            {
+                foreach (var (name, value) in variables)
+                    Environment.SetEnvironmentVariable(name, value);
+                action();
+            }
+            finally
+            {
+                for (var i = 0; i < variables.Length; i++)
+                    Environment.SetEnvironmentVariable(variables[i].Name, previous[i]);
+                GasTrackingSession.Reset();
             }
         }
 
