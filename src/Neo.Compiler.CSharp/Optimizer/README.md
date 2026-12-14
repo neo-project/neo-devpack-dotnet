@@ -144,6 +144,27 @@ nccs MyContract.csproj --optimize experimental
 nccs MyContract.csproj --optimize all
 ```
 
+## Measuring individual passes
+
+`PassManager.OptimizeWithReport` runs on private copies of a valid NEF, manifest
+and optional debug data. A failed pass throws without changing the supplied
+assets. The regular compiler uses the same schedule without copying the inputs
+or recording timings.
+
+```csharp
+var report = PassManager.OptimizeWithReport(nef, manifest, debugInfo,
+    OptimizationPass.Peephole | OptimizationPass.ConstantFolding);
+foreach (var step in report.Measurements)
+    Console.WriteLine($"{step.Pass} {step.InputBytes} -> {step.OutputBytes} bytes in {step.Elapsed}");
+```
+
+The fixed order is peephole rewriting, static-field simplification, constant
+folding and control-flow cleanup. Every nonempty selection includes the last
+stage for compaction, token cleanup and offset repair. Byte counts include any
+pending NOP padding, so a local rewrite can show savings only at compaction.
+`OptimizationPass.None` returns copies without executing passes. Timings measure
+compiler work and have no effect on the emitted contract.
+
 ## Architecture
 
 ```
