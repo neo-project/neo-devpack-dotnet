@@ -74,6 +74,9 @@ namespace Neo.SmartContract.Testing.TestingStandards
                 var mode = GasBaselineMode.Off;
                 if (!string.IsNullOrWhiteSpace(text) && !Enum.TryParse(text.Trim(), true, out mode))
                     throw new InvalidOperationException($"Unknown GAS baseline mode '{text}'. Use off, update or verify.");
+
+                // An explicit opt-out also disables comparison against snapshots copied to the test output.
+                if (mode == GasBaselineMode.Off && !string.IsNullOrWhiteSpace(explicitMode)) return state;
                 if (string.IsNullOrWhiteSpace(explicitMode) && mode == GasBaselineMode.Update && IsCi())
                     mode = GasBaselineMode.Verify;
 
@@ -84,12 +87,15 @@ namespace Neo.SmartContract.Testing.TestingStandards
                 {
                     if (string.IsNullOrWhiteSpace(directory))
                     {
-                        if (!string.IsNullOrWhiteSpace(explicitMode))
+                        if (mode == GasBaselineMode.Verify || !string.IsNullOrWhiteSpace(explicitMode))
                             throw new InvalidOperationException($"GAS baseline mode '{mode}' requires {DirectoryVariable} or the {DirectoryMetadataKey} assembly metadata.");
                         mode = GasBaselineMode.Off;
                     }
                     else if (!System.IO.Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(directory))))
                     {
+                        if (mode == GasBaselineMode.Verify)
+                            throw new InvalidOperationException($"Cannot verify GAS baselines: the parent directory of '{directory}' does not exist.");
+
                         // A build made in another checkout: never create baselines at a stale location.
                         Console.Error.WriteLine($"GAS baselines are not managed: '{directory}' does not belong to this checkout.");
                         mode = GasBaselineMode.Off;
@@ -230,7 +236,7 @@ namespace Neo.SmartContract.Testing.TestingStandards
 
             foreach (var type in assembly.GetTypes())
             {
-                if (type.IsAbstract || type.IsGenericTypeDefinition || type.GetCustomAttribute<TestClassAttribute>() is null || !DerivesFromTestBase(type))
+                if (type.IsAbstract || type.IsGenericTypeDefinition || type.GetCustomAttribute<TestClassAttribute>() is null || !typeof(IGasTrackedTest).IsAssignableFrom(type))
                     continue;
 
                 foreach (var method in type.GetMethods(BindingFlags.Public | BindingFlags.Instance))
@@ -250,13 +256,6 @@ namespace Neo.SmartContract.Testing.TestingStandards
                 }
             }
             return new GasRunInventory(expected, ignored);
-        }
-
-        private static bool DerivesFromTestBase(Type type)
-        {
-            for (var current = type.BaseType; current is not null; current = current.BaseType)
-                if (current.IsGenericType && current.GetGenericTypeDefinition() == typeof(TestBaseWithGasTracking<>)) return true;
-            return false;
         }
 
         private static void WriteTestReport(Assembly assembly, string testId, GasRegressionReport report)
