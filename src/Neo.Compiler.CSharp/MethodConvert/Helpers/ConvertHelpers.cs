@@ -98,6 +98,8 @@ internal partial class MethodConvert
         _inlineMethodSymbols.Push(inlineSymbol);
         _inlineReturnTargets.Push(inlineReturnTarget);
         _inlineStatementDepths.Push(_generalStatementStack.Count);
+        // Arguments use the caller's checked context. The callee starts with the compilation default.
+        _checkedStack.Push(_context.Options.Checked);
 
         try
         {
@@ -134,6 +136,7 @@ internal partial class MethodConvert
         }
         finally
         {
+            _checkedStack.Pop();
             _inlineStackDepthScopes.Pop();
             _inlineReturnTargets.Pop();
             _inlineStatementDepths.Pop();
