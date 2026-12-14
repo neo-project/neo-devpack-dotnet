@@ -266,6 +266,9 @@ namespace Neo.Compiler
             if (!ValidateContractDescriptor(contract))
                 throw new CompilationException(symbol, DiagnosticId.InvalidArgument, $"The value {contract} is not a valid ContractPermission descriptor.");
 
+            if (methods.Count == 0)
+                throw new CompilationException(symbol, DiagnosticId.InvalidArgument, "ContractPermission methods cannot be empty. Use Method.Any to allow all methods.");
+
             foreach (string method in methods)
             {
                 if (string.IsNullOrEmpty(method))
