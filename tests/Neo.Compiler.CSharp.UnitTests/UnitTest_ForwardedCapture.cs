@@ -26,6 +26,7 @@ public class UnitTest_ForwardedCapture
     [DataRow("Block(() => n)")]
     [DataRow("Relay(() => n)")]
     [DataRow("Alias(() => n)")]
+    [DataRow("Reassigned(() => n)")]
     [DataRow("Coalesce(() => n)")]
     [DataRow("Parenthesized(() => n)")]
     [DataRow("Pass(Pass(() => n))")]
@@ -49,6 +50,7 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> Block(Func<int> f) { return f; }
                 private static Func<int> Relay(Func<int> f) => Pass(f);
                 private static Func<int> Alias(Func<int> f) { var copy = f; return Pass(copy); }
+                private static Func<int> Reassigned(Func<int> f) { var copy = Zero; copy = f; return copy; }
                 private static Func<int> Coalesce(Func<int> f) => f ?? Zero;
                 private static Func<int> Parenthesized(Func<int> f) => (f);
                 private static Func<int> Select(Func<int> first, Func<int> second) => second;
@@ -134,6 +136,7 @@ public class UnitTest_ForwardedCapture
                     return Zero;
                 }
                 private static void Use(Func<int> f) { }
+                private static Func<int> Overwritten(Func<int> f) { var copy = f; copy = Zero; return copy; }
 
                 public static int Run(int n)
                 {
@@ -142,7 +145,8 @@ public class UnitTest_ForwardedCapture
                     // A delegate parameter is not a forwarding helper.
                     var applied = ((Func<Func<int>, Func<int>>)(g => () => 0))(() => n);
                     Use(() => n);
-                    return cyclic() + trapped() + applied();
+                    var overwritten = Overwritten(() => n);
+                    return cyclic() + trapped() + applied() + overwritten();
                 }
             }
             """;

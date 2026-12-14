@@ -47,6 +47,7 @@ internal partial class MethodConvert
         parameter = parameter.OriginalDefinition;
         if (!path.Add(parameter))
             return false;
+        var aliases = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
         try
         {
             foreach (var reference in method.DeclaringSyntaxReferences)
@@ -78,7 +79,7 @@ internal partial class MethodConvert
         {
             ILocalReferenceOperation local when local.Local.DeclaringSyntaxReferences.FirstOrDefault() is { } declaration &&
                 local.SemanticModel?.GetOperation(declaration.GetSyntax()) is IVariableDeclaratorOperation variable
-                => Forwards(variable.Initializer?.Value),
+                => ForwardsAlias(local, variable),
             IParameterReferenceOperation p => SymbolEqualityComparer.Default.Equals(p.Parameter, parameter),
             IConversionOperation conversion when !conversion.Conversion.IsUserDefined => Forwards(conversion.Operand),
             IParenthesizedOperation parentheses => Forwards(parentheses.Operand),
@@ -88,5 +89,45 @@ internal partial class MethodConvert
                 ReturnsCallback(compilation, a.Parameter, path)),
             _ => false
         };
+
+        // A local alias forwards the value of the assignment that reaches the
+        // reference. A reassignment in another branch or in a loop can reach it
+        // too, so then any forwarding assignment counts.
+        bool ForwardsAlias(ILocalReferenceOperation reference, IVariableDeclaratorOperation variable)
+        {
+            if (!aliases.Add(reference.Local)) return false;
+            try
+            {
+                var model = reference.SemanticModel!;
+                var body = variable.Syntax.Ancestors().OfType<BlockSyntax>().LastOrDefault();
+                var assignments = body?.DescendantNodes().OfType<AssignmentExpressionSyntax>() ??
+                    Enumerable.Empty<AssignmentExpressionSyntax>();
+                var writes = assignments
+                    .Where(a => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(a.Left).Symbol, reference.Local))
+                    .Select(a => (Node: (SyntaxNode)a, Value: model.GetOperation(a.Right),
+                        Compound: a.OperatorToken.ValueText != "="))
+                    .Append((Node: (SyntaxNode)variable.Syntax, Value: variable.Initializer?.Value, Compound: false))
+                    .OrderBy(w => w.Node.SpanStart)
+                    .ToArray();
+                var before = writes.Where(w => w.Node.Span.End <= reference.Syntax.SpanStart).ToArray();
+                if (before.Length == 0) return false;
+                var last = before[^1];
+                return before.Length == writes.Length && !last.Compound &&
+                    Statement(last.Node).Parent == Statement(reference.Syntax).Parent
+                    ? Forwards(last.Value)
+                    : writes.Any(w => Forwards(w.Value));
+            }
+            finally
+            {
+                aliases.Remove(reference.Local);
+            }
+        }
+
+        static SyntaxNode Statement(SyntaxNode node)
+        {
+            while (node.Parent is not null and not BlockSyntax and not ElseClauseSyntax and not SwitchSectionSyntax)
+                node = node.Parent;
+            return node;
+        }
     }
 }
