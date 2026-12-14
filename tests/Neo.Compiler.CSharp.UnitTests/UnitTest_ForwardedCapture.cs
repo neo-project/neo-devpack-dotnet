@@ -29,6 +29,16 @@ public class UnitTest_ForwardedCapture
     [DataRow("Reassigned(() => n)")]
     [DataRow("MaybeOverwrite(() => n, false)")]
     [DataRow("MaybeSkip(() => n, 0)")]
+    [DataRow("ShortCircuits(() => n, false)")]
+    [DataRow("ShortCircuitsOr(() => n, false)")]
+    [DataRow("ReassignedParameter(() => n, false)")]
+    [DataRow("Caught(() => n)")]
+    [DataRow("Finally(() => n)")]
+    [DataRow("CoalesceAssign(() => n)")]
+    [DataRow("ByRef(() => n)")]
+    [DataRow("OutVar(() => n)")]
+    [DataRow("Deconstructed(() => n)")]
+    [DataRow("Declared(() => n)")]
     [DataRow("Deferred(() => n)")]
     [DataRow("Kept(() => n, false)")]
     [DataRow("Inline(() => n, false)")]
@@ -60,6 +70,19 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> Reassigned(Func<int> f) { var copy = Zero; copy = f; return copy; }
                 private static Func<int> MaybeOverwrite(Func<int> f, bool flag) { var copy = f; if (flag) copy = Zero; return copy; }
                 private static Func<int> MaybeSkip(Func<int> f, int count) { var copy = f; for (int i = 0; i < count; i++) copy = Zero; return copy; }
+                private static bool Always(Func<int> f) => true;
+                private static Func<int> ShortCircuits(Func<int> f, bool flag) { var copy = f; bool unused = flag && Always(copy = Zero); return copy; }
+                private static Func<int> ShortCircuitsOr(Func<int> f, bool flag) { var copy = Zero; bool unused = flag || Always(copy = f); return copy; }
+                private static Func<int> ReassignedParameter(Func<int> f, bool flag) { if (flag) f = Zero; return f; }
+                private static void Use(Func<int> f) { }
+                private static Func<int> Caught(Func<int> f) { var copy = f; try { Use(copy); } catch { return copy; } return Zero; }
+                private static Func<int> Finally(Func<int> f) { Func<int> copy = Zero; try { Use(copy); } finally { copy = f; } return copy; }
+                private static Func<int> CoalesceAssign(Func<int> f) { Func<int> copy = null; copy ??= f; return copy; }
+                private static void Assign(out Func<int> g) { g = Zero; }
+                private static Func<int> ByRef(Func<int> f) { Assign(out f); return f; }
+                private static Func<int> OutVar(Func<int> f) { Assign(out var copy); return copy; }
+                private static Func<int> Deconstructed(Func<int> f) { Func<int> copy, other; (copy, other) = (f, (Func<int>)Zero); return copy; }
+                private static Func<int> Declared(Func<int> f) { (var copy, var other) = (f, (Func<int>)Zero); return copy; }
                 private static Func<int> Deferred(Func<int> f) { var copy = f; Action overwrite = () => copy = Zero; return copy; }
                 private static Func<int> Kept(Func<int> f, bool flag) { var copy = f; copy = flag ? Zero : copy; return copy; }
                 private static Func<int> Inline(Func<int> f, bool flag) { var copy = f; Func<int> unused = flag ? (copy = Zero) : copy; return copy; }
@@ -151,6 +174,9 @@ public class UnitTest_ForwardedCapture
                 }
                 private static void Use(Func<int> f) { }
                 private static Func<int> Overwritten(Func<int> f) { var copy = f; copy = Zero; return copy; }
+                private static Func<int> Dropped(Func<int> f) { f = Zero; return f; }
+                private static Func<int> Later(Func<int> f) { var copy = Zero; var first = copy; copy = f; return first; }
+                private static Func<int> Failed(Func<int> f) { try { Use(f); return Zero; } finally { } }
 
                 public static int Run(int n)
                 {
@@ -160,7 +186,10 @@ public class UnitTest_ForwardedCapture
                     var applied = ((Func<Func<int>, Func<int>>)(g => () => 0))(() => n);
                     Use(() => n);
                     var overwritten = Overwritten(() => n);
-                    return cyclic() + trapped() + applied() + overwritten();
+                    var dropped = Dropped(() => n);
+                    var later = Later(() => n);
+                    var failed = Failed(() => n);
+                    return cyclic() + trapped() + applied() + overwritten() + dropped() + later() + failed();
                 }
             }
             """;

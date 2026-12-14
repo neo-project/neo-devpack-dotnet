@@ -11,6 +11,7 @@
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 using System.Collections.Generic;
 using System.Linq;
@@ -47,16 +48,14 @@ internal partial class MethodConvert
         parameter = parameter.OriginalDefinition;
         if (!path.Add(parameter))
             return false;
-        var aliases = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
         try
         {
             foreach (var reference in method.DeclaringSyntaxReferences)
             {
-                if (reference.GetSyntax() is not MethodDeclarationSyntax declaration)
-                    continue;
-
-                var model = compilation.GetSemanticModel(declaration.SyntaxTree);
-                if (model.GetOperation(declaration) is { } body && ReturnsValue(body))
+                SyntaxNode syntax = reference.GetSyntax();
+                var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+                if (model.GetOperation(syntax) is IMethodBodyOperation body &&
+                    ControlFlowGraph.Create(body) is { } graph && ForwardsCallback(graph))
                     return true;
             }
             return false;
@@ -66,94 +65,206 @@ internal partial class MethodConvert
             path.Remove(parameter);
         }
 
-        // Both expression bodies and explicit return statements have a return
-        // operation. Returns in nested functions belong to a different call.
-        bool ReturnsValue(IOperation operation) => operation switch
+        // Follow "may hold the callback" over the control flow graph. The
+        // parameter starts tainted, an assignment replaces the taint of its
+        // target, branches and loops merge the taint of every path that can
+        // reach them, and a return of a tainted value forwards the callback.
+        bool ForwardsCallback(ControlFlowGraph graph)
         {
-            IReturnOperation result => Forwards(result.ReturnedValue),
-            IAnonymousFunctionOperation or ILocalFunctionOperation => false,
-            _ => operation.ChildOperations.Any(ReturnsValue)
-        };
-
-        bool Forwards(IOperation? value) => value switch
-        {
-            ILocalReferenceOperation local when local.Local.DeclaringSyntaxReferences.FirstOrDefault() is { } declaration &&
-                local.SemanticModel?.GetOperation(declaration.GetSyntax()) is IVariableDeclaratorOperation variable
-                => ForwardsAlias(local, variable),
-            IParameterReferenceOperation p => SymbolEqualityComparer.Default.Equals(p.Parameter, parameter),
-            IConversionOperation conversion when !conversion.Conversion.IsUserDefined => Forwards(conversion.Operand),
-            IParenthesizedOperation parentheses => Forwards(parentheses.Operand),
-            IConditionalOperation conditional => Forwards(conditional.WhenTrue) || Forwards(conditional.WhenFalse),
-            ICoalesceOperation coalesce => Forwards(coalesce.Value) || Forwards(coalesce.WhenNull),
-            IInvocationOperation call => call.Arguments.Any(a => a.Parameter is not null && Forwards(a.Value) &&
-                ReturnsCallback(compilation, a.Parameter, path)),
-            _ => false
-        };
-
-        // A local alias forwards the value of the assignment that reaches the
-        // reference. A reassignment that is skipped, that runs in another
-        // branch or in a loop, or that keeps the previous value lets an
-        // earlier value through, so then any forwarding assignment counts.
-        bool ForwardsAlias(ILocalReferenceOperation reference, IVariableDeclaratorOperation variable)
-        {
-            if (!aliases.Add(reference.Local)) return false;
-            try
+            var states = new Dictionary<BasicBlock, TaintState>();
+            var pending = new Queue<BasicBlock>();
+            var queued = new HashSet<BasicBlock>();
+            foreach (var block in graph.Blocks)
+                states[block] = new TaintState();
+            var entry = graph.Blocks[0];
+            states[entry].Symbols.Add(parameter);
+            pending.Enqueue(entry);
+            queued.Add(entry);
+            while (pending.Count > 0)
             {
-                var model = reference.SemanticModel!;
-                var block = Statement(reference.Syntax).Parent as BlockSyntax;
-                var body = variable.Syntax.Ancestors().OfType<BlockSyntax>().LastOrDefault();
-                var assignments = body?.DescendantNodes().OfType<AssignmentExpressionSyntax>() ??
-                    Enumerable.Empty<AssignmentExpressionSyntax>();
-                var writes = assignments
-                    .Where(a => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(a.Left).Symbol, reference.Local))
-                    .Select(a => (Node: (SyntaxNode)a, Value: model.GetOperation(a.Right),
-                        Compound: a.OperatorToken.ValueText != "="))
-                    .Append((Node: (SyntaxNode)variable.Syntax, Value: variable.Initializer?.Value, Compound: false))
-                    .OrderBy(w => w.Node.SpanStart)
-                    .ToArray();
-                var before = writes.Where(w => w.Node.Span.End <= reference.Syntax.SpanStart).ToArray();
-                if (before.Length == 0) return false;
-                var last = before[^1];
-                return before.Length == writes.Length && !last.Compound && !ReadsAlias(last.Value) &&
-                    AlwaysRuns(last.Node, block)
-                    ? Forwards(last.Value)
-                    : writes.Any(w => Forwards(w.Value));
-            }
-            finally
-            {
-                aliases.Remove(reference.Local);
-            }
-
-            // A write that reads the alias keeps whatever it held before.
-            bool ReadsAlias(IOperation? value) => value?.Syntax.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
-                .Any(i => SymbolEqualityComparer.Default.Equals(reference.SemanticModel!.GetSymbolInfo(i).Symbol, reference.Local)) == true;
-        }
-
-        // The write runs before the reference only when it belongs to a
-        // statement of the same block and is not nested in a branch, a loop or
-        // a conditional expression.
-        static bool AlwaysRuns(SyntaxNode node, BlockSyntax? block)
-        {
-            for (var current = node; block is not null && current.Parent is not null && current is not BlockSyntax;
-                current = current.Parent)
-            {
-                switch (current.Parent)
+                var block = pending.Dequeue();
+                queued.Remove(block);
+                var state = states[block].Clone();
+                var thrown = new TaintState();
+                var handlers = Handlers(block);
+                foreach (var operation in block.Operations)
                 {
-                    case LambdaExpressionSyntax or AnonymousMethodExpressionSyntax or LocalFunctionStatementSyntax:
-                    case ConditionalExpressionSyntax or SwitchExpressionSyntax:
-                        return false;
+                    if (handlers.Count > 0) thrown.MergeFrom(state);
+                    if (Flow(operation, state)) return true;
                 }
-                // A write below a statement is nested in a branch or a loop.
-                if (current is StatementSyntax) return current.Parent == block;
+                if (block.BranchValue is not null)
+                {
+                    if (Flow(block.BranchValue, state)) return true;
+                    if (block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return &&
+                        Tainted(block.BranchValue, state))
+                        return true;
+                }
+                if (handlers.Count > 0) thrown.MergeFrom(state);
+                Propagate(block.FallThroughSuccessor, state);
+                Propagate(block.ConditionalSuccessor, state);
+                foreach (var handler in handlers)
+                    Merge(handler, thrown);
             }
             return false;
+
+            void Merge(BasicBlock target, TaintState incoming)
+            {
+                if (states[target].MergeFrom(incoming) && queued.Add(target))
+                    pending.Enqueue(target);
+            }
+
+            void Propagate(ControlFlowBranch? branch, TaintState state)
+            {
+                if (branch?.Destination is not { } destination ||
+                    branch.Semantics is not (ControlFlowBranchSemantics.Regular or ControlFlowBranchSemantics.None))
+                    return;
+                var outgoing = state.Clone();
+                foreach (var region in branch.FinallyRegions)
+                    Finish(region, outgoing);
+                Merge(destination, outgoing);
+            }
+
+            // A finally block runs before the branch lands, but it may not run
+            // to completion, so it can only add taint here.
+            void Finish(ControlFlowRegion region, TaintState state)
+            {
+                for (var ordinal = region.FirstBlockOrdinal; ordinal <= region.LastBlockOrdinal; ordinal++)
+                {
+                    var block = graph.Blocks[ordinal];
+                    if (!block.IsReachable) continue;
+                    foreach (var operation in block.Operations)
+                        Flow(operation, state, keep: true);
+                }
+            }
+
+            // A block in a try region can jump to the handlers of the try from
+            // any point, without an explicit branch in the graph.
+            List<BasicBlock> Handlers(BasicBlock block)
+            {
+                var handlers = new List<BasicBlock>();
+                for (var region = block.EnclosingRegion; region?.EnclosingRegion is { } parent; region = parent)
+                {
+                    if (region.Kind != ControlFlowRegionKind.Try ||
+                        parent.Kind is not (ControlFlowRegionKind.TryAndCatch or ControlFlowRegionKind.TryAndFinally))
+                        continue;
+                    foreach (var sibling in parent.NestedRegions)
+                        if (sibling != region && sibling.Kind is ControlFlowRegionKind.Catch or ControlFlowRegionKind.Filter or
+                                ControlFlowRegionKind.FilterAndHandler or ControlFlowRegionKind.Finally)
+                            handlers.Add(graph.Blocks[sibling.FirstBlockOrdinal]);
+                }
+                return handlers;
+            }
+
+            // Returns true when this operation returns a tainted value.
+            bool Flow(IOperation? operation, TaintState state, bool keep = false)
+            {
+                switch (operation)
+                {
+                    case null:
+                    case IAnonymousFunctionOperation or ILocalFunctionOperation or IFlowAnonymousFunctionOperation:
+                        return false;
+                    case ISimpleAssignmentOperation assignment:
+                        if (Flow(assignment.Value, state, keep)) return true;
+                        UpdateTarget(assignment.Target, Tainted(assignment.Value, state), keep || assignment.IsRef, state);
+                        return false;
+                    case IDeconstructionAssignmentOperation deconstruction:
+                        if (Flow(deconstruction.Value, state, keep)) return true;
+                        if (Tainted(deconstruction.Value, state)) UpdateTarget(deconstruction.Target, true, keep, state);
+                        return false;
+                    case IFlowCaptureOperation capture:
+                        if (Flow(capture.Value, state, keep)) return true;
+                        if (Tainted(capture.Value, state)) state.Captures.Add(capture.Id);
+                        if (ReferencedSymbol(capture.Value) is { } captured) state.Targets[capture.Id] = captured;
+                        return false;
+                    case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } argument:
+                        if (Flow(argument.Value, state, keep)) return true;
+                        // The callee can store the callback into a passed reference.
+                        UpdateTarget(argument.Value, true, true, state);
+                        return false;
+                    default:
+                        foreach (var child in operation.ChildOperations)
+                            if (Flow(child, state, keep)) return true;
+                        return false;
+                }
+            }
+
+            void UpdateTarget(IOperation? target, bool tainted, bool keep, TaintState state)
+            {
+                switch (target)
+                {
+                    case ILocalReferenceOperation local:
+                        SetSymbol(local.Local, tainted, keep, state);
+                        break;
+                    case IParameterReferenceOperation p:
+                        SetSymbol(p.Parameter, tainted, keep, state);
+                        break;
+                    case IDeclarationExpressionOperation declaration:
+                        UpdateTarget(declaration.Expression, tainted, keep, state);
+                        break;
+                    case ITupleOperation tuple:
+                        foreach (var element in tuple.Elements) UpdateTarget(element, tainted, keep, state);
+                        break;
+                    case IFlowCaptureReferenceOperation reference:
+                        if (state.Targets.TryGetValue(reference.Id, out var captured))
+                            SetSymbol(captured, tainted, keep, state);
+                        break;
+                }
+            }
+
+            static ISymbol? ReferencedSymbol(IOperation operation) => operation switch
+            {
+                ILocalReferenceOperation local => local.Local,
+                IParameterReferenceOperation parameter => parameter.Parameter,
+                _ => null
+            };
+
+            static void SetSymbol(ISymbol symbol, bool tainted, bool keep, TaintState state)
+            {
+                if (tainted) state.Symbols.Add(symbol);
+                else if (!keep) state.Symbols.Remove(symbol);
+            }
+
+            bool Tainted(IOperation? value, TaintState state) => value switch
+            {
+                IParameterReferenceOperation p => state.Symbols.Contains(p.Parameter),
+                ILocalReferenceOperation local => state.Symbols.Contains(local.Local),
+                IFlowCaptureReferenceOperation reference => state.Captures.Contains(reference.Id) ||
+                    state.Targets.TryGetValue(reference.Id, out var captured) && state.Symbols.Contains(captured),
+                ISimpleAssignmentOperation assignment => Tainted(assignment.Value, state),
+                IConversionOperation conversion when !conversion.Conversion.IsUserDefined => Tainted(conversion.Operand, state),
+                ITupleOperation tuple => tuple.Elements.Any(element => Tainted(element, state)),
+                IInvocationOperation call => call.Arguments.Any(a => a.Parameter is not null && Tainted(a.Value, state) &&
+                    ReturnsCallback(compilation, a.Parameter, path)),
+                _ => false
+            };
+        }
+    }
+
+    private sealed class TaintState
+    {
+        public HashSet<ISymbol> Symbols { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<CaptureId> Captures { get; } = new();
+        public Dictionary<CaptureId, ISymbol> Targets { get; } = new();
+
+        public TaintState Clone()
+        {
+            var clone = new TaintState();
+            clone.Symbols.UnionWith(Symbols);
+            clone.Captures.UnionWith(Captures);
+            foreach (var target in Targets) clone.Targets[target.Key] = target.Value;
+            return clone;
         }
 
-        static SyntaxNode Statement(SyntaxNode node)
+        public bool MergeFrom(TaintState other)
         {
-            while (node.Parent is not null and not BlockSyntax and not ElseClauseSyntax and not SwitchSectionSyntax)
-                node = node.Parent;
-            return node;
+            var changed = false;
+            foreach (var symbol in other.Symbols) changed |= Symbols.Add(symbol);
+            foreach (var capture in other.Captures) changed |= Captures.Add(capture);
+            foreach (var target in other.Targets)
+            {
+                if (Targets.TryAdd(target.Key, target.Value)) changed = true;
+            }
+            return changed;
         }
     }
 }
