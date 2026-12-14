@@ -33,7 +33,9 @@ class SelectionTests(unittest.TestCase):
                      'src/Neo.SmartContract.Analyzer/AnalyzerReleases.Shipped.md',
                      'tests/Directory.Build.props', 'global.json', 'NuGet.Config',
                      '.github/workflows/main.yml', 'profiles/notes.txt',
-                     'tests/Neo.Compiler.CSharp.UnitTests/Test.cs', 'new-module/file']:
+                     'tests/Neo.Compiler.CSharp.UnitTests/Test.cs', 'new-module/file',
+                     'tests/Neo.SmartContract.Template.UnitTests/GasBaselines/Neo.SmartContract.Template.UnitTests/Test.json',
+                     'tests/Neo.SmartContract.Template.UnitTests/templates/neocontractnep17/Nep17ContractTests.cs']:
             with self.subTest(path=path):
                 self.assertEqual({'full'}, select(['README.md', path]))
 
