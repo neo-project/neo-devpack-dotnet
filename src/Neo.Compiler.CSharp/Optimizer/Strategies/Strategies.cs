@@ -17,15 +17,13 @@ namespace Neo.Optimizer
 {
     internal static class Strategies
     {
-        public static (NefFile, ContractManifest, JObject?) Run(NefFile nef, ContractManifest manifest, JObject? debugInfo = null)
-        {
-            return PassManager.Run(nef, manifest, debugInfo);
-        }
-
-        internal static (NefFile, ContractManifest, JObject?) ApplyStaticFields(NefFile nef, ContractManifest manifest, JObject? debugInfo)
+        internal static (NefFile, ContractManifest, JObject?) ApplyStaticFields(NefFile nef, ContractManifest manifest,
+            JObject? debugInfo, (int First, int Last)[]? log2Regions = null)
         {
             ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyStaticFieldConstants(graph.BuildCoverage());
+            // Peephole preserves byte offsets. Consume compiler annotations before the first layout.
+            if (log2Regions is { Length: > 0 }) graph.FoldLog2(log2Regions);
             graph.RemoveUnusedInitialize();
             return graph.Emit();
         }

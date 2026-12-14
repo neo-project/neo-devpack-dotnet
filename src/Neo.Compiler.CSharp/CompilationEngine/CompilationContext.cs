@@ -88,6 +88,7 @@ namespace Neo.Compiler
         // We need to sync the value symbol to the key symbol when the key symbol is updated
         internal Dictionary<ISymbol, System.Collections.Generic.List<OutSyncTarget>> OutStaticFieldsSync { get; } = new Dictionary<ISymbol, System.Collections.Generic.List<OutSyncTarget>>(SymbolEqualityComparer.Default);
         private byte[]? _script;
+        internal System.Collections.Generic.List<(Instruction First, Instruction Last)> Log2Regions { get; } = [];
 
         public bool Success => _diagnostics.All(p => p.Severity != DiagnosticSeverity.Error);
         public IReadOnlyList<Diagnostic> Diagnostics => _diagnostics;
@@ -232,6 +233,15 @@ namespace Neo.Compiler
             }
         }
 
+        private (int First, int Last)[] GetLog2Regions()
+        {
+            if (Log2Regions.Count == 0) return [];
+            // Ignore conversions that were not included in the final script.
+            var live = GetInstructions().ToHashSet();
+            return Log2Regions.Where(r => live.Contains(r.First) && live.Contains(r.Last))
+                .Select(r => (r.First.Offset, r.Last.Offset)).ToArray();
+        }
+
         private IEnumerable<Instruction> GetInstructions()
         {
             return _methodsConverted.SelectMany(p => p.Instructions)
@@ -363,7 +373,8 @@ namespace Neo.Compiler
                 try
                 {
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
-                    (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: Options.Optimize);
+                    (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest,
+                        debugInfo!.Clone() as JObject, Options.Optimize, GetLog2Regions());
                     // Only permissions inferred from CALLT tokens should follow the optimized script.
                     // Permissions declared by the contract remain in effect independently of its calls.
                     PermissionBuilder permissions = new();
