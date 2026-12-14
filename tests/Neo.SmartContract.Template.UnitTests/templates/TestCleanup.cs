@@ -28,7 +28,18 @@ namespace Neo.SmartContract.Template.UnitTests.templates
         public static readonly ConcurrentDictionary<Type, (CompilationContext Context, NeoDebugInfo? DbgInfo)> CachedContracts = new();
 
         [AssemblyCleanup]
-        public static void EnsureCoverage() => EnsureCoverageInternal(Assembly.GetExecutingAssembly(), CachedContracts.Select(u => (u.Key, u.Value.DbgInfo)));
+        public static void EnsureCoverage()
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            try
+            {
+                GasTrackingSession.Finish(assembly);
+            }
+            finally
+            {
+                EnsureCoverageInternal(assembly, CachedContracts.Select(u => (u.Key, u.Value.DbgInfo)));
+            }
+        }
 
         [TestMethod]
         public void EnsureArtifactsUpToDate()
