@@ -68,7 +68,7 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         public UInt160List(byte[] prefix)
         {
-            ExecutionEngine.Assert(prefix.Length > 0 && prefix.Length <= MaxPrefixLength, "invalid prefix length");
+            ExecutionEngine.Assert(((BigInteger)prefix.Length).Within(1, MaxPrefixLength + 1), "invalid prefix length");
             map = new LocalStorageMap(prefix);
         }
 
@@ -94,7 +94,7 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         public UInt160 At(BigInteger index)
         {
-            ExecutionEngine.Assert(index >= 0 && index < Length, "index out of range");
+            ExecutionEngine.Assert(index.Within(0, Length), "index out of range");
             return map.GetUInt160(IndexKey(index));
         }
 
@@ -104,8 +104,10 @@ namespace Neo.SmartContract.Framework.Services
         /// </summary>
         public UInt160 RemoveAt(BigInteger index)
         {
-            BigInteger last = Length - 1;
-            ExecutionEngine.Assert(index >= 0 && index <= last, "index out of range");
+            BigInteger length = Length;
+            ExecutionEngine.Assert(index.Within(0, length), "index out of range");
+
+            BigInteger last = length - 1;
             UInt160 removed = map.GetUInt160(IndexKey(index));
             byte[] lastKey = IndexKey(last);
             if (index != last)
