@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.Compiler.Optimizer;
 using Neo.Cryptography.ECC;
@@ -110,7 +111,24 @@ namespace Neo.Compiler
             this.Symbol = symbol;
             this._context = context;
             this._typeOfContext = typeOfContext;
-            this._checkedStack.Push(context.Options.Checked);
+            this._checkedStack.Push(InitialCheckedContext(symbol, context.Options.Checked));
+        }
+
+        private static bool InitialCheckedContext(IMethodSymbol symbol, bool defaultChecked)
+        {
+            // Lambdas are emitted as separate methods, but their overflow context
+            // comes from the declaration site, even if invocation happens elsewhere.
+            if (symbol.MethodKind == MethodKind.AnonymousFunction && !symbol.DeclaringSyntaxReferences.IsEmpty)
+            {
+                foreach (var scope in symbol.DeclaringSyntaxReferences[0].GetSyntax().Ancestors())
+                {
+                    if (scope is CheckedStatementSyntax statement)
+                        return statement.Keyword.IsKind(SyntaxKind.CheckedKeyword);
+                    if (scope is CheckedExpressionSyntax expression)
+                        return expression.Keyword.IsKind(SyntaxKind.CheckedKeyword);
+                }
+            }
+            return defaultChecked;
         }
         #endregion
 
