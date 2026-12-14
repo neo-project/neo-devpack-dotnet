@@ -91,14 +91,16 @@ internal partial class MethodConvert
         };
 
         // A local alias forwards the value of the assignment that reaches the
-        // reference. A reassignment in another branch or in a loop can reach it
-        // too, so then any forwarding assignment counts.
+        // reference. A reassignment that is skipped or that runs in another
+        // branch or in a loop lets an earlier value through, so then any
+        // forwarding assignment counts.
         bool ForwardsAlias(ILocalReferenceOperation reference, IVariableDeclaratorOperation variable)
         {
             if (!aliases.Add(reference.Local)) return false;
             try
             {
                 var model = reference.SemanticModel!;
+                var block = Statement(reference.Syntax).Parent as BlockSyntax;
                 var body = variable.Syntax.Ancestors().OfType<BlockSyntax>().LastOrDefault();
                 var assignments = body?.DescendantNodes().OfType<AssignmentExpressionSyntax>() ??
                     Enumerable.Empty<AssignmentExpressionSyntax>();
@@ -112,8 +114,7 @@ internal partial class MethodConvert
                 var before = writes.Where(w => w.Node.Span.End <= reference.Syntax.SpanStart).ToArray();
                 if (before.Length == 0) return false;
                 var last = before[^1];
-                return before.Length == writes.Length && !last.Compound &&
-                    Statement(last.Node).Parent == Statement(reference.Syntax).Parent
+                return before.Length == writes.Length && !last.Compound && AlwaysRuns(last.Node, block)
                     ? Forwards(last.Value)
                     : writes.Any(w => Forwards(w.Value));
             }
@@ -121,6 +122,27 @@ internal partial class MethodConvert
             {
                 aliases.Remove(reference.Local);
             }
+        }
+
+        // The write runs before the reference only when it belongs to a
+        // statement of the same block and is not nested in a branch, a loop or
+        // a conditional expression.
+        static bool AlwaysRuns(SyntaxNode node, BlockSyntax? block)
+        {
+            for (var current = node; block is not null && current is not BlockSyntax; current = current.Parent)
+            {
+                switch (current.Parent)
+                {
+                    case null:
+                        return false;
+                    case LambdaExpressionSyntax or AnonymousMethodExpressionSyntax or LocalFunctionStatementSyntax:
+                    case ConditionalExpressionSyntax or SwitchExpressionSyntax:
+                        return false;
+                }
+                // A write below a statement is nested in a branch or a loop.
+                if (current is StatementSyntax) return current.Parent == block;
+            }
+            return false;
         }
 
         static SyntaxNode Statement(SyntaxNode node)

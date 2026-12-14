@@ -27,6 +27,8 @@ public class UnitTest_ForwardedCapture
     [DataRow("Relay(() => n)")]
     [DataRow("Alias(() => n)")]
     [DataRow("Reassigned(() => n)")]
+    [DataRow("MaybeOverwrite(() => n, false)")]
+    [DataRow("MaybeSkip(() => n, 0)")]
     [DataRow("Coalesce(() => n)")]
     [DataRow("Parenthesized(() => n)")]
     [DataRow("Pass(Pass(() => n))")]
@@ -51,6 +53,8 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> Relay(Func<int> f) => Pass(f);
                 private static Func<int> Alias(Func<int> f) { var copy = f; return Pass(copy); }
                 private static Func<int> Reassigned(Func<int> f) { var copy = Zero; copy = f; return copy; }
+                private static Func<int> MaybeOverwrite(Func<int> f, bool flag) { var copy = f; if (flag) copy = Zero; return copy; }
+                private static Func<int> MaybeSkip(Func<int> f, int count) { var copy = f; for (int i = 0; i < count; i++) copy = Zero; return copy; }
                 private static Func<int> Coalesce(Func<int> f) => f ?? Zero;
                 private static Func<int> Parenthesized(Func<int> f) => (f);
                 private static Func<int> Select(Func<int> first, Func<int> second) => second;
