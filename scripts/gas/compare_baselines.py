@@ -11,7 +11,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOTS = ('tests/Neo.Compiler.CSharp.UnitTests/GasBaselines', 'tests/Neo.SmartContract.Framework.UnitTests/GasBaselines')
+ROOTS = (
+	'tests/Neo.Compiler.CSharp.UnitTests/GasBaselines',
+	'tests/Neo.SmartContract.Framework.UnitTests/GasBaselines',
+	'tests/Neo.SmartContract.Template.UnitTests/GasBaselines',
+)
 
 
 def git(*args):
