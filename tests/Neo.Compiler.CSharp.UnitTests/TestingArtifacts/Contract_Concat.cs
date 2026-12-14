@@ -18,7 +18,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMRXAAF4StgmBUUMAAwFaGVsbG+L2yhAVwACeErYJgVFDAB5StgmBUUMAIvbKErYJgVFDAAMBWhlbGxvi9soQFcAA3hK2CYFRQwAeUrYJgVFDACL2yhK2CYFRQwAekrYJgVFDACL2yhK2CYFRQwADAVoZWxsb4vbKEBXAAR4StgmBUUMAHlK2CYFRQwAi9soStgmBUUMAHpK2CYFRQwAi9soStgmBUUMAHtK2CYFRQwAi9soStgmBUUMAAwFaGVsbG+L2yhAhDtesA==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMRXAAF4StgmBUUMAAwFaGVsbG+L2yhAVwACeErYJgVFDAB5StgmBUUiBYvbKErYJgVFDAAMBWhlbGxvi9soQFcAA3hK2CYFRQwAeUrYJgVFIgWL2yhK2CYFRQwAekrYJgVFIgWL2yhK2CYFRQwADAVoZWxsb4vbKEBXAAR4StgmBUUMAHlK2CYFRSIFi9soStgmBUUMAHpK2CYFRSIFi9soStgmBUUMAHtK2CYFRSIFi9soStgmBUUMAAwFaGVsbG+L2yhAgOwNpA==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -48,7 +48,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwACeErYJgVFDAB5StgmBUUMAIvbKErYJgVFDAAMBWhlbGxvi9soQA==
+    /// Script: VwACeErYJgVFDAB5StgmBUUiBYvbKErYJgVFDAAMBWhlbGxvi9soQA==
     /// INITSLOT 0002 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
@@ -61,7 +61,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]
@@ -81,7 +81,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwADeErYJgVFDAB5StgmBUUMAIvbKErYJgVFDAB6StgmBUUMAIvbKErYJgVFDAAMBWhlbGxvi9soQA==
+    /// Script: VwADeErYJgVFDAB5StgmBUUiBYvbKErYJgVFDAB6StgmBUUiBYvbKErYJgVFDAAMBWhlbGxvi9soQA==
     /// INITSLOT 0003 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
@@ -94,7 +94,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]
@@ -107,7 +107,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]
@@ -127,7 +127,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwAEeErYJgVFDAB5StgmBUUMAIvbKErYJgVFDAB6StgmBUUMAIvbKErYJgVFDAB7StgmBUUMAIvbKErYJgVFDAAMBWhlbGxvi9soQA==
+    /// Script: VwAEeErYJgVFDAB5StgmBUUiBYvbKErYJgVFDAB6StgmBUUiBYvbKErYJgVFDAB7StgmBUUiBYvbKErYJgVFDAAMBWhlbGxvi9soQA==
     /// INITSLOT 0004 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// DUP [2 datoshi]
@@ -140,7 +140,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]
@@ -153,7 +153,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]
@@ -166,7 +166,7 @@ public abstract class Contract_Concat(Neo.SmartContract.Testing.SmartContractIni
     /// ISNULL [2 datoshi]
     /// JMPIFNOT 05 [2 datoshi]
     /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
+    /// JMP 05 [2 datoshi]
     /// CAT [2048 datoshi]
     /// CONVERT 28 'ByteString' [8192 datoshi]
     /// DUP [2 datoshi]
