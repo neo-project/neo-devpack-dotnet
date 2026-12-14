@@ -1,0 +1,2 @@
+# GAS verification compares the generated UTF-8 bytes with the checked-out files.
+tests/*/GasBaselines/**/*.json text eol=lf
