@@ -5,7 +5,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_DeconstructRecord#1": 272657,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_DerivedRecordWith#1": 275884,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_RecordEquality#1": 272931,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_RecordStructIsolation#1": 275146,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_RecordStructIsolation#1": 275108,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_RecordStructWith#1": 274256,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_UpdateRecord#1": 272829,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Record.Test_UpdateRecord2#1": 273604,
