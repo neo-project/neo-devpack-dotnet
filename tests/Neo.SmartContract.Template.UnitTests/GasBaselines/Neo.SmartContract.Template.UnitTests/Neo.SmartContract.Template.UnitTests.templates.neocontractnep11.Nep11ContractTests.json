@@ -1,6 +1,6 @@
 {
-  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#1": 25116999,
-  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#10": 16315751,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#1": 25117115,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#10": 16315898,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#11": 1067403,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#12": 475537,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintAndTransfer#13": 475477,
@@ -16,7 +16,7 @@
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintRequiresOwnerAndValidRecipient#1": 506631,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMintRequiresOwnerAndValidRecipient#2": 507243,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestMyMethod#1": 474415,
-  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSenderAsDefaultOwner#1": 1005240211,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSenderAsDefaultOwner#1": 1005240243,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSenderAsDefaultOwner#2": 474873,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSetGetOwner#1": 474873,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSetGetOwner#10": 2265596,
@@ -30,7 +30,7 @@
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSetGetOwner#8": 474873,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestSetGetOwner#9": 506452,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestUpdate#1": 506549,
-  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestUpdate#2": 508606894,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestUpdate#2": 509006894,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestUpdate#3": 270435,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestVerify#1": 506136,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep11.Nep11ContractTests.TestVerify#2": 506136

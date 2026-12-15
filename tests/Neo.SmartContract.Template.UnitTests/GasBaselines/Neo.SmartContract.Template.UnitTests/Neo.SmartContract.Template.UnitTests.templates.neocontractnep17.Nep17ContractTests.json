@@ -7,7 +7,7 @@
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#1": 1000102181,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#2": 1000101468,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#3": 1000101236,
-  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#4": 1005238904,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#4": 1005238936,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#5": 474873,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestDeployWithOwner#6": 474873,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestMintAndBurn#1": 506982,
@@ -73,6 +73,6 @@
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestTransfer#8": 5643839,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestTransfer#9": 475477,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestUpdate#1": 506549,
-  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestUpdate#2": 367906894,
+  "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestUpdate#2": 368006894,
   "Neo.SmartContract.Template.UnitTests.templates.neocontractnep17.Nep17ContractTests.TestUpdate#3": 474995
 }
