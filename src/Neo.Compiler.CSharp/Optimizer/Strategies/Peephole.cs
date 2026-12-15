@@ -246,6 +246,24 @@ namespace Neo.Optimizer
                     });
                     index++;
                 }
+
+                // NUMEQUAL, JMPIF         -> NOP, JMPEQ
+                // NUMEQUAL, JMPIFNOT      -> NOP, JMPNE
+                // NUMNOTEQUAL, JMPIF      -> NOP, JMPNE
+                // NUMNOTEQUAL, JMPIFNOT   -> NOP, JMPEQ
+                // NUMEQUAL, JMPIF_L       -> NOP, JMPEQ_L
+                // NUMEQUAL, JMPIFNOT_L    -> NOP, JMPNE_L
+                // NUMNOTEQUAL, JMPIF_L    -> NOP, JMPNE_L
+                // NUMNOTEQUAL, JMPIFNOT_L -> NOP, JMPEQ_L
+                // Keep the jump at its original address so its offset still reaches
+                // the same target until final compaction remaps all addresses.
+                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.FuseNumericComparisonJump)
+                    && GetNumericComparisonJumpReplacement(opcodes[index], opcodes[index + 1]) is OpCode comparisonJump)
+                {
+                    SetOpcode(index, OpCode.NOP);
+                    SetOpcode(index + 1, comparisonJump);
+                    index++;
+                }
             }
         }
 
@@ -331,6 +349,19 @@ namespace Neo.Optimizer
                     return false;
             }
         }
+
+        private static OpCode? GetNumericComparisonJumpReplacement(OpCode comparison, OpCode jump) => (comparison, jump) switch
+        {
+            (OpCode.NUMEQUAL, OpCode.JMPIF) => OpCode.JMPEQ,
+            (OpCode.NUMEQUAL, OpCode.JMPIFNOT) => OpCode.JMPNE,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIF) => OpCode.JMPNE,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIFNOT) => OpCode.JMPEQ,
+            (OpCode.NUMEQUAL, OpCode.JMPIF_L) => OpCode.JMPEQ_L,
+            (OpCode.NUMEQUAL, OpCode.JMPIFNOT_L) => OpCode.JMPNE_L,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIF_L) => OpCode.JMPNE_L,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIFNOT_L) => OpCode.JMPEQ_L,
+            _ => null
+        };
 
         private static bool TryGetIntegerPushValue(Instruction instruction, out BigInteger value)
         {
