@@ -261,7 +261,22 @@ internal partial class MethodConvert
         IsType(integer ? StackItemType.Integer : boolean ? StackItemType.Boolean : StackItemType.ByteString);
         JumpTarget typeMatches = new();
         Jump(OpCode.JMPIF_L, typeMatches);
-        Throw();
+        if (integer || boolean)
+        {
+            // Storage values and iterator values are exposed as object but are ByteString
+            // stack items. Accept the same conversion as a statically typed ByteString.
+            Dup();
+            IsType(StackItemType.ByteString);
+            JumpTarget byteStringMatches = new();
+            Jump(OpCode.JMPIF_L, byteStringMatches);
+            Throw();
+            byteStringMatches.Instruction = Nop();
+            Convert(integer ? StackItemType.Integer : StackItemType.Boolean);
+        }
+        else
+        {
+            Throw();
+        }
         typeMatches.Instruction = Nop();
 
         if (integer && targetType.Name != "BigInteger")
