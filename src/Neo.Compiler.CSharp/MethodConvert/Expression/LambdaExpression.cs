@@ -193,6 +193,26 @@ internal partial class MethodConvert
     private static IEnumerable<IMethodSymbol> GetDispatchTargets(Compilation compilation, IMethodSymbol callee)
     {
         yield return callee;
+        if (callee.ContainingType.TypeKind == TypeKind.Interface)
+        {
+            foreach (INamedTypeSymbol type in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type).OfType<INamedTypeSymbol>())
+            {
+                if (type.TypeKind is not (TypeKind.Class or TypeKind.Struct))
+                    continue;
+                foreach (INamedTypeSymbol implementedInterface in type.AllInterfaces)
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(implementedInterface.OriginalDefinition, callee.ContainingType))
+                        continue;
+                    foreach (IMethodSymbol member in implementedInterface.GetMembers(callee.Name).OfType<IMethodSymbol>())
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(member.OriginalDefinition, callee) &&
+                            type.FindImplementationForInterfaceMember(member) is IMethodSymbol implementation)
+                            yield return implementation.OriginalDefinition;
+                    }
+                }
+            }
+            yield break;
+        }
         if (!callee.IsVirtual && !callee.IsAbstract && !callee.IsOverride)
             yield break;
 

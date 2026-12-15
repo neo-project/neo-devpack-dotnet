@@ -25,6 +25,72 @@ public class UnitTest_CrossTypeCapture
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void InterfaceImplementationRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    ICall next = new Handler();
+                    return n == 0 ? current() : next.Call(n - 1) + current();
+                }
+            }
+
+            public interface ICall
+            {
+                int Call(int n);
+            }
+
+            public class Handler : ICall
+            {
+                public int Call(int n) => Contract.Run(n);
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ExplicitInterfaceImplementationRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    ICall next = new Handler();
+                    return n == 0 ? current() : next.Call(n - 1) + current();
+                }
+            }
+
+            public interface ICall
+            {
+                int Call(int n);
+            }
+
+            public class Handler : ICall
+            {
+                int ICall.Call(int n) => Contract.Run(n);
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void VirtualOverrideRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
     {
         const string source = """
