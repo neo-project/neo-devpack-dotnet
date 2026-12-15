@@ -39,6 +39,44 @@ public class Contract : SmartContract
     }
 
     [TestMethod]
+    [DataRow("new string[0]")]
+    [DataRow("new string[] { }")]
+    [DataRow("[]")]
+    public void ExplicitlyEmptyContractPermissionMethodsReportDiagnostic(string methods)
+    {
+        var context = TestHelper.CompileSingleContract($$"""
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+
+[ContractPermission("0x01ff00ff00ff00ff00ff00ff00ff00ff00ff00a4", {{methods}})]
+public class Contract : SmartContract
+{
+    public static int Test() => 0;
+}
+""");
+
+        AssertHasInvalidArgumentDiagnostic(context);
+    }
+
+    [TestMethod]
+    public void EmptyContractPermissionDoesNotWidenSpecificMethods()
+    {
+        var context = TestHelper.CompileSingleContract("""
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+
+[ContractPermission("0x01ff00ff00ff00ff00ff00ff00ff00ff00ff00a4", "balanceOf")]
+[ContractPermission("0x01ff00ff00ff00ff00ff00ff00ff00ff00ff00a4", new string[0])]
+public class Contract : SmartContract
+{
+    public static int Test() => 0;
+}
+""");
+
+        AssertHasInvalidArgumentDiagnostic(context);
+    }
+
+    [TestMethod]
     public void EmptyContractPermissionMethodReportsDiagnostic()
     {
         var context = TestHelper.CompileSingleContract("""
