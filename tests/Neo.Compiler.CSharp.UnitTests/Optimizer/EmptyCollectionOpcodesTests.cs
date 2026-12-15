@@ -381,37 +381,16 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             return engine.FeeConsumed.Value;
         }
 
-        private static NefFile CreateNefFile(byte[] script) => new()
-        {
-            Compiler = "test",
-            Source = "test.cs",
-            Tokens = [],
-            Script = script
-        };
+        private static NefFile CreateNefFile(byte[] script) => new() { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };
 
         private static ContractManifest CreateManifest() => new()
         {
             Name = "TestContract",
             Groups = [],
             SupportedStandards = [],
-            Abi = new ContractAbi
-            {
-                Methods =
-                [
-                    new ContractMethodDescriptor
-                    {
-                        Name = "main",
-                        Offset = 0,
-                        Parameters =  [],
-                        ReturnType = ContractParameterType.Any,
-                        Safe = false
-                    }
-                ],
-                Events = [],
-            },
+            Abi = new ContractAbi { Methods = [new() { Name = "main", Parameters = [], ReturnType = ContractParameterType.Any }], Events = [] },
             Permissions = [],
-            Trusts = WildcardContainer<ContractPermissionDescriptor>.Create(),
-            Extra = null
+            Trusts = WildcardContainer<ContractPermissionDescriptor>.Create()
         };
     }
 }
