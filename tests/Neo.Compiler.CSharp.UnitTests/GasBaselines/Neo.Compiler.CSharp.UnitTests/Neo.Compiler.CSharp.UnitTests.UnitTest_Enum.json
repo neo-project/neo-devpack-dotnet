@@ -73,7 +73,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseIgnoreCase#3": 280718,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseIgnoreCase#4": 385671,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseIgnoreCase#5": 416619,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseIgnoreCaseFromExpression#1": 280370,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseIgnoreCaseFromExpression#1": 280118,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseWithConstantIgnoreCase#1": 1000100610,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseWithConstantIgnoreCase#10": 385537,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Enum.TestEnumParseWithConstantIgnoreCase#11": 403781,
