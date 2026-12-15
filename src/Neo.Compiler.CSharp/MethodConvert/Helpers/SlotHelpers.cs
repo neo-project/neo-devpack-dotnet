@@ -777,6 +777,11 @@ internal partial class MethodConvert
                 case ImplicitObjectCreationExpressionSyntax:
                 case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
                 case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
+                case ConditionalAccessExpressionSyntax:
+                    return true;
+                case ExpressionSyntax convertedExpression when model.GetConversion(convertedExpression).IsUserDefined:
+                    return true;
+                case IdentifierNameSyntax identifier when model.GetSymbolInfo(identifier).Symbol is IPropertySymbol:
                     return true;
                 case BinaryExpressionSyntax binary when model.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
                 case PrefixUnaryExpressionSyntax prefixOperator when model.GetSymbolInfo(prefixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:

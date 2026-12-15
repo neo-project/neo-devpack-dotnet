@@ -9,6 +9,105 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_ArgumentEvaluationOrder
 {
     [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void PropertiesConversionsAndConditionalAccessEvaluateLeftToRight(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class Contract : SmartContract
+            {
+                private static int _trace;
+
+                private static int First
+                {
+                    get { _trace = _trace * 10 + 1; return 2; }
+                }
+
+                private static int Second
+                {
+                    get { _trace = _trace * 10 + 2; return 3; }
+                }
+
+                public struct Token
+                {
+                    public int Marker;
+
+                    public static implicit operator int(Token token)
+                    {
+                        _trace = _trace * 10 + token.Marker;
+                        return token.Marker;
+                    }
+                }
+
+                public class Holder
+                {
+                    private readonly int _marker;
+
+                    public Holder(int marker) { _marker = marker; }
+
+                    public int Value
+                    {
+                        get { _trace = _trace * 10 + _marker; return _marker; }
+                    }
+                }
+
+                [DisplayName("bareProperties")]
+                public static int BareProperties()
+                {
+                    _trace = 0;
+                    int result = Combine(First, Second);
+                    return _trace * 100 + result;
+                }
+
+                [DisplayName("qualifiedProperties")]
+                public static int QualifiedProperties()
+                {
+                    _trace = 0;
+                    int result = Combine(Contract.First, Contract.Second);
+                    return _trace * 100 + result;
+                }
+
+                [DisplayName("conversions")]
+                public static int Conversions()
+                {
+                    _trace = 0;
+                    Token first = new() { Marker = 1 };
+                    Token second = new() { Marker = 2 };
+                    int result = Combine(first, second);
+                    return _trace * 100 + result;
+                }
+
+                [DisplayName("conditionalAccess")]
+                public static int ConditionalAccess()
+                {
+                    _trace = 0;
+                    Holder first = new(1);
+                    Holder second = new(2);
+                    int result = CombineNullable(first?.Value, second?.Value);
+                    return _trace * 100 + result;
+                }
+
+                private static int Combine(int first, int second) => first * 10 + second;
+                private static int CombineNullable(int? first, int? second) => first.Value * 10 + second.Value;
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<SideEffectOrderContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(1223), contract.BareProperties());
+        Assert.AreEqual(new BigInteger(1223), contract.QualifiedProperties());
+        Assert.AreEqual(new BigInteger(1212), contract.Conversions());
+        Assert.AreEqual(new BigInteger(1212), contract.ConditionalAccess());
+    }
+
+    [TestMethod]
     public void UserDefinedOperatorArgumentsEvaluateLeftToRight()
     {
         const string source = """
@@ -427,6 +526,15 @@ public class UnitTest_ArgumentEvaluationOrder
 
         [DisplayName("namedThenPositionalFixed")]
         public abstract BigInteger? NamedThenPositionalFixed();
+    }
+
+    public abstract class SideEffectOrderContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("bareProperties")] public abstract BigInteger? BareProperties();
+        [DisplayName("qualifiedProperties")] public abstract BigInteger? QualifiedProperties();
+        [DisplayName("conversions")] public abstract BigInteger? Conversions();
+        [DisplayName("conditionalAccess")] public abstract BigInteger? ConditionalAccess();
     }
 
     public abstract class OperatorOrderContract(SmartContractInitialize initialize)
