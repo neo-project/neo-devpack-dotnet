@@ -1,11 +1,11 @@
 {
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_Abort#1": 270521,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortCannotBeCaughtByContractCaller#1": 1658616,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortCannotBeCaughtByContractCaller#1": 1658647,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortCannotBeCaughtByContractCaller#2": 474730,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortCannotBeCaughtByContractCaller#3": 2641801,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotBlockSubsequentCalls#1": 1658419,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotBlockSubsequentCalls#2": 2641801,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotLeaveGuardSet#1": 1658419,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortCannotBeCaughtByContractCaller#3": 2641832,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotBlockSubsequentCalls#1": 1658450,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotBlockSubsequentCalls#2": 2641832,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotLeaveGuardSet#1": 1658450,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortDoesNotLeaveGuardSet#2": 474730,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortInCatch#1": 271554,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortInCatch#2": 271605,
@@ -16,9 +16,9 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortInTry#1": 271137,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortInTry#2": 271188,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_AbortMsg#1": 270572,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_CatchableThrowPreservesFinallyStorageWrites#1": 4029857,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_CatchableThrowPreservesFinallyStorageWrites#1": 4029920,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_CatchableThrowPreservesFinallyStorageWrites#2": 474730,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_CatchableThrowPreservesFinallyStorageWrites#3": 474730,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_GuardCleanedAfterNormalReturn#1": 2641801,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_GuardCleanedAfterNormalReturn#1": 2641832,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Abort.Test_GuardCleanedAfterNormalReturn#2": 474730
 }
