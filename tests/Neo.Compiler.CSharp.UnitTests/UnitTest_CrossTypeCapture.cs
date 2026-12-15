@@ -147,6 +147,56 @@ public class UnitTest_CrossTypeCapture
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnusedDelegateBodyDoesNotReportRecursion(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    Func<int> unused = () => Run(n);
+                    return current();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DelegateArgumentRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    return n == 0 ? current() : Invoke(() => Run(n - 1)) + current();
+                }
+
+                private static int Invoke(Func<int> callback) => callback();
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void ConstructorRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
     {
         const string source = """
