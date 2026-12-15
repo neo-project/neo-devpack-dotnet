@@ -409,9 +409,10 @@ internal partial class MethodConvert
         if (!method.IsGenericMethod) return method;
 
         ITypeSymbol[] arguments = method.TypeArguments.Select(t => ResolveTypeParameters(model, t)).ToArray();
-        return arguments.Any((argument, index) => !SymbolEqualityComparer.Default.Equals(argument, method.TypeArguments[index]))
-            ? method.ConstructedFrom.Construct(arguments)
-            : method;
+        for (int i = 0; i < arguments.Length; i++)
+            if (!SymbolEqualityComparer.Default.Equals(arguments[i], method.TypeArguments[i]))
+                return method.ConstructedFrom.Construct(arguments);
+        return method;
     }
 
     private static ITypeSymbol? GetTypeSymbol(SyntaxNode? syntaxNode, SemanticModel model)
