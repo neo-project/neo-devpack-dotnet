@@ -13,12 +13,12 @@ public abstract class Contract_Storage(Neo.SmartContract.Testing.SmartContractIn
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_Storage"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""mainA"",""parameters"":[{""name"":""callee"",""type"":""Hash160""},{""name"":""throwInB"",""type"":""Boolean""}],""returntype"":""Boolean"",""offset"":0,""safe"":false},{""name"":""writeA"",""parameters"":[],""returntype"":""Void"",""offset"":88,""safe"":false},{""name"":""mainB"",""parameters"":[{""name"":""callerA"",""type"":""Hash160""},{""name"":""throw_"",""type"":""Boolean""}],""returntype"":""Boolean"",""offset"":100,""safe"":false},{""name"":""writeB"",""parameters"":[],""returntype"":""Void"",""offset"":161,""safe"":false}],""events"":[]},""permissions"":[{""contract"":""*"",""methods"":""*""}],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_Storage"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""mainA"",""parameters"":[{""name"":""callee"",""type"":""Hash160""},{""name"":""throwInB"",""type"":""Boolean""}],""returntype"":""Boolean"",""offset"":0,""safe"":false},{""name"":""writeA"",""parameters"":[],""returntype"":""Void"",""offset"":91,""safe"":false},{""name"":""mainB"",""parameters"":[{""name"":""callerA"",""type"":""Hash160""},{""name"":""throw_"",""type"":""Boolean""}],""returntype"":""Boolean"",""offset"":104,""safe"":false},{""name"":""writeB"",""parameters"":[],""returntype"":""Void"",""offset"":166,""safe"":false}],""events"":[]},""permissions"":[{""contract"":""*"",""methods"":""*""}],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
 
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK1XBQJDdBEMAaDbMEE5DOMKEQwBodswQTkM4wo7MQASDAGh2zBBOQzjCnhwDAVtYWluQnEfckHb/qh0eVASwHNramloQWJ9W1JFCD0NcENsMgVFIvsJPQJAEgwBoNswQTkM4wpAVwICQ3ERDAGw2zBBOQzjCjQtOxgAwh8MBndyaXRlQXhBYn1bUkUMAUI6cENpMgVFIvs9AnkmBgwBQjoIQBIMAbHbMEE5DOMKQPRrr+Y=").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAALNXBQJDdAwBoNswEVBBOQzjCgwBodswEVBBOQzjCjsyAAwBodswElBBOQzjCnhwDAVtYWluQnEfckHb/qh0eVASwHNramloQWJ9W1JFCD0NcENsMgVFIvsJPQJADAGg2zASUEE5DOMKQFcCAkNxDAGw2zARUEE5DOMKNC07GADCHwwGd3JpdGVBeEFifVtSRQwBQjpwQ2kyBUUi+z0CeSYGDAFCOghADAGx2zASUEE5DOMKQPXaQtA=").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,22 +28,25 @@ public abstract class Contract_Storage(Neo.SmartContract.Testing.SmartContractIn
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwUCQ3QRDAGg2zBBOQzjChEMAaHbMEE5DOMKOzEAEgwBodswQTkM4wp4cAwFbWFpbkJxH3JB2/6odHlQEsBza2ppaEFifVtSRQg9DXBDbDIFRSL7CT0CQA==
+    /// Script: VwUCQ3QMAaDbMBFQQTkM4woMAaHbMBFQQTkM4wo7MgAMAaHbMBJQQTkM4wp4cAwFbWFpbkJxH3JB2/6odHlQEsBza2ppaEFifVtSRQg9DXBDbDIFRSL7CT0CQA==
     /// INITSLOT 0502 [64 datoshi]
     /// DEPTH [2 datoshi]
     /// STLOC4 [2 datoshi]
-    /// PUSH1 [1 datoshi]
     /// PUSHDATA1 A0 '?' [8 datoshi]
     /// CONVERT 30 'Buffer' [8192 datoshi]
-    /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
     /// PUSH1 [1 datoshi]
-    /// PUSHDATA1 A1 '?' [8 datoshi]
-    /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// SWAP [2 datoshi]
     /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
-    /// TRY 3100 [4 datoshi]
-    /// PUSH2 [1 datoshi]
     /// PUSHDATA1 A1 '?' [8 datoshi]
     /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// PUSH1 [1 datoshi]
+    /// SWAP [2 datoshi]
+    /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
+    /// TRY 3200 [4 datoshi]
+    /// PUSHDATA1 A1 '?' [8 datoshi]
+    /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// PUSH2 [1 datoshi]
+    /// SWAP [2 datoshi]
     /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
     /// LDARG0 [2 datoshi]
     /// STLOC0 [2 datoshi]
@@ -82,13 +85,14 @@ public abstract class Contract_Storage(Neo.SmartContract.Testing.SmartContractIn
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwICQ3ERDAGw2zBBOQzjCjQtOxgAwh8MBndyaXRlQXhBYn1bUkUMAUI6cENpMgVFIvs9AnkmBgwBQjoIQA==
+    /// Script: VwICQ3EMAbDbMBFQQTkM4wo0LTsYAMIfDAZ3cml0ZUF4QWJ9W1JFDAFCOnBDaTIFRSL7PQJ5JgYMAUI6CEA=
     /// INITSLOT 0202 [64 datoshi]
     /// DEPTH [2 datoshi]
     /// STLOC1 [2 datoshi]
-    /// PUSH1 [1 datoshi]
     /// PUSHDATA1 B0 '?' [8 datoshi]
     /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// PUSH1 [1 datoshi]
+    /// SWAP [2 datoshi]
     /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
     /// CALL 2D [512 datoshi]
     /// TRY 1800 [4 datoshi]
@@ -121,10 +125,11 @@ public abstract class Contract_Storage(Neo.SmartContract.Testing.SmartContractIn
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: EgwBoNswQTkM4wpA
-    /// PUSH2 [1 datoshi]
+    /// Script: DAGg2zASUEE5DOMKQA==
     /// PUSHDATA1 A0 '?' [8 datoshi]
     /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// PUSH2 [1 datoshi]
+    /// SWAP [2 datoshi]
     /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
@@ -135,10 +140,11 @@ public abstract class Contract_Storage(Neo.SmartContract.Testing.SmartContractIn
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: EgwBsdswQTkM4wpA
-    /// PUSH2 [1 datoshi]
+    /// Script: DAGx2zASUEE5DOMKQA==
     /// PUSHDATA1 B1 '?' [8 datoshi]
     /// CONVERT 30 'Buffer' [8192 datoshi]
+    /// PUSH2 [1 datoshi]
+    /// SWAP [2 datoshi]
     /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
