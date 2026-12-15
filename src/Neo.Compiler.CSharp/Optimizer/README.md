@@ -127,6 +127,17 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 - `CAT` is left unfolded because its mutable `Buffer` result cannot be replaced by an immutable `ByteString` push.
 - Patterns whose operands or operation are jump or exception-handler targets are left unfolded.
 
+### 6. Local value numbering (`LocalValueNumbering.cs`)
+
+After unreachable code is removed, the optimizer numbers ordered expressions
+within each basic block. If an identical scalar result is still one of the
+top two stack items, the repeated calculation becomes `DUP` or `OVER`.
+For example, `(x - y) * (x - y)` requires one subtraction and a duplicate.
+The first evaluation stays in place, including any fault it may raise.
+Stores, calls, unsupported operations and control-flow boundaries end reuse.
+Field reads may occur inside a scalar expression, but the pass never
+duplicates the result of `PICKITEM` directly.
+
 ## Usage
 
 The in-codegen cleanup runs by default (level `Basic`). The post-codegen strategy

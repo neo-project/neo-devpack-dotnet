@@ -24,11 +24,8 @@ namespace Neo.Compiler
 
         public void Add(string hash, string[] methods)
         {
-            if (methods.Length == 0)
-                Add(hash, "*");
-            else
-                foreach (string method in methods)
-                    Add(hash, method);
+            foreach (string method in methods)
+                Add(hash, method);
         }
 
         public void Add(string hash, string method)
