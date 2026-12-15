@@ -927,7 +927,7 @@ internal partial class MethodConvert
             return (null, CallingConvention.Cdecl);
         }
 
-        var convert = _context.ConvertMethod(model, symbol);
+        var convert = _context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol));
         return (convert, convert._callingConvention);
     }
 
@@ -965,8 +965,8 @@ internal partial class MethodConvert
         }
 
         var convert = symbol.ReducedFrom is null
-            ? _context.ConvertMethod(model, symbol)
-            : _context.ConvertMethod(model, symbol.ReducedFrom);
+            ? _context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol))
+            : _context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol.ReducedFrom));
         return (convert, convert._callingConvention);
     }
 

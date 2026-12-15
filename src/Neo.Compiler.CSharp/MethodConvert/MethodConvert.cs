@@ -34,6 +34,7 @@ namespace Neo.Compiler
 
         private readonly CompilationContext _context;
         private readonly ISymbol? _typeOfContext;
+        private INamedTypeSymbol? _fieldInitializerContext;
         private CallingConvention _callingConvention = CallingConvention.Cdecl;
         private bool _inline;
         // _initSlot is a boolean flag that determines whether an INITSLOT instruction
@@ -396,7 +397,18 @@ namespace Neo.Compiler
                     {
                         var assembly = (ISourceAssemblySymbol)field.ContainingAssembly;
                         model = assembly.Compilation.GetSemanticModel(syntaxNode.SyntaxTree);
-                        ConvertExpression(model, initializer.Value, syntaxNode);
+                        // The initializer syntax belongs to the generic definition, while this
+                        // field may belong to a constructed type such as GenericHolder<int>.
+                        INamedTypeSymbol? previousContext = _fieldInitializerContext;
+                        _fieldInitializerContext = field.ContainingType;
+                        try
+                        {
+                            ConvertExpression(model, initializer.Value, syntaxNode);
+                        }
+                        finally
+                        {
+                            _fieldInitializerContext = previousContext;
+                        }
                     }
                     postInitialize?.Invoke();
                 }
