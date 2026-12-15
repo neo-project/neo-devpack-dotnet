@@ -1236,6 +1236,7 @@ namespace Neo.Optimizer
         UseEmptyCollectionOpcodes = 1 << 6,
         RemovePushDrop = 1 << 7,
         StackOpFusion = 1 << 8,
-        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion,
+        FuseNumericComparisonJump = 1 << 9,
+        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump,
     }
 }
