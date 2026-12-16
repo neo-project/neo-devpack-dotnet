@@ -76,32 +76,28 @@ internal partial class MethodConvert
     {
         using var tempScope = PreserveAnonymousVariables();
         byte lengthSlot = AddAnonymousVariable();
-        byte arraySlot = AddAnonymousVariable();
-        byte indexSlot = AddAnonymousVariable();
+        byte valueSlot = AddAnonymousVariable();
         JumpTarget conditionTarget = new();
         JumpTarget bodyTarget = new();
 
-        AccessSlot(OpCode.STLOC, lengthSlot);
-        AccessSlot(OpCode.LDLOC, lengthSlot);
-        AddInstruction(OpCode.NEWARRAY);
-        AccessSlot(OpCode.STLOC, arraySlot);
+        StLoc(lengthSlot);
+        LdLoc(lengthSlot);
+        NewArray(null);
+        PushDefault(elementType);  // SETITEM copies the value, so the default template can be reused for every slot.
+        StLoc(valueSlot);
         Push(0);
-        AccessSlot(OpCode.STLOC, indexSlot);
-        Jump(OpCode.JMP_L, conditionTarget);
+        JumpAlways(conditionTarget);
 
-        bodyTarget.Instruction = AccessSlot(OpCode.LDLOC, arraySlot);
-        AccessSlot(OpCode.LDLOC, indexSlot);
-        PushDefault(elementType);
-        AddInstruction(OpCode.SETITEM);
-        AccessSlot(OpCode.LDLOC, indexSlot);
-        AddInstruction(OpCode.INC);
-        AccessSlot(OpCode.STLOC, indexSlot);
+        bodyTarget.Instruction = Over(); // [array, index, array]
+        Over();             // [array, index, array, index]
+        LdLoc(valueSlot);   // [array, index, array, index, value]
+        SetItem();          // [array, index]
+        Inc();              // [array, index+1]
 
-        conditionTarget.Instruction = AccessSlot(OpCode.LDLOC, indexSlot);
-        AccessSlot(OpCode.LDLOC, lengthSlot);
-        Jump(OpCode.JMPLT_L, bodyTarget);
-        AddInstruction(OpCode.NOP);
-        AccessSlot(OpCode.LDLOC, arraySlot);
+        conditionTarget.Instruction = Dup();  // [array, index, index]
+        LdLoc(lengthSlot);                    // [array, index, index, length]
+        JumpIfLess(bodyTarget);               // [array, index]
+        Drop();
     }
 
     private static void ValidateConstantByteBufferSize(SemanticModel model, ExpressionSyntax sizeSyntax)
