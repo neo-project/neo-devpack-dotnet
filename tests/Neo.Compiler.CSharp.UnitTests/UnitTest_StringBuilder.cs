@@ -206,6 +206,17 @@ namespace Neo.Compiler.CSharp.UnitTests
                     return capacityCalls + ":" + builder.ToString();
                 }
 
+                [DisplayName("capacityOnlyEvaluated")]
+                public static string CapacityOnlyEvaluated()
+                {
+                    capacityCalls = 0;
+                    var builder = new StringBuilder(NextCapacity());
+                    return capacityCalls + ":" + builder.ToString();
+                }
+
+                [DisplayName("capacityOnlyNegative")]
+                public static string CapacityOnlyNegative() => new StringBuilder(NextNegativeCapacity()).ToString();
+
                 [DisplayName("dynamicNegativeCapacity")]
                 public static string DynamicNegativeCapacity() => new StringBuilder("abc", NextNegativeCapacity()).ToString();
 
@@ -264,6 +275,25 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual("21:abcd", contract.CapacityArgumentsEvaluatedInSourceOrder());
             Assert.AreEqual("abc", contract.MixedValueCapacity());
             Assert.AreEqual("ell", contract.MixedRange());
+            Assert.AreEqual("1:", contract.CapacityOnlyEvaluated());
+            Assert.ThrowsExactly<TestException>(() => contract.CapacityOnlyNegative());
+        }
+
+        [TestMethod]
+        public void TestMaxCapacityConstructorIsNotSupported()
+        {
+            var context = TestHelper.CompileSingleContract("""
+                using Neo.SmartContract.Framework;
+                using System.Text;
+
+                public class Contract : SmartContract
+                {
+                    public static string Run() => new StringBuilder(5, 10).ToString();
+                }
+                """);
+
+            Assert.IsFalse(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+            Assert.IsTrue(context.Diagnostics.Any(p => p.ToString().Contains("`new StringBuilder(int, int)` is not supported.")));
         }
 
         private static ConstructorContract DeployConstructorContract()
@@ -294,6 +324,12 @@ namespace Neo.Compiler.CSharp.UnitTests
 
             [DisplayName("capacityEvaluated")]
             public abstract string? CapacityEvaluated();
+
+            [DisplayName("capacityOnlyEvaluated")]
+            public abstract string? CapacityOnlyEvaluated();
+
+            [DisplayName("capacityOnlyNegative")]
+            public abstract string? CapacityOnlyNegative();
 
             [DisplayName("dynamicNegativeCapacity")]
             public abstract string? DynamicNegativeCapacity();
