@@ -26,6 +26,7 @@ namespace Neo.Optimizer
         {
             ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyStaticFieldConstants(graph.BuildCoverage());
+            graph.InlineScalarCalls();
             graph.RemoveUnusedInitialize();
             return graph.Emit();
         }
