@@ -35,6 +35,7 @@ namespace Neo.Optimizer
         {
             ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyConstantConditionalJumps();
+            graph.HoistLoopInvariants();
             graph.NormalizeJumps();
             graph.EliminateRedundantCopies();
             graph.CollapseAdjacentReturns();
