@@ -26,7 +26,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalForeachSum#1": 281004,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalImplicitInitializer#1": 272129,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalInitializer#1": 272129,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalNewOnly#1": 273529,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalNewOnly#1": 273445,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalStructFields#1": 276450,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_ReadNegativeIndex_Throws#1": 272010,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_ReadOutOfBounds_Throws#1": 272010,

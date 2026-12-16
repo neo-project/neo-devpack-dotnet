@@ -57,6 +57,9 @@ namespace Neo.Optimizer
             if (block.Count > 0)
                 RewriteBlock(block, blockAddress, output, rules);
 
+            if (rules.HasFlag(PeepholeRule.RemoveDeadLocalStores))
+                DeadStores.Rewrite(instructions, incomingTargets, manifest, output);
+
             nef.Script = output;
             nef.CheckSum = NefFile.ComputeChecksum(nef);
             return nef;

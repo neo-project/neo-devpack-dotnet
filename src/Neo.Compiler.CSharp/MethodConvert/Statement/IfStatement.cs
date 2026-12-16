@@ -88,10 +88,10 @@ namespace Neo.Compiler
             }
         }
 
-        private bool TryProcessZeroOrFalseCondition(SemanticModel model, ExpressionSyntax syntax, SyntaxKind syntaxKind)
+        private bool TryProcessZeroOrFalseCondition(SemanticModel model, ExpressionSyntax condition, SyntaxKind syntaxKind)
         {
-            if (!IsPreEvaluatedInstanceExpression(syntax, out var _) &&
-                syntax is BinaryExpressionSyntax expr && expr.Kind() == syntaxKind)
+            if (!IsPreEvaluatedInstanceExpression(condition, out var _) &&
+                condition is BinaryExpressionSyntax expr && expr.Kind() == syntaxKind)
             {
                 if (model.GetSymbolInfo(expr).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
                     return false;
