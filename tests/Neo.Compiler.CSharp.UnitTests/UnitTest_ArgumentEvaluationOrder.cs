@@ -1,6 +1,9 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Optimizer;
 using Neo.SmartContract.Testing;
+using Neo.VM;
 using System.ComponentModel;
+using System.Linq;
 using System.Numerics;
 
 namespace Neo.Compiler.CSharp.UnitTests;
@@ -8,6 +11,71 @@ namespace Neo.Compiler.CSharp.UnitTests;
 [TestClass]
 public class UnitTest_ArgumentEvaluationOrder
 {
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConstantNoOpConversionsAvoidStackSwap(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+
+            public class Contract : SmartContract
+            {
+                public static void Put() => Storage.Put("key", "value");
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+        Assert.IsFalse(context.CreateExecutable().Script.EnumerateInstructions()
+            .Any(pair => pair.instruction.OpCode == OpCode.SWAP));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void LiteralConversionsWithSideEffectsEvaluateLeftToRight(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class Contract : SmartContract
+            {
+                private static int _order;
+
+                public struct Token
+                {
+                    public static implicit operator Token(int value)
+                    {
+                        _order = _order * 10 + value;
+                        return new Token();
+                    }
+                }
+
+                [DisplayName("order")]
+                public static int Order()
+                {
+                    _order = 0;
+                    Combine(1, 2);
+                    return _order;
+                }
+
+                private static void Combine(Token first, Token second) { }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<LiteralConversionOrderContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(12), contract.Order());
+    }
+
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.All)]
@@ -231,6 +299,103 @@ public class UnitTest_ArgumentEvaluationOrder
         Assert.AreEqual(new BigInteger(12), contract.Positional());
         Assert.AreEqual(new BigInteger(12), contract.Named());
         Assert.AreEqual(new BigInteger(21), contract.NamedOutOfOrder());
+    }
+
+    [TestMethod]
+    public void ArgumentsAlreadyInEmissionOrderEmitDirectly()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+            using System.Numerics;
+
+            public class Contract : SmartContract
+            {
+                private static int _order;
+                private static BigInteger _credit;
+
+                public struct Sample
+                {
+                    public int Value;
+                }
+
+                private static int Mark(int marker, int value)
+                {
+                    _order = _order * 10 + marker;
+                    return value;
+                }
+
+                private static Sample MarkSample(int marker, int value)
+                {
+                    _order = _order * 10 + marker;
+                    return new Sample { Value = value };
+                }
+
+                private static int Combine(int first, int second)
+                {
+                    return first * 10 + second;
+                }
+
+                private static int CombineDefault(int first, int middle = 5, int third = 7)
+                {
+                    return first * 100 + middle * 10 + third;
+                }
+
+                private static int MutateFirst(Sample first, Sample second)
+                {
+                    first.Value = 99;
+                    return first.Value * 100 + second.Value;
+                }
+
+                private static BigInteger ReadCredit() => _credit;
+
+                private static BigInteger ClearCredit()
+                {
+                    _credit = 0;
+                    return 0;
+                }
+
+                [DisplayName("cdeclReverseNamed")]
+                public static int CdeclReverseNamed()
+                {
+                    _order = 0;
+                    return Combine(second: Mark(2, 20), first: Mark(1, 10)) * 100 + _order;
+                }
+
+                [DisplayName("cdeclReverseNamedWithDefaults")]
+                public static int CdeclReverseNamedWithDefaults()
+                {
+                    _order = 0;
+                    return CombineDefault(third: Mark(3, 30), first: Mark(1, 10)) * 1000 + _order;
+                }
+
+                [DisplayName("stdCallSameOrder")]
+                public static BigInteger StdCallSameOrder()
+                {
+                    _credit = 7;
+                    return BigInteger.Add(left: ReadCredit(), right: ClearCredit());
+                }
+
+                [DisplayName("cdeclReverseNamedStruct")]
+                public static int CdeclReverseNamedStruct()
+                {
+                    _order = 0;
+                    var first = new Sample { Value = 10 };
+                    var result = MutateFirst(second: MarkSample(2, 20), first: first);
+                    return result * 10000 + first.Value * 100 + _order;
+                }
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<DirectArgumentOrderContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(12021), contract.CdeclReverseNamed());
+        Assert.AreEqual(new BigInteger(1080031), contract.CdeclReverseNamedWithDefaults());
+        Assert.AreEqual(new BigInteger(7), contract.StdCallSameOrder());
+        Assert.AreEqual(new BigInteger(99201002), contract.CdeclReverseNamedStruct());
     }
 
     [TestMethod]
@@ -528,6 +693,12 @@ public class UnitTest_ArgumentEvaluationOrder
         public abstract BigInteger? NamedThenPositionalFixed();
     }
 
+    public abstract class LiteralConversionOrderContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("order")]
+        public abstract BigInteger? Order();
+    }
     public abstract class SideEffectOrderContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
@@ -568,6 +739,22 @@ public class UnitTest_ArgumentEvaluationOrder
 
         [DisplayName("subtractInSourceOrder")]
         public abstract BigInteger? SubtractInSourceOrder();
+    }
+
+    public abstract class DirectArgumentOrderContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("cdeclReverseNamed")]
+        public abstract BigInteger? CdeclReverseNamed();
+
+        [DisplayName("cdeclReverseNamedWithDefaults")]
+        public abstract BigInteger? CdeclReverseNamedWithDefaults();
+
+        [DisplayName("stdCallSameOrder")]
+        public abstract BigInteger? StdCallSameOrder();
+
+        [DisplayName("cdeclReverseNamedStruct")]
+        public abstract BigInteger? CdeclReverseNamedStruct();
     }
 
     public abstract class ParamsOrderContract(SmartContractInitialize initialize)

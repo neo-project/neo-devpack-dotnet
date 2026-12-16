@@ -105,6 +105,55 @@ namespace Neo.Optimizer
             return index + 1 < instructions.Count ? instructions[index + 1] : null;
         }
 
+        private void FoldIntegerRanges()
+        {
+            int first = instructions.FindIndex(i => IntegerRanges.IsComparison(i.OpCode));
+            if (first < 0 || instructions.FindIndex(first + 1, i => IntegerRanges.IsComparison(i.OpCode)) < 0)
+                return;
+
+            // No facts flow into loop headers or exceptional continuations.
+            var entries = GetMethodEntryInstructions();
+            foreach (var (handler, cleanup) in trySourceToTargets.Values)
+            {
+                entries.Add(handler);
+                entries.Add(cleanup);
+            }
+            foreach (var (source, target) in jumpSourceToTargets)
+                if (source.OpCode is OpCode.ENDTRY or OpCode.ENDTRY_L ||
+                    instructionToIndex[target] <= instructionToIndex[source])
+                    entries.Add(target);
+
+            var folds = IntegerRanges.Analyze(BuildStructuralBlocks(), jumpSourceToTargets, entries);
+            if (folds.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            Dictionary<Instruction, Instruction> generated = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (!folds.TryGetValue(instructions[i], out var fold) ||
+                    (!fold.Taken && i + fold.Length == instructions.Count))
+                {
+                    next.Add(instructions[i]);
+                    continue;
+                }
+
+                Instruction replacement;
+                if (fold.Taken)
+                {
+                    replacement = CreateJumpInstruction(OpCode.JMP_L);
+                    generated.Add(replacement, jumpSourceToTargets[instructions[i + fold.Length - 1]]);
+                    next.Add(replacement);
+                }
+                else replacement = instructions[i + fold.Length];
+
+                for (int j = 0; j < fold.Length; j++)
+                    replacements.Add(instructions[i + j], replacement);
+                i += fold.Length - 1;
+            }
+            Apply(new ReplacementPlan(next, replacements, generated, []));
+        }
+
         public List<List<Instruction>> BuildStructuralBlocks()
         {
             if (instructions.Count == 0) return [];
@@ -175,6 +224,14 @@ namespace Neo.Optimizer
 
         public void ApplyConstantConditionalJumps()
         {
+            var blocks = BuildStructuralBlocks();
+            var entries = GetMethodEntryInstructions();
+            foreach (var (first, second) in trySourceToTargets.Values)
+            {
+                entries.Add(first);
+                entries.Add(second);
+            }
+            var conditions = ConditionalConstants.Analyze(blocks, jumpSourceToTargets, entries);
             bool changed;
             do
             {
@@ -182,12 +239,13 @@ namespace Neo.Optimizer
                 List<Instruction> next = [];
                 Dictionary<Instruction, Instruction> replacements = new();
                 Dictionary<Instruction, Instruction> generatedJumpTargets = new();
-                foreach (List<Instruction> block in BuildStructuralBlocks())
+                foreach (List<Instruction> block in blocks)
                 {
                     for (int index = 0; index < block.Count; index++)
                     {
                         Instruction current = block[index];
-                        if (index + 1 >= block.Count || !TryGetConstantPushTruth(current.OpCode, out bool truth))
+                        if (index + 1 >= block.Count || (!ConditionalConstants.TryGetTruth(current, out bool truth)
+                            && !conditions.TryGetValue(current, out truth)))
                         {
                             next.Add(current);
                             continue;
@@ -231,9 +289,14 @@ namespace Neo.Optimizer
                     }
                 }
 
-                if (changed) Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
+                if (changed)
+                {
+                    Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
+                    blocks = BuildStructuralBlocks();
+                }
             }
             while (changed);
+            FoldIntegerRanges();
         }
 
         public void NormalizeJumps(bool removeJumpsToNextInstruction = true, bool replaceJumpsToReturn = true)
@@ -443,6 +506,32 @@ namespace Neo.Optimizer
                 resolved[target] = current;
             }
             return resolved;
+        }
+
+        public void EliminateRedundantCopies()
+        {
+            if (!LocalSsa.HasCandidates(instructions)) return;
+            var entries = GetMethodEntryInstructions();
+            entries.Add(instructions[0]);
+            foreach (var (first, second) in trySourceToTargets.Values)
+            {
+                entries.Add(first);
+                entries.Add(second);
+            }
+            var redundant = LocalSsa.RedundantCopies(BuildStructuralBlocks(), jumpSourceToTargets, entries);
+            if (redundant.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = instructions.Count - 1; i >= 0; i--)
+            {
+                var instruction = instructions[i];
+                if (!redundant.Contains(instruction)) next.Add(instruction);
+                else if (next.Count > 0) replacements.Add(instruction, next[^1]);
+                else return;
+            }
+            next.Reverse();
+            Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
         public void ApplyStaticFieldConstants(CoverageSnapshot snapshot)
@@ -666,6 +755,33 @@ namespace Neo.Optimizer
                 if (instructions[next].OpCode != OpCode.NOP) return true;
             }
             return false;
+        }
+
+        public void ReuseStoredExpressions()
+        {
+            if (!instructions.Any(i => storeLocalVariables.Contains(i.OpCode))) return;
+            var matches = AvailableExpressions.Find(BuildStructuralBlocks(), jumpTargetToSources, GetMethodEntryInstructions());
+            if (matches.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (!matches.TryGetValue(instructions[i], out byte slot))
+                {
+                    next.Add(instructions[i]);
+                    continue;
+                }
+                Instruction load = slot <= 6
+                    ? CreateInstruction(OpCode.LDLOC0 + slot)
+                    : CreateInstruction(OpCode.LDLOC, [slot]);
+                next.Add(load);
+                replacements.Add(instructions[i], load);
+                replacements.Add(instructions[i + 1], load);
+                replacements.Add(instructions[i + 2], load);
+                i += 2;
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
         public void RemoveUnusedMethodTokens()
@@ -1111,24 +1227,6 @@ namespace Neo.Optimizer
             return CreateInstruction(instruction.OpCode, instruction.Operand.ToArray());
         }
 
-        private static bool TryGetConstantPushTruth(OpCode opcode, out bool truth)
-        {
-            switch (opcode)
-            {
-                case OpCode.PUSHF:
-                case OpCode.PUSH0:
-                    truth = false;
-                    return true;
-                case OpCode.PUSHT:
-                case OpCode.PUSH1:
-                    truth = true;
-                    return true;
-                default:
-                    truth = false;
-                    return false;
-            }
-        }
-
         private static readonly HashSet<OpCode> singleShortJumpOpcodes =
         [
             OpCode.JMP, OpCode.CALL, OpCode.ENDTRY,  .. conditionalJump,
@@ -1154,6 +1252,7 @@ namespace Neo.Optimizer
         RemovePushDrop = 1 << 7,
         StackOpFusion = 1 << 8,
         FuseNumericComparisonJump = 1 << 9,
-        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump,
+        RemoveDeadLocalStores = 1 << 10,
+        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump | RemoveDeadLocalStores,
     }
 }
