@@ -42,6 +42,7 @@ namespace Neo.Optimizer
             graph.EliminateCommonSubexpressions();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
+            graph.ReuseStoredExpressions();
             graph.RemoveUnusedMethodTokens();
             return graph.Emit();
         }
