@@ -91,7 +91,8 @@ internal partial class MethodConvert
             SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, Symbol)))
             return;
 
-        if (CanCallMethod(model, Symbol, Symbol, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)))
+        if (CanCallMethod(model, Symbol, Symbol, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)) ||
+            CanReenterThroughDelegateParameter(model, Symbol))
             throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
                 "A lambda capturing local variables is not supported in a recursive method. Pass the values explicitly instead.");
 
@@ -184,6 +185,79 @@ internal partial class MethodConvert
             }
         }
         return false;
+    }
+
+    private static bool CanReenterThroughDelegateParameter(SemanticModel model, IMethodSymbol method)
+    {
+        // Captures use shared static fields. A callback can enter the same method
+        // before its outer activation reads those fields again.
+        foreach (IParameterSymbol parameter in method.Parameters)
+        {
+            if (parameter.Type.TypeKind != TypeKind.Delegate || !IsDelegateParameterInvoked(model, method, parameter))
+                continue;
+
+            foreach (SyntaxTree tree in model.Compilation.SyntaxTrees)
+            {
+                SemanticModel callModel = model.Compilation.GetSemanticModel(tree);
+                foreach (InvocationExpressionSyntax call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    if (callModel.GetOperation(call) is not IInvocationOperation invocation ||
+                        !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod.OriginalDefinition, method.OriginalDefinition))
+                        continue;
+
+                    foreach (IArgumentOperation argument in invocation.Arguments)
+                    {
+                        if (!SymbolEqualityComparer.Default.Equals(argument.Parameter?.OriginalDefinition, parameter.OriginalDefinition) ||
+                            argument.Syntax is not ArgumentSyntax syntax ||
+                            GetCallbackLambda(callModel, syntax.Expression) is not { } callback)
+                            continue;
+
+                        IMethodSymbol? callbackMethod = callModel.GetSymbolInfo(callback).Symbol as IMethodSymbol;
+                        if (callbackMethod is not null &&
+                            CanCallMethod(model, callbackMethod, method,
+                                new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)))
+                            return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool IsDelegateParameterInvoked(SemanticModel model, IMethodSymbol method, IParameterSymbol parameter)
+    {
+        foreach (SyntaxReference reference in method.DeclaringSyntaxReferences)
+        {
+            SyntaxNode syntax = reference.GetSyntax();
+            SemanticModel methodModel = model.Compilation.GetSemanticModel(syntax.SyntaxTree);
+            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes(descendIntoChildren: node =>
+                node == syntax || node is not AnonymousFunctionExpressionSyntax).OfType<InvocationExpressionSyntax>())
+            {
+                ExpressionSyntax target = call.Expression is MemberAccessExpressionSyntax member &&
+                    member.Name.Identifier.ValueText == "Invoke" ? member.Expression : call.Expression;
+                if (SymbolEqualityComparer.Default.Equals(methodModel.GetSymbolInfo(target).Symbol, parameter))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static LambdaExpressionSyntax? GetCallbackLambda(SemanticModel model, ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+            expression = expression is ParenthesizedExpressionSyntax parenthesized
+                ? parenthesized.Expression
+                : ((CastExpressionSyntax)expression).Expression;
+
+        if (expression is LambdaExpressionSyntax lambda)
+            return lambda;
+        if (model.GetSymbolInfo(expression).Symbol is not ILocalSymbol local)
+            return null;
+        foreach (SyntaxReference reference in local.DeclaringSyntaxReferences)
+            if (reference.GetSyntax() is VariableDeclaratorSyntax
+                { Initializer.Value: LambdaExpressionSyntax initializer })
+                return initializer;
+        return null;
     }
 
     private static void RejectCapturedInstance(SemanticModel model, LambdaExpressionSyntax expression)
