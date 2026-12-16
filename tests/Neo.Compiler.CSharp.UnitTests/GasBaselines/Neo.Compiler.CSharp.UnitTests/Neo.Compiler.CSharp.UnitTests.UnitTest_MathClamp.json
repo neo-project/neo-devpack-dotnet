@@ -32,7 +32,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEqualBounds#1": 271162,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEqualBounds#2": 271180,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEqualBounds#3": 271182,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#1": 273801,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#1": 273492,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#2": 279436,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#3": 279436,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#4": 279417,
@@ -54,5 +54,5 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampNamedArguments#1": 271162,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampNamedArguments#2": 271162,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampNamedArguments#3": 271163,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampSideEffectValueWithConstantBounds#1": 273215
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampSideEffectValueWithConstantBounds#1": 272957
 }
