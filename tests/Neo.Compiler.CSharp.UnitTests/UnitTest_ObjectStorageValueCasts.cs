@@ -22,7 +22,7 @@ public class UnitTest_ObjectStorageValueCasts
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
-    public void StorageValuesConvertThroughObject(CompilationOptions.OptimizationType optimization)
+    public void ByteStringValuesConvertThroughObject(CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
@@ -65,6 +65,12 @@ public class UnitTest_ObjectStorageValueCasts
                     object value = Storage.Get(Storage.CurrentContext, new byte[] { 0x05 });
                     return (byte)value;
                 }
+
+                public static byte GetBoxedString()
+                {
+                    object value = "A";
+                    return (byte)value;
+                }
             }
             """, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
@@ -74,6 +80,8 @@ public class UnitTest_ObjectStorageValueCasts
         Assert.AreEqual(new BigInteger(42), contract.GetBigInteger());
         Assert.AreEqual(true, contract.GetBoolean());
         Assert.ThrowsExactly<TestException>(() => contract.GetOutOfRange());
+        // Strings and storage values are both ByteString stack items after boxing.
+        Assert.AreEqual(new BigInteger(65), contract.GetBoxedString());
     }
 
     public abstract class ObjectStorageValueCastsContract(SmartContractInitialize initialize)
@@ -83,5 +91,6 @@ public class UnitTest_ObjectStorageValueCasts
         [DisplayName("getBigInteger")] public abstract BigInteger? GetBigInteger();
         [DisplayName("getBoolean")] public abstract bool? GetBoolean();
         [DisplayName("getOutOfRange")] public abstract BigInteger? GetOutOfRange();
+        [DisplayName("getBoxedString")] public abstract BigInteger? GetBoxedString();
     }
 }

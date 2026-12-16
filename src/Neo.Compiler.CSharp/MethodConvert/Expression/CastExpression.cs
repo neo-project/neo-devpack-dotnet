@@ -264,7 +264,8 @@ internal partial class MethodConvert
         if (integer || boolean)
         {
             // Storage values and iterator values are exposed as object but are ByteString
-            // stack items. Accept the same conversion as a statically typed ByteString.
+            // stack items. Boxed strings have the same VM type and are accepted here too;
+            // integer casts still run the target range check below.
             Dup();
             IsType(StackItemType.ByteString);
             JumpTarget byteStringMatches = new();
