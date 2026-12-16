@@ -257,7 +257,7 @@ namespace Neo.Compiler.CSharp.UnitTests
                 public class Contract : SmartContract
                 {
                     private static int _counter;
-                    private static int Value = Combine(second: Next(), first: Next());
+                    private static int Value = Combine(second: Next(), third: Next(), first: Next());
 
                     [DisplayName("get")]
                     public static int Get()
@@ -271,9 +271,9 @@ namespace Neo.Compiler.CSharp.UnitTests
                         return _counter;
                     }
 
-                    private static int Combine(int first, int second)
+                    private static int Combine(int first, int second, int third)
                     {
-                        return first * 10 + second;
+                        return first * 100 + second * 10 + third;
                     }
                 }
                 """;
@@ -294,12 +294,12 @@ namespace Neo.Compiler.CSharp.UnitTests
 
             var operand = initLocalSlot.Operand.Span;
             Assert.IsTrue(operand.Length >= 2, "INITSLOT must contain local and argument counts.");
-            Assert.AreEqual(2, operand[0], "The out-of-order named argument initializer requires two temporary local slots.");
+            Assert.AreEqual(3, operand[0], "The out-of-order named argument initializer requires three temporary local slots.");
             Assert.AreEqual(0, operand[1], "_initialize should not allocate argument slots.");
 
             var engine = new TestEngine(true);
             var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
-            Assert.AreEqual(new BigInteger(21), contract.Get());
+            Assert.AreEqual(new BigInteger(312), contract.Get());
         }
 
         [TestMethod]

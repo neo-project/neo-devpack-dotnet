@@ -13,7 +13,6 @@ using System.Collections.Generic;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 using Neo.VM.Types;
 
@@ -49,146 +48,215 @@ internal partial class MethodConvert
 
     private static void HandleStringBuilderConstructor(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<ArgumentSyntax>? arguments)
     {
-        // Keep the common positional overloads as compact as before.
-        if (symbol.Parameters.Length < 4 && (arguments is null || AllPositionalStringBuilderArguments(arguments)))
+        if (arguments is null || arguments.Count == 0) // StringBuilder()
         {
-            ArgumentSyntax? valueArgument = null;
-            if (arguments is not null)
-            {
-                foreach (var parameter in symbol.Parameters)
-                {
-                    if (parameter.Type.SpecialType == SpecialType.System_String && parameter.Ordinal < arguments.Count)
-                    {
-                        valueArgument = arguments[parameter.Ordinal];
-                        break;
-                    }
-                }
-            }
-
-            if (valueArgument is null)
-            {
-                methodConvert.Push("");
-            }
-            else
-            {
-                methodConvert.ConvertExpression(model, valueArgument.Expression);
-                methodConvert.CoalesceNullStringToEmpty(model);
-            }
-
-            methodConvert.Push(1);
-            methodConvert.AddInstruction(OpCode.PACK);
+            methodConvert.Push("");
+            methodConvert.Pack(1);
             return;
         }
 
-        byte?[] slots = new byte?[symbol.Parameters.Length];
-        if (arguments is not null)
+        var parameters = MapArgumentsToParameters(model, symbol, arguments);
+        ArgumentSyntax? GetArgument(string name)
         {
-            // Evaluate each argument once, in source order, before using its bound parameter.
+            foreach (var item in parameters)
+            {
+                if (item.Key.Name == name) return item.Value;
+            }
+            return null;
+        }
+
+        Dictionary<IParameterSymbol, byte> argumentSlots = new(SymbolEqualityComparer.Default);
+        if (arguments.Count is 2 or 4 && !TryMapArgumentsInParameterOrder(symbol, arguments, out _))
+        {
+            // Named arguments can be written in any order. Evaluate every non-constant argument
+            // once in textual order, then read the bound values when emitting the constructor.
             foreach (var argument in arguments)
             {
-                if (model.GetOperation(argument) is not IArgumentOperation { Parameter: { } parameter }
-                    || parameter.Ordinal >= slots.Length)
+                IParameterSymbol? parameter = null;
+                foreach (var item in parameters)
+                {
+                    if (!ReferenceEquals(item.Value, argument)) continue;
+                    parameter = item.Key;
+                    break;
+                }
+                if (parameter is null)
                     throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unable to bind StringBuilder constructor argument.");
-
+                if (model.GetConstantValue(argument.Expression) is { HasValue: true })
+                    continue;
                 methodConvert.ConvertExpression(model, argument.Expression);
                 byte slot = methodConvert.AddAnonymousVariable();
                 methodConvert.AccessSlot(OpCode.STLOC, slot);
-                slots[parameter.Ordinal] = slot;
+                argumentSlots[parameter] = slot;
             }
         }
 
-        byte? valueSlot = null;
-        byte? startSlot = null;
-        byte? lengthSlot = null;
-        byte? capacitySlot = null;
-        foreach (var parameter in symbol.Parameters)
+        byte? GetArgumentSlot(string name)
         {
-            byte? slot = slots[parameter.Ordinal];
-            if (parameter.Type.SpecialType == SpecialType.System_String) valueSlot = slot;
-            if (parameter.Name == "startIndex") startSlot = slot;
-            if (parameter.Name == "length") lengthSlot = slot;
-            if (parameter.Name == "capacity") capacitySlot = slot;
+            foreach (var item in parameters)
+            {
+                if (item.Key.Name == name) return argumentSlots.TryGetValue(item.Key, out var slot) ? slot : null;
+            }
+            return null;
         }
 
-        if (capacitySlot.HasValue)
+        void PushIntArgument(string name, ArgumentSyntax argument)
         {
-            methodConvert.AccessSlot(OpCode.LDLOC, capacitySlot.Value);
-            ValidateStringBuilderNonNegative(methodConvert);
+            if (GetArgumentSlot(name) is { } slot)
+                methodConvert.AccessSlot(OpCode.LDLOC, slot);
+            else
+                methodConvert.ConvertExpression(model, argument.Expression);
         }
 
-        if (valueSlot.HasValue)
+        void PushValueArgument(ArgumentSyntax valueArg)
         {
-            methodConvert.AccessSlot(OpCode.LDLOC, valueSlot.Value);
-            methodConvert.CoalesceNullStringToEmpty(model);
-        }
-        else
-        {
-            methodConvert.Push("");
-        }
+            if (GetArgumentSlot("value") is { } slot)
+            {
+                methodConvert.AccessSlot(OpCode.LDLOC, slot);
+                methodConvert.CoalesceNullStringToEmpty(model, valueArg.Expression);
+                return;
+            }
 
-
-        if (startSlot.HasValue && lengthSlot.HasValue)
-        {
-            byte stringSlot = methodConvert.AddAnonymousVariable();
-            methodConvert.AccessSlot(OpCode.STLOC, stringSlot);
-
-            methodConvert.AccessSlot(OpCode.LDLOC, startSlot.Value);
-            ValidateStringBuilderNonNegative(methodConvert);
-            methodConvert.AccessSlot(OpCode.LDLOC, lengthSlot.Value);
-            ValidateStringBuilderNonNegative(methodConvert);
-
-            // Check startIndex <= value.Length and length <= value.Length - startIndex.
-            methodConvert.AccessSlot(OpCode.LDLOC, startSlot.Value);
-            methodConvert.AccessSlot(OpCode.LDLOC, stringSlot);
-            methodConvert.Size();
-            methodConvert.Le();
-            ThrowIfInvalidStringBuilderRange(methodConvert);
-
-            methodConvert.AccessSlot(OpCode.LDLOC, lengthSlot.Value);
-            methodConvert.AccessSlot(OpCode.LDLOC, stringSlot);
-            methodConvert.Size();
-            methodConvert.AccessSlot(OpCode.LDLOC, startSlot.Value);
-            methodConvert.Sub();
-            methodConvert.Le();
-            ThrowIfInvalidStringBuilderRange(methodConvert);
-
-            methodConvert.AccessSlot(OpCode.LDLOC, stringSlot);
-            methodConvert.AccessSlot(OpCode.LDLOC, startSlot.Value);
-            methodConvert.AccessSlot(OpCode.LDLOC, lengthSlot.Value);
-            methodConvert.SubStr();
-            methodConvert.RemoveAnonymousVariable(stringSlot);
+            if (model.GetConstantValue(valueArg.Expression) is { HasValue: true, Value: var value })
+            {
+                methodConvert.Push(value is null ? string.Empty : value);
+            }
+            else
+            {
+                methodConvert.ConvertExpression(model, valueArg.Expression);
+                methodConvert.CoalesceNullStringToEmpty(model, valueArg.Expression);
+            }
         }
 
-        methodConvert.Push(1);
-        methodConvert.AddInstruction(OpCode.PACK);
+        try
+        {
+            if (arguments.Count == 1) // StringBuilder(int capacity) or StringBuilder(string? value)
+            {
+                if (GetArgument("capacity") is { } capacityArg)
+                {
+                    if (!IsNonNegativeConstantCapacity(model, capacityArg.Expression))
+                    {
+                        methodConvert.ConvertExpression(model, capacityArg.Expression);
+                        ValidateNonNegative(methodConvert);
+                    }
+                    methodConvert.Push("");
+                    methodConvert.Pack(1);
+                }
+                else if (GetArgument("value") is { } valueArg)
+                {
+                    PushValueArgument(valueArg);
+                    methodConvert.Pack(1);
+                }
+                else
+                {
+                    throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                }
+                return;
+            }
 
-        foreach (byte? slot in slots)
-            if (slot.HasValue)
-                methodConvert.RemoveAnonymousVariable(slot.Value);
+            if (arguments.Count == 2) // StringBuilder(int capacity, int maxCapacity) or StringBuilder(string? value, int capacity)
+            {
+                if (GetArgument("maxCapacity") is not null)
+                    throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "`new StringBuilder(int, int)` is not supported.");
+
+                var valueArg = GetArgument("value")
+                    ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                var capacityArg = GetArgument("capacity")
+                    ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                PushValueArgument(valueArg);
+                if (GetArgumentSlot("capacity") is { } capacitySlot)
+                {
+                    methodConvert.AccessSlot(OpCode.LDLOC, capacitySlot);
+                    ValidateNonNegative(methodConvert);
+                }
+                else if (!IsNonNegativeConstantCapacity(model, capacityArg.Expression))
+                {
+                    methodConvert.ConvertExpression(model, capacityArg.Expression);
+                    ValidateNonNegative(methodConvert);
+                }
+                methodConvert.Pack(1);
+                return;
+            }
+
+            if (arguments.Count == 4) // StringBuilder(string? value, int startIndex, int length, int capacity)
+            {
+                var valueArg = GetArgument("value")
+                    ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                var capacityArg = GetArgument("capacity")
+                    ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                var startArg = GetArgument("startIndex")
+                    ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                var lengthArg = GetArgument("length")
+                    ?? throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+                JumpTarget substrTarget = new(), throwTarget = new();
+                PushValueArgument(valueArg);
+                PushIntArgument("startIndex", startArg);
+                PushIntArgument("length", lengthArg);
+                if (GetArgumentSlot("capacity") is { } capacitySlot)
+                {
+                    methodConvert.AccessSlot(OpCode.LDLOC, capacitySlot);
+                    methodConvert.Push(0);
+                    methodConvert.JumpIfLess(throwTarget);
+                }
+                else if (!IsNonNegativeConstantCapacity(model, capacityArg.Expression))
+                {
+                    methodConvert.ConvertExpression(model, capacityArg.Expression);
+                    methodConvert.Push(0);
+                    methodConvert.JumpIfLess(throwTarget);
+                }
+
+                // Preserve [value, startIndex, length] while validating copies of both indices.
+                if (!(model.GetConstantValue(startArg.Expression) is { HasValue: true, Value: int start } && start >= 0))
+                {
+                    methodConvert.Over();
+                    methodConvert.Push(0);
+                    methodConvert.JumpIfLess(throwTarget);
+                }
+                if (!(model.GetConstantValue(lengthArg.Expression) is { HasValue: true, Value: int length } && length >= 0))
+                {
+                    methodConvert.Dup();
+                    methodConvert.Push(0);
+                    methodConvert.JumpIfLess(throwTarget);
+                }
+
+                // end = startIndex + length, then check value.Length >= end without consuming the triple.
+                methodConvert.Over();
+                methodConvert.Over();
+                methodConvert.Add();
+                methodConvert.Pick(3);
+                methodConvert.Size(); // [start, startIndex, length, end, size]
+                methodConvert.JumpIfLessOrEqual(substrTarget);
+
+                throwTarget.Instruction = methodConvert.Drop(3);
+                methodConvert.Push("ArgumentOutOfRangeException");
+                methodConvert.Throw();
+
+                substrTarget.Instruction = methodConvert.SubStr();
+                methodConvert.Pack(1);
+                return;
+            }
+
+            throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "Unsupported StringBuilder constructor.");
+        }
+        finally
+        {
+            foreach (byte slot in argumentSlots.Values)
+                methodConvert.RemoveAnonymousVariable(slot);
+        }
     }
 
-    private static bool AllPositionalStringBuilderArguments(IReadOnlyList<ArgumentSyntax> arguments)
+    private static void ValidateNonNegative(MethodConvert methodConvert)
     {
-        foreach (var argument in arguments)
-            if (argument.NameColon is not null)
-                return false;
-        return true;
-    }
-
-    private static void ValidateStringBuilderNonNegative(MethodConvert methodConvert)
-    {
+        JumpTarget endTarget = new();
         methodConvert.Push(0);
-        methodConvert.Ge();
-        ThrowIfInvalidStringBuilderRange(methodConvert);
-    }
-
-    private static void ThrowIfInvalidStringBuilderRange(MethodConvert methodConvert)
-    {
-        JumpTarget valid = new();
-        methodConvert.JumpIfTrue(valid);
+        methodConvert.JumpIfGreaterOrEqual(endTarget);
         methodConvert.Push("ArgumentOutOfRangeException");
         methodConvert.Throw();
-        valid.Instruction = methodConvert.Nop();
+        endTarget.Instruction = methodConvert.Nop();
+    }
+
+    private static bool IsNonNegativeConstantCapacity(SemanticModel model, ExpressionSyntax expression)
+    {
+        return model.GetConstantValue(expression) is { HasValue: true, Value: int capacity } && capacity >= 0;
     }
 
     private static void HandleStringBuilderAppendString(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
