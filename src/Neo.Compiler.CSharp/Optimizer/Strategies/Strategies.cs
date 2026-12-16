@@ -36,12 +36,14 @@ namespace Neo.Optimizer
             ScriptGraph graph = ScriptGraph.Parse(nef, manifest, debugInfo);
             graph.ApplyConstantConditionalJumps();
             graph.NormalizeJumps();
+            graph.EliminateRedundantCopies();
             graph.CollapseAdjacentReturns();
             graph.SimplifyStackPermutations();
             graph.RemoveUnreachable();
             graph.EliminateCommonSubexpressions();
             graph.NormalizeJumps();
             graph.CollapseAdjacentReturns();
+            graph.ReuseStoredExpressions();
             graph.RemoveUnusedMethodTokens();
             return graph.Emit();
         }
