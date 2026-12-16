@@ -650,6 +650,8 @@ internal partial class MethodConvert
                 endTarget.Instruction = Nop();
                 return false; // NonNullable
             case "byte[]":
+                ConvertExpression(model, expression);
+                Drop();
                 Push("System.Byte[]");
                 return false; // the result of `byte[].ToString()` cannot be null
             default:

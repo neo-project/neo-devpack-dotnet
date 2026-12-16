@@ -4,6 +4,12 @@
 
 Security fixes are developed against the `master-n3` branch and the latest published DevPack release. Older release lines may not receive fixes unless a maintainer explicitly announces support for them.
 
+## Out of scope
+
+Compiler correctness issues are outside the scope of this security policy. This includes cases where a compiled smart contract produces different results on the Neo VM than the equivalent C# code. These issues can be reported in a public GitHub issue to improve the compiler, but are not classified as security vulnerabilities under this policy.
+
+Smart contract developers are responsible for writing unit tests to verify that their logic behaves as intended when executed on the Neo VM.
+
 ## Reporting a vulnerability
 
 Please do not disclose an unpatched vulnerability in a public issue or pull request. Use GitHub's private advisory reporting form:
