@@ -74,6 +74,10 @@ internal partial class MethodConvert
             var states = new Dictionary<BasicBlock, TaintState>();
             var pending = new Queue<BasicBlock>();
             var queued = new HashSet<BasicBlock>();
+            var captures = new Dictionary<CaptureId, IOperation>();
+            foreach (var block in graph.Blocks)
+                foreach (var operation in block.Operations)
+                    Collect(operation);
             foreach (var block in graph.Blocks)
                 states[block] = new TaintState();
             var entry = graph.Blocks[0];
@@ -111,6 +115,14 @@ internal partial class MethodConvert
             {
                 if (states[target].MergeFrom(incoming) && queued.Add(target))
                     pending.Enqueue(target);
+            }
+
+            // Remember what every capture stands for, the graph keeps them apart from their uses.
+            void Collect(IOperation? operation)
+            {
+                if (operation is null) return;
+                if (operation is IFlowCaptureOperation capture) captures[capture.Id] = capture.Value;
+                foreach (var child in operation.ChildOperations) Collect(child);
             }
 
             void Propagate(ControlFlowBranch? branch, TaintState state)
@@ -169,7 +181,7 @@ internal partial class MethodConvert
                         return false;
                     case IDeconstructionAssignmentOperation deconstruction:
                         if (Flow(deconstruction.Value, state, keep)) return true;
-                        if (Tainted(deconstruction.Value, state)) UpdateTarget(deconstruction.Target, true, keep, state);
+                        UpdateDeconstruction(deconstruction.Target, deconstruction.Value, keep, state);
                         return false;
                     case IFlowCaptureOperation capture:
                         if (Flow(capture.Value, state, keep)) return true;
@@ -178,8 +190,10 @@ internal partial class MethodConvert
                         return false;
                     case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } argument:
                         if (Flow(argument.Value, state, keep)) return true;
-                        // The callee can store the callback into a passed reference.
-                        UpdateTarget(argument.Value, true, true, state);
+                        // A ref keeps what it holds, an out is overwritten, and the callee can
+                        // only store the callback when it can reach one.
+                        UpdateTarget(argument.Value, StoresCallback(argument, state) ||
+                            (argument.Parameter.RefKind == RefKind.Ref && Tainted(argument.Value, state)), keep, state);
                         return false;
                     default:
                         foreach (var child in operation.ChildOperations)
@@ -209,6 +223,53 @@ internal partial class MethodConvert
                             SetSymbol(captured, tainted, keep, state);
                         break;
                 }
+            }
+
+            // Every target of a deconstruction takes the taint of the element assigned to it.
+            void UpdateDeconstruction(IOperation? target, IOperation? value, bool keep, TaintState state)
+            {
+                if (target is ITupleOperation targets && Unwrap(value) is ITupleOperation values &&
+                    targets.Elements.Length == values.Elements.Length)
+                {
+                    for (var i = 0; i < targets.Elements.Length; i++)
+                        UpdateDeconstruction(targets.Elements[i], values.Elements[i], keep, state);
+                    return;
+                }
+
+                UpdateTarget(target, Tainted(value, state), keep, state);
+            }
+
+            // A capture reference stands for the value that was captured.
+            IOperation? Unwrap(IOperation? value)
+            {
+                while (value is IFlowCaptureReferenceOperation reference && captures.TryGetValue(reference.Id, out var captured))
+                    value = captured;
+                return value;
+            }
+
+            // The callee can only put the callback into a reference when it receives one
+            // as an argument or closes over a value that holds it.
+            bool StoresCallback(IArgumentOperation argument, TaintState state)
+            {
+                if (argument.Parent is { } parent)
+                    foreach (var sibling in parent.ChildOperations)
+                        if (sibling is IArgumentOperation other && !ReferenceEquals(other, argument) &&
+                            Tainted(other.Value, state))
+                            return true;
+
+                if (state.Symbols.Count == 0 || argument.Parameter.ContainingSymbol is not IMethodSymbol callee)
+                    return false;
+
+                foreach (var reference in callee.DeclaringSyntaxReferences)
+                {
+                    var syntax = reference.GetSyntax();
+                    var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+                    foreach (var identifier in syntax.DescendantNodes().OfType<IdentifierNameSyntax>())
+                        if (model.GetSymbolInfo(identifier).Symbol is { } symbol && state.Symbols.Contains(symbol))
+                            return true;
+                }
+
+                return false;
             }
 
             static ISymbol? ReferencedSymbol(IOperation operation) => operation switch
