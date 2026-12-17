@@ -71,6 +71,12 @@ public class UnitTest_ObjectStorageValueCasts
                     object value = "A";
                     return (byte)value;
                 }
+
+                public static bool GetBoxedStringAsBoolean()
+                {
+                    object value = "A";
+                    return (bool)value;
+                }
             }
             """, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
@@ -82,6 +88,7 @@ public class UnitTest_ObjectStorageValueCasts
         Assert.ThrowsExactly<TestException>(() => contract.GetOutOfRange());
         // Strings and storage values are both ByteString stack items after boxing.
         Assert.AreEqual(new BigInteger(65), contract.GetBoxedString());
+        Assert.AreEqual(true, contract.GetBoxedStringAsBoolean());
     }
 
     public abstract class ObjectStorageValueCastsContract(SmartContractInitialize initialize)
@@ -92,5 +99,6 @@ public class UnitTest_ObjectStorageValueCasts
         [DisplayName("getBoolean")] public abstract bool? GetBoolean();
         [DisplayName("getOutOfRange")] public abstract BigInteger? GetOutOfRange();
         [DisplayName("getBoxedString")] public abstract BigInteger? GetBoxedString();
+        [DisplayName("getBoxedStringAsBoolean")] public abstract bool? GetBoxedStringAsBoolean();
     }
 }
