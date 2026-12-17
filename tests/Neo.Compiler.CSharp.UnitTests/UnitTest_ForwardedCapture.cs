@@ -39,6 +39,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("RefKeeps(() => n)")]
     [DataRow("RefStores(() => n)")]
     [DataRow("Deconstructed(() => n)")]
+    [DataRow("RefAlias(() => n)")]
+    [DataRow("RefAliasMaybeWrite(() => n, true)")]
+    [DataRow("RefAliasReturned(() => n)")]
+    [DataRow("RefAliasChain(() => n)")]
     [DataRow("Declared(() => n)")]
     [DataRow("Deferred(() => n)")]
     [DataRow("Kept(() => n, false)")]
@@ -86,6 +90,10 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> RefKeeps(Func<int> f) { var copy = f; Keep(ref copy); return copy; }
                 private static Func<int> RefStores(Func<int> f) { var copy = Zero; StoreRef(ref copy, f); return copy; }
                 private static Func<int> Deconstructed(Func<int> f) { Func<int> copy, other; (copy, other) = (f, (Func<int>)Zero); return copy; }
+                private static Func<int> RefAlias(Func<int> f) { Func<int> copy = Zero; ref Func<int> alias = ref copy; alias = f; return copy; }
+                private static Func<int> RefAliasMaybeWrite(Func<int> f, bool flag) { Func<int> copy = Zero; ref Func<int> alias = ref copy; if (flag) alias = f; return copy; }
+                private static Func<int> RefAliasReturned(Func<int> f) { ref Func<int> alias = ref f; return alias; }
+                private static Func<int> RefAliasChain(Func<int> f) { Func<int> copy = Zero; ref Func<int> first = ref copy; ref Func<int> second = ref first; second = f; return copy; }
                 private static Func<int> Declared(Func<int> f) { (var copy, var other) = (f, (Func<int>)Zero); return copy; }
                 private static Func<int> Deferred(Func<int> f) { var copy = f; Action overwrite = () => copy = Zero; return copy; }
                 private static Func<int> Kept(Func<int> f, bool flag) { var copy = f; copy = flag ? Zero : copy; return copy; }
@@ -186,6 +194,8 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> OutVar(Func<int> f) { Assign(out var copy); return copy; }
                 private static Func<int> DeconstructedOther(Func<int> f) { Func<int> copy = Zero, other = Zero; (copy, other) = ((Func<int>)Zero, f); return copy; }
                 private static Func<int> DeconstructedOverwritten(Func<int> f) { var copy = f; Func<int> other = Zero; (copy, other) = ((Func<int>)Zero, (Func<int>)Zero); return copy; }
+                private static Func<int> RefAliasOverwritten(Func<int> f) { var copy = f; ref Func<int> alias = ref copy; alias = Zero; return copy; }
+                private static Func<int> RefAliasRebound(Func<int> f) { Func<int> copy = Zero, other = Zero; ref Func<int> alias = ref copy; alias = ref other; alias = f; return copy; }
 
                 public static int Run(int n)
                 {
@@ -202,8 +212,11 @@ public class UnitTest_ForwardedCapture
                     var outVar = OutVar(() => n);
                     var deconstructedOther = DeconstructedOther(() => n);
                     var deconstructedOverwritten = DeconstructedOverwritten(() => n);
+                    var refAliasOverwritten = RefAliasOverwritten(() => n);
+                    var refAliasRebound = RefAliasRebound(() => n);
                     return cyclic() + trapped() + applied() + overwritten() + dropped() + later() + failed() +
-                        byRef() + outVar() + deconstructedOther() + deconstructedOverwritten();
+                        byRef() + outVar() + deconstructedOther() + deconstructedOverwritten() +
+                        refAliasOverwritten() + refAliasRebound();
                 }
             }
             """;

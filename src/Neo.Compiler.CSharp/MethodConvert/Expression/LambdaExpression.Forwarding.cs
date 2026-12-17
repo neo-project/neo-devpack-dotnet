@@ -177,6 +177,13 @@ internal partial class MethodConvert
                         return false;
                     case ISimpleAssignmentOperation assignment:
                         if (Flow(assignment.Value, state, keep)) return true;
+                        if (assignment.IsRef && assignment.Target is ILocalReferenceOperation alias)
+                        {
+                            // A ref assignment binds the alias to storage. Later writes through
+                            // the alias update that storage, rather than the alias symbol.
+                            BindRef(alias.Local, assignment.Value, keep, state);
+                            return false;
+                        }
                         UpdateTarget(assignment.Target, Tainted(assignment.Value, state), keep || assignment.IsRef, state);
                         return false;
                     case IDeconstructionAssignmentOperation deconstruction:
@@ -207,7 +214,8 @@ internal partial class MethodConvert
                 switch (target)
                 {
                     case ILocalReferenceOperation local:
-                        SetSymbol(local.Local, tainted, keep, state);
+                        foreach (var symbol in Storage(local.Local, state))
+                            SetSymbol(symbol, tainted, keep, state);
                         break;
                     case IParameterReferenceOperation p:
                         SetSymbol(p.Parameter, tainted, keep, state);
@@ -220,10 +228,24 @@ internal partial class MethodConvert
                         break;
                     case IFlowCaptureReferenceOperation reference:
                         if (state.Targets.TryGetValue(reference.Id, out var captured))
-                            SetSymbol(captured, tainted, keep, state);
+                            foreach (var symbol in Storage(captured, state))
+                                SetSymbol(symbol, tainted, keep, state);
                         break;
                 }
             }
+
+            void BindRef(ILocalSymbol alias, IOperation value, bool keep, TaintState state)
+            {
+                if (ReferencedSymbol(Unwrap(value)) is not { } target) return;
+                var targets = Storage(target, state).ToArray();
+                if (!keep || !state.RefTargets.TryGetValue(alias, out var existing))
+                    state.RefTargets[alias] = new HashSet<ISymbol>(targets, SymbolEqualityComparer.Default);
+                else
+                    existing.UnionWith(targets);
+            }
+
+            static IEnumerable<ISymbol> Storage(ISymbol symbol, TaintState state) =>
+                state.RefTargets.TryGetValue(symbol, out var targets) ? targets : new[] { symbol };
 
             // Every target of a deconstruction takes the taint of the element assigned to it.
             void UpdateDeconstruction(IOperation? target, IOperation? value, bool keep, TaintState state)
@@ -257,7 +279,7 @@ internal partial class MethodConvert
                             Tainted(other.Value, state))
                             return true;
 
-                if (state.Symbols.Count == 0 || argument.Parameter.ContainingSymbol is not IMethodSymbol callee)
+                if (state.Symbols.Count == 0 || argument.Parameter?.ContainingSymbol is not IMethodSymbol callee)
                     return false;
 
                 foreach (var reference in callee.DeclaringSyntaxReferences)
@@ -272,7 +294,7 @@ internal partial class MethodConvert
                 return false;
             }
 
-            static ISymbol? ReferencedSymbol(IOperation operation) => operation switch
+            static ISymbol? ReferencedSymbol(IOperation? operation) => operation switch
             {
                 ILocalReferenceOperation local => local.Local,
                 IParameterReferenceOperation parameter => parameter.Parameter,
@@ -288,9 +310,10 @@ internal partial class MethodConvert
             bool Tainted(IOperation? value, TaintState state) => value switch
             {
                 IParameterReferenceOperation p => state.Symbols.Contains(p.Parameter),
-                ILocalReferenceOperation local => state.Symbols.Contains(local.Local),
+                ILocalReferenceOperation local => Storage(local.Local, state).Any(state.Symbols.Contains),
                 IFlowCaptureReferenceOperation reference => state.Captures.Contains(reference.Id) ||
-                    state.Targets.TryGetValue(reference.Id, out var captured) && state.Symbols.Contains(captured),
+                    state.Targets.TryGetValue(reference.Id, out var captured) &&
+                    Storage(captured, state).Any(state.Symbols.Contains),
                 ISimpleAssignmentOperation assignment => Tainted(assignment.Value, state),
                 IConversionOperation conversion when !conversion.Conversion.IsUserDefined => Tainted(conversion.Operand, state),
                 ITupleOperation tuple => tuple.Elements.Any(element => Tainted(element, state)),
@@ -306,6 +329,7 @@ internal partial class MethodConvert
         public HashSet<ISymbol> Symbols { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<CaptureId> Captures { get; } = new();
         public Dictionary<CaptureId, ISymbol> Targets { get; } = new();
+        public Dictionary<ISymbol, HashSet<ISymbol>> RefTargets { get; } = new(SymbolEqualityComparer.Default);
 
         public TaintState Clone()
         {
@@ -313,6 +337,8 @@ internal partial class MethodConvert
             clone.Symbols.UnionWith(Symbols);
             clone.Captures.UnionWith(Captures);
             foreach (var target in Targets) clone.Targets[target.Key] = target.Value;
+            foreach (var alias in RefTargets)
+                clone.RefTargets[alias.Key] = new HashSet<ISymbol>(alias.Value, SymbolEqualityComparer.Default);
             return clone;
         }
 
@@ -324,6 +350,18 @@ internal partial class MethodConvert
             foreach (var target in other.Targets)
             {
                 if (Targets.TryAdd(target.Key, target.Value)) changed = true;
+            }
+            foreach (var alias in other.RefTargets)
+            {
+                if (!RefTargets.TryGetValue(alias.Key, out var targets))
+                {
+                    RefTargets[alias.Key] = new HashSet<ISymbol>(alias.Value, SymbolEqualityComparer.Default);
+                    changed = true;
+                }
+                else
+                {
+                    foreach (var target in alias.Value) changed |= targets.Add(target);
+                }
             }
             return changed;
         }
