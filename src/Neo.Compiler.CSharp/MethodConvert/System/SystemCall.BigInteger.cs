@@ -749,8 +749,9 @@ internal partial class MethodConvert
     /// <param name="instanceExpression">The instance expression (if any)</param>
     /// <param name="arguments">The method arguments</param>
     /// <remarks>
-    /// Algorithm: Returns 0 when value &lt;= 1. Otherwise increments n from 0 until
-    /// (value &gt;&gt; n) &lt;= 1, which equals floor(log2(value)). Throws for negative values.
+    /// Algorithm: Throws for negative values. The byte length of the NeoVM integer (SIZE) gives the lower bound
+    /// 8 * bytes - 9 for floor(log2(value)), so only the remaining (at most 8) bits are scanned.
+    /// Zero and one fall out of the same loop with a result of 0.
     /// </remarks>
     private static void HandleBigIntegerLog2(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol,
         ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
@@ -759,28 +760,27 @@ internal partial class MethodConvert
             methodConvert.PrepareArgumentsForMethod(model, symbol, arguments);
 
         JumpTarget nonNegativeTarget = new();
-        JumpTarget loopStart = new();
-        JumpTarget doneTarget = new();
+        JumpTarget loopTarget = new();
 
         methodConvert.Dup();                                       // [value, value]
         methodConvert.Push0();                                     // [value, value, 0]
         methodConvert.JumpIfGreaterOrEqual(nonNegativeTarget);     // [value]
         methodConvert.Throw();                                     // Throw if negative
-        nonNegativeTarget.Instruction = methodConvert.Nop();
-
-        // n starts at 0. If value <= 1, Log2 is 0 (no shift). Otherwise n++ until (value >> n) <= 1.
-        methodConvert.Push0();                                     // [value, n]
-        methodConvert.Over();                                      // [value, n, value]
-        methodConvert.Push1();                                     // [value, n, value, 1]
-        methodConvert.JumpIfLessOrEqual(doneTarget);               // [value, n] if value <= 1
-        loopStart.Instruction = methodConvert.Nop();
-        methodConvert.Inc();                                       // [value, n + 1]
+        nonNegativeTarget.Instruction = methodConvert.Dup();       // [value, value]
+        methodConvert.Size();                                      // [value, bytes]
+        methodConvert.Push3();                                     // [value, bytes, 3]
+        methodConvert.ShL();                                       // [value, bytes * 8]
+        methodConvert.Push(10);                                    // [value, bytes * 8, 10]
+        methodConvert.Sub();                                       // [value, bytes * 8 - 10]
+        methodConvert.PushM1();                                    // [value, bytes * 8 - 10, -1]
+        methodConvert.Max();                                       // [value, n] where n + 1 is a lower bound
+        loopTarget.Instruction = methodConvert.Inc();              // [value, n + 1]
         methodConvert.Over();                                      // [value, n, value]
         methodConvert.Over();                                      // [value, n, value, n]
         methodConvert.ShR();                                       // [value, n, value >> n]
         methodConvert.Push1();                                     // [value, n, value >> n, 1]
-        methodConvert.JumpIfGreater(loopStart);                    // continue while (value >> n) > 1
-        doneTarget.Instruction = methodConvert.Nip();              // [n]
+        methodConvert.JumpIfGreater(loopTarget);                   // continue while (value >> n) > 1
+        methodConvert.Nip();                                       // [n]
     }
 
     /// <summary>
