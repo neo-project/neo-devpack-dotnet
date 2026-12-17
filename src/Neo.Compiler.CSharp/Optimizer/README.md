@@ -74,7 +74,7 @@ nccs MyContract.csproj --optimize all          # All optimizations
 - **Push/drop removal** (`RemovePushDrop`): removes a stack-producing instruction whose result is immediately discarded by `DROP`
 - **Stack-operation fusion** (`StackOpFusion`): combines equivalent adjacent stack permutations such as `SWAP DROP -> NIP`
 - **Redundant DUP/DROP removal** (`RemoveDupDrop`): eliminates a `DUP` whose value is immediately dropped or overwritten
-- **Increment/decrement folding** (`UseIncDec`): rewrites `PUSH1 ADD` / `PUSH1 SUB` to `INC` / `DEC`
+- **Arithmetic strength reduction** (`StrengthReduceArithmetic`): rewrites constant arithmetic to cheaper equivalents such as `PUSH1 ADD`/`SUB` to `INC`/`DEC`, `PUSHM1 MUL`/`DIV` to `NEGATE`, `PUSHM1 XOR` to `INVERT`, and `PUSH2 POW` to `DUP MUL`
 - **Non-zero simplification** (`UseNz`): collapses compare-against-zero sequences
 - **Boolean-negation folding** (`FoldNotInEqual`, `FoldNotInJmp`): folds a `NOT` into the following `EQUAL`/`NOTEQUAL` or conditional jump
 

@@ -42,7 +42,7 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             script.AddRange([(byte)OpCode.PUSH1, (byte)OpCode.SUB]);
             expected.AddRange([(byte)OpCode.DEC, (byte)OpCode.NOP]);
 
-            var nef = Peephole.Rewrite(CreateNefFile(script.ToArray()), CreateManifest(0, 6), PeepholeRule.UseIncDec);
+            var nef = Peephole.Rewrite(CreateNefFile(script.ToArray()), CreateManifest(0, 6), PeepholeRule.StrengthReduceArithmetic);
             Assert.AreSequenceEqual(expected.ToArray(), nef.Script.AsMemory().ToArray());
             Assert.AreEqual(NefFile.ComputeChecksum(nef), nef.CheckSum);
         }
@@ -52,7 +52,7 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         {
             byte[] script = [(byte)OpCode.TRY, 4, 6, (byte)OpCode.PUSH1, (byte)OpCode.ADD,
                 (byte)OpCode.PUSH1, (byte)OpCode.SUB, (byte)OpCode.RET];
-            var nef = Peephole.Rewrite(CreateNefFile(script), CreateManifest(), PeepholeRule.UseIncDec);
+            var nef = Peephole.Rewrite(CreateNefFile(script), CreateManifest(), PeepholeRule.StrengthReduceArithmetic);
             Assert.AreSequenceEqual(script, nef.Script.AsMemory().ToArray());
         }
 

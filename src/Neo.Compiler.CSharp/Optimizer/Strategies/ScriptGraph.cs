@@ -1298,7 +1298,7 @@ namespace Neo.Optimizer
         None = 0,
         FoldNotInEqual = 1 << 0,
         RemoveDupDrop = 1 << 1,
-        UseIncDec = 1 << 2,
+        StrengthReduceArithmetic = 1 << 2,
         UseIsNull = 1 << 3,
         UseNz = 1 << 4,
         FoldNotInJmp = 1 << 5,
@@ -1307,6 +1307,7 @@ namespace Neo.Optimizer
         StackOpFusion = 1 << 8,
         FuseNumericComparisonJump = 1 << 9,
         RemoveDeadLocalStores = 1 << 10,
-        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump | RemoveDeadLocalStores,
+        All = FoldNotInEqual | RemoveDupDrop | StrengthReduceArithmetic | UseIsNull | UseNz | FoldNotInJmp |
+            UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump | RemoveDeadLocalStores,
     }
 }
