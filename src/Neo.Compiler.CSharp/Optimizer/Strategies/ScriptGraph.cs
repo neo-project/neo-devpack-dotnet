@@ -105,6 +105,55 @@ namespace Neo.Optimizer
             return index + 1 < instructions.Count ? instructions[index + 1] : null;
         }
 
+        private void FoldIntegerRanges()
+        {
+            int first = instructions.FindIndex(i => IntegerRanges.IsComparison(i.OpCode));
+            if (first < 0 || instructions.FindIndex(first + 1, i => IntegerRanges.IsComparison(i.OpCode)) < 0)
+                return;
+
+            // No facts flow into loop headers or exceptional continuations.
+            var entries = GetMethodEntryInstructions();
+            foreach (var (handler, cleanup) in trySourceToTargets.Values)
+            {
+                entries.Add(handler);
+                entries.Add(cleanup);
+            }
+            foreach (var (source, target) in jumpSourceToTargets)
+                if (source.OpCode is OpCode.ENDTRY or OpCode.ENDTRY_L ||
+                    instructionToIndex[target] <= instructionToIndex[source])
+                    entries.Add(target);
+
+            var folds = IntegerRanges.Analyze(BuildStructuralBlocks(), jumpSourceToTargets, entries);
+            if (folds.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            Dictionary<Instruction, Instruction> generated = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (!folds.TryGetValue(instructions[i], out var fold) ||
+                    (!fold.Taken && i + fold.Length == instructions.Count))
+                {
+                    next.Add(instructions[i]);
+                    continue;
+                }
+
+                Instruction replacement;
+                if (fold.Taken)
+                {
+                    replacement = CreateJumpInstruction(OpCode.JMP_L);
+                    generated.Add(replacement, jumpSourceToTargets[instructions[i + fold.Length - 1]]);
+                    next.Add(replacement);
+                }
+                else replacement = instructions[i + fold.Length];
+
+                for (int j = 0; j < fold.Length; j++)
+                    replacements.Add(instructions[i + j], replacement);
+                i += fold.Length - 1;
+            }
+            Apply(new ReplacementPlan(next, replacements, generated, []));
+        }
+
         public List<List<Instruction>> BuildStructuralBlocks()
         {
             if (instructions.Count == 0) return [];
@@ -175,6 +224,14 @@ namespace Neo.Optimizer
 
         public void ApplyConstantConditionalJumps()
         {
+            var blocks = BuildStructuralBlocks();
+            var entries = GetMethodEntryInstructions();
+            foreach (var (first, second) in trySourceToTargets.Values)
+            {
+                entries.Add(first);
+                entries.Add(second);
+            }
+            var conditions = ConditionalConstants.Analyze(blocks, jumpSourceToTargets, entries);
             bool changed;
             do
             {
@@ -182,12 +239,13 @@ namespace Neo.Optimizer
                 List<Instruction> next = [];
                 Dictionary<Instruction, Instruction> replacements = new();
                 Dictionary<Instruction, Instruction> generatedJumpTargets = new();
-                foreach (List<Instruction> block in BuildStructuralBlocks())
+                foreach (List<Instruction> block in blocks)
                 {
                     for (int index = 0; index < block.Count; index++)
                     {
                         Instruction current = block[index];
-                        if (index + 1 >= block.Count || !TryGetConstantPushTruth(current.OpCode, out bool truth))
+                        if (index + 1 >= block.Count || (!ConditionalConstants.TryGetTruth(current, out bool truth)
+                            && !conditions.TryGetValue(current, out truth)))
                         {
                             next.Add(current);
                             continue;
@@ -231,9 +289,14 @@ namespace Neo.Optimizer
                     }
                 }
 
-                if (changed) Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
+                if (changed)
+                {
+                    Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
+                    blocks = BuildStructuralBlocks();
+                }
             }
             while (changed);
+            FoldIntegerRanges();
         }
 
         public void NormalizeJumps(bool removeJumpsToNextInstruction = true, bool replaceJumpsToReturn = true)
@@ -257,7 +320,7 @@ namespace Neo.Optimizer
                         continue;
                     }
 
-                    Instruction resolved = resolvedTargets[target];
+                    Instruction resolved = resolvedTargets.GetValueOrDefault(target, target);
                     if (unconditionalJump.Contains(instruction.OpCode))
                     {
                         int sourceAddress = instructionToAddress[instruction];
@@ -311,6 +374,15 @@ namespace Neo.Optimizer
                 if (changed) Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
             }
             while (changed);
+        }
+
+        public void HoistLoopInvariants()
+        {
+            if (!jumpSourceToTargets.Any(edge => instructionToIndex[edge.Value] < instructionToIndex[edge.Key])) return;
+            var redirects = LoopInvariants.FindRedirects(instructions, instructionToIndex,
+                jumpSourceToTargets, jumpTargetToSources, GetMethodEntryInstructions());
+            if (redirects.Count != 0)
+                Apply(new ReplacementPlan(instructions, [], redirects, []));
         }
 
         public void ReplaceJumpToReturn()
@@ -423,24 +495,58 @@ namespace Neo.Optimizer
             if (replacements.Count > 0) Apply(new ReplacementPlan(next, replacements, [], []));
         }
 
-        private Dictionary<Instruction, Instruction> ResolveUnconditionalJumpTargets()
+        public void InlineScalarCalls()
         {
-            Dictionary<Instruction, Instruction> resolved = new();
+            if (trySourceToTargets.Count != 0 ||
+                !instructions.Exists(i => i.OpCode is OpCode.CALL or OpCode.CALL_L))
+                return;
+
+            var plans = ScalarInlining.FindCalls(BuildStructuralBlocks(), jumpSourceToTargets);
+            if (plans.Count == 0) return;
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
             foreach (var instruction in instructions)
             {
-                if (!jumpSourceToTargets.TryGetValue(instruction, out Instruction? target)) continue;
+                if (!plans.TryGetValue(instruction, out var plan))
+                {
+                    next.Add(instruction);
+                    continue;
+                }
 
-                HashSet<Instruction> visited = [instruction];
+                int start = next.Count;
+                foreach (var op in plan) next.Add(CreateInstruction(op));
+                replacements.Add(instruction, next[start]);
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
+        private Dictionary<Instruction, Instruction> ResolveUnconditionalJumpTargets()
+        {
+            // Each unconditional jump has at most one successor. Cache each
+            // suffix once for this graph, before Apply changes the edges.
+            Dictionary<Instruction, Instruction> resolved = new();
+            List<Instruction> path = [];
+            foreach (var target in jumpSourceToTargets.Values)
+            {
+                if (!unconditionalJump.Contains(target.OpCode) || resolved.ContainsKey(target)) continue;
+
+                path.Clear();
                 Instruction current = target;
                 while (unconditionalJump.Contains(current.OpCode)
-                    && !visited.Contains(current)
                     && jumpSourceToTargets.TryGetValue(current, out Instruction? next))
                 {
-                    visited.Add(current);
-                    if (visited.Contains(next)) break;
+                    // An identity mapping marks a visit in progress. Leave it
+                    // in place on cycles and on every path entering a cycle.
+                    if (!resolved.TryAdd(current, current)) break;
+                    path.Add(current);
                     current = next;
                 }
-                resolved[target] = current;
+                if (resolved.TryGetValue(current, out var destination))
+                {
+                    if (destination == current) continue;
+                    current = destination;
+                }
+                foreach (var jump in path) resolved[jump] = current;
             }
             return resolved;
         }
@@ -694,6 +800,33 @@ namespace Neo.Optimizer
             return false;
         }
 
+        public void ReuseStoredExpressions()
+        {
+            if (!instructions.Any(i => storeLocalVariables.Contains(i.OpCode))) return;
+            var matches = AvailableExpressions.Find(BuildStructuralBlocks(), jumpTargetToSources, GetMethodEntryInstructions());
+            if (matches.Count == 0) return;
+
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = [];
+            for (int i = 0; i < instructions.Count; i++)
+            {
+                if (!matches.TryGetValue(instructions[i], out byte slot))
+                {
+                    next.Add(instructions[i]);
+                    continue;
+                }
+                Instruction load = slot <= 6
+                    ? CreateInstruction(OpCode.LDLOC0 + slot)
+                    : CreateInstruction(OpCode.LDLOC, [slot]);
+                next.Add(load);
+                replacements.Add(instructions[i], load);
+                replacements.Add(instructions[i + 1], load);
+                replacements.Add(instructions[i + 2], load);
+                i += 2;
+            }
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         public void RemoveUnusedMethodTokens()
         {
             if (Tokens.Length == 0) return;
@@ -766,20 +899,31 @@ namespace Neo.Optimizer
             return result;
         }
 
+        internal static Instruction ResolveReplacement(Instruction instruction, HashSet<Instruction> live,
+            Dictionary<Instruction, Instruction> replacements)
+        {
+            if (live.Contains(instruction) || !replacements.TryGetValue(instruction, out var current))
+                return instruction;
+            if (live.Contains(current)) return current;
+
+            // Deleted instructions can share a long suffix. Compress it
+            // only after reaching a live destination in this plan. A
+            // cycle must still stop at the first repeated instruction.
+            HashSet<Instruction> path = [instruction];
+            while (!live.Contains(current))
+            {
+                if (!path.Add(current) || !replacements.TryGetValue(current, out var next))
+                    return current;
+                current = next;
+            }
+            foreach (var source in path) replacements[source] = current;
+            return current;
+        }
+
         private void Apply(ReplacementPlan plan)
         {
             var live = plan.Instructions.ToHashSet();
-            var replacements = plan.Replacements;
-            Instruction Resolve(Instruction instruction)
-            {
-                HashSet<Instruction> visited = [];
-                Instruction current = instruction;
-                while (!live.Contains(current) && replacements.TryGetValue(current, out var replacement) && visited.Add(current))
-                {
-                    current = replacement;
-                }
-                return current;
-            }
+            Instruction Resolve(Instruction instruction) => ResolveReplacement(instruction, live, plan.Replacements);
 
             Dictionary<Instruction, Instruction> jumpTargets = new();
             Dictionary<Instruction, (Instruction, Instruction)> tryTargets = new();
@@ -1137,24 +1281,6 @@ namespace Neo.Optimizer
             return CreateInstruction(instruction.OpCode, instruction.Operand.ToArray());
         }
 
-        private static bool TryGetConstantPushTruth(OpCode opcode, out bool truth)
-        {
-            switch (opcode)
-            {
-                case OpCode.PUSHF:
-                case OpCode.PUSH0:
-                    truth = false;
-                    return true;
-                case OpCode.PUSHT:
-                case OpCode.PUSH1:
-                    truth = true;
-                    return true;
-                default:
-                    truth = false;
-                    return false;
-            }
-        }
-
         private static readonly HashSet<OpCode> singleShortJumpOpcodes =
         [
             OpCode.JMP, OpCode.CALL, OpCode.ENDTRY,  .. conditionalJump,
@@ -1180,6 +1306,7 @@ namespace Neo.Optimizer
         RemovePushDrop = 1 << 7,
         StackOpFusion = 1 << 8,
         FuseNumericComparisonJump = 1 << 9,
-        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump,
+        RemoveDeadLocalStores = 1 << 10,
+        All = FoldNotInEqual | RemoveDupDrop | UseIncDec | UseIsNull | UseNz | FoldNotInJmp | UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump | RemoveDeadLocalStores,
     }
 }
