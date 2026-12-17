@@ -44,9 +44,10 @@ namespace Neo.Compiler
             ITypeSymbol type = model.GetTypeInfo(syntax.Expression).Type!;
             using (InsertSequencePoint(syntax.Expression))
             {
-                // A simple assignment used as a statement discards its result. Convert it without
-                // producing the result so we avoid emitting a dead DUP followed by this DROP.
-                if (syntax.Expression is AssignmentExpressionSyntax { OperatorToken.ValueText: "=" } assignment)
+                // An assignment used as a statement discards its result. Convert simple and
+                // coalescing assignments without producing a result that this statement would
+                // immediately DROP.
+                if (syntax.Expression is AssignmentExpressionSyntax { OperatorToken.ValueText: "=" or "??=" } assignment)
                 {
                     ConvertAssignmentExpression(model, assignment, leaveResultOnStack: false);
                 }

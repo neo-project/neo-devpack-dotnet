@@ -21,7 +21,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_JaggedByteArray#1": 272630,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalAssignments#1": 278341,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalByteInitializer#1": 271862,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalCoalesce#1": 274473,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalCoalesce#1": 274096,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalCreatedBySize#1": 274280,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalForeachSum#1": 281004,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Array.Test_MultiDimensionalImplicitInitializer#1": 272129,
