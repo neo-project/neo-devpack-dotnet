@@ -14,7 +14,7 @@ public class UnitTest_ArgumentEvaluationOrder
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.All)]
-    public void ConstantNoOpConversionsAvoidStackSwap(CompilationOptions.OptimizationType optimization)
+    public void NoOpConversionsAvoidStackSwap(CompilationOptions.OptimizationType optimization)
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -23,6 +23,8 @@ public class UnitTest_ArgumentEvaluationOrder
             public class Contract : SmartContract
             {
                 public static void Put() => Storage.Put("key", "value");
+                public static void PutVariable(string key, string value) => Storage.Put(key, value);
+                public static ByteString? GetVariable(StorageContext context, string key) => Storage.Get(context, key);
             }
             """;
 
@@ -99,6 +101,16 @@ public class UnitTest_ArgumentEvaluationOrder
                     get { _trace = _trace * 10 + 2; return 3; }
                 }
 
+                private static string FirstText
+                {
+                    get { _trace = _trace * 10 + 1; return "first"; }
+                }
+
+                private static string SecondText
+                {
+                    get { _trace = _trace * 10 + 2; return "second"; }
+                }
+
                 public struct Token
                 {
                     public int Marker;
@@ -148,6 +160,14 @@ public class UnitTest_ArgumentEvaluationOrder
                     return _trace * 100 + result;
                 }
 
+                [DisplayName("noOpConversionProperties")]
+                public static int NoOpConversionProperties()
+                {
+                    _trace = 0;
+                    Consume(FirstText, SecondText);
+                    return _trace;
+                }
+
                 [DisplayName("conditionalAccess")]
                 public static int ConditionalAccess()
                 {
@@ -160,6 +180,7 @@ public class UnitTest_ArgumentEvaluationOrder
 
                 private static int Combine(int first, int second) => first * 10 + second;
                 private static int CombineNullable(int? first, int? second) => first.Value * 10 + second.Value;
+                private static void Consume(ByteString first, ByteString second) { }
             }
             """;
 
@@ -172,6 +193,7 @@ public class UnitTest_ArgumentEvaluationOrder
         Assert.AreEqual(new BigInteger(1223), contract.BareProperties());
         Assert.AreEqual(new BigInteger(1223), contract.QualifiedProperties());
         Assert.AreEqual(new BigInteger(1212), contract.Conversions());
+        Assert.AreEqual(new BigInteger(12), contract.NoOpConversionProperties());
         Assert.AreEqual(new BigInteger(1212), contract.ConditionalAccess());
     }
 
@@ -705,6 +727,7 @@ public class UnitTest_ArgumentEvaluationOrder
         [DisplayName("bareProperties")] public abstract BigInteger? BareProperties();
         [DisplayName("qualifiedProperties")] public abstract BigInteger? QualifiedProperties();
         [DisplayName("conversions")] public abstract BigInteger? Conversions();
+        [DisplayName("noOpConversionProperties")] public abstract BigInteger? NoOpConversionProperties();
         [DisplayName("conditionalAccess")] public abstract BigInteger? ConditionalAccess();
     }
 

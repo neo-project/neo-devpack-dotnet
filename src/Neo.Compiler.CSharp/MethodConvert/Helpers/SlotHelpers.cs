@@ -799,7 +799,7 @@ internal partial class MethodConvert
                 case ConditionalAccessExpressionSyntax:
                     return true;
                 case ExpressionSyntax convertedExpression when model.GetConversion(convertedExpression) is { IsUserDefined: true, MethodSymbol: { } conversion } &&
-                    !IsNoOpConstantConversion(model, convertedExpression, conversion):
+                    !IsNoOpConversion(conversion):
                     return true;
                 case IdentifierNameSyntax identifier when model.GetSymbolInfo(identifier).Symbol is IPropertySymbol:
                     return true;
@@ -815,11 +815,11 @@ internal partial class MethodConvert
         return false;
     }
 
-    private static bool IsNoOpConstantConversion(SemanticModel model, ExpressionSyntax expression, IMethodSymbol conversion)
+    private static bool IsNoOpConversion(IMethodSymbol conversion)
     {
-        // A constant converted by a framework NOP operator (for example string to
-        // ByteString) emits only the constant. Reversing such arguments is safe.
-        return conversion.IsExtern && model.GetConstantValue(expression).HasValue && conversion.GetAttributes().Any(attribute =>
+        // The conversion itself emits no instructions. The operand is still checked
+        // for observable effects while traversing its syntax nodes.
+        return conversion.IsExtern && conversion.GetAttributes().Any(attribute =>
             attribute.AttributeClass?.ToDisplayString() == "Neo.SmartContract.Framework.Attributes.OpCodeAttribute" &&
             attribute.ConstructorArguments.Length > 0 &&
             (OpCode)attribute.ConstructorArguments[0].Value! == OpCode.NOP);
