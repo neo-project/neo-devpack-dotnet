@@ -13,6 +13,7 @@ extern alias scfx;
 
 using System;
 using System.Linq;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -72,20 +73,32 @@ internal partial class MethodConvert
         }
     }
 
-    private void EmitCreateStructArray(ITypeSymbol elementType)
+    private void EmitCreateStructArray(ITypeSymbol elementType, byte? lengthSlot = null, byte? templateSlot = null)
     {
         using var tempScope = PreserveAnonymousVariables();
-        byte lengthSlot = AddAnonymousVariable();
-        byte valueSlot = AddAnonymousVariable();
+        if (lengthSlot is null)
+        {
+            lengthSlot = AddAnonymousVariable();
+            StLoc(lengthSlot.Value);
+        }
+
+        byte valueSlot = templateSlot ?? AddAnonymousVariable();
         JumpTarget conditionTarget = new();
         JumpTarget bodyTarget = new();
 
-        StLoc(lengthSlot);
-        LdLoc(lengthSlot);
+        LdLoc(lengthSlot.Value);
         NewArray(null);
-        PushDefault(elementType);  // SETITEM copies the value, so the default template can be reused for every slot.
-        StLoc(valueSlot);
         Push(0);
+
+        if (templateSlot is null)
+        {
+            // The loop body never runs for an empty array, so do not construct a default value for it.
+            LdLoc(lengthSlot.Value);
+            Push(0);
+            Jump(OpCode.JMPLE_L, conditionTarget);
+            PushDefault(elementType);  // SETITEM copies the value, so the default template can be reused for every slot.
+            StLoc(valueSlot);
+        }
         JumpAlways(conditionTarget);
 
         bodyTarget.Instruction = Over(); // [array, index, array]
@@ -95,7 +108,7 @@ internal partial class MethodConvert
         Inc();              // [array, index+1]
 
         conditionTarget.Instruction = Dup();  // [array, index, index]
-        LdLoc(lengthSlot);                    // [array, index, index, length]
+        LdLoc(lengthSlot.Value);              // [array, index, index, length]
         JumpIfLess(bodyTarget);               // [array, index]
         Drop();
     }
@@ -124,14 +137,40 @@ internal partial class MethodConvert
             throw new CompilationException(specifier, DiagnosticId.MultidimensionalArray, "Explicit sizes are required when no initializer is provided for a multi-dimensional array.");
 
         var lengthSlots = new byte[specifier.Sizes.Count];
+        var lengths = new BigInteger?[specifier.Sizes.Count];
         for (int i = 0; i < specifier.Sizes.Count; i++)
         {
+            if (TryGetIntegerConstant(model, specifier.Sizes[i], out var value)) lengths[i] = value;
+
             ConvertExpression(model, specifier.Sizes[i]);
             lengthSlots[i] = AddAnonymousVariable();
             AccessSlot(OpCode.STLOC, lengthSlots[i]);
         }
 
-        EmitCreateMultiDimensionalArray(type.ElementType, lengthSlots, 0);
+        byte? structTemplateSlot = null;
+        if (type.ElementType.IsStructArray())
+        {
+            structTemplateSlot = AddAnonymousVariable();
+            JumpTarget templateReadyTarget = new();
+
+            // A zero-sized dimension produces no elements, so the template must not be constructed at all.
+            if (lengths.Any(x => x is null || x == 0))
+            {
+                foreach (byte lengthSlot in lengthSlots)
+                {
+                    AccessSlot(OpCode.LDLOC, lengthSlot);
+                    Jump(OpCode.JMPIFNOT_L, templateReadyTarget);
+                }
+            }
+            PushDefault(type.ElementType);
+            AccessSlot(OpCode.STLOC, structTemplateSlot.Value);
+            templateReadyTarget.Instruction = AddInstruction(OpCode.NOP);
+        }
+
+        EmitCreateMultiDimensionalArray(type.ElementType, lengthSlots, 0, structTemplateSlot);
+
+        if (structTemplateSlot.HasValue)
+            RemoveAnonymousVariable(structTemplateSlot.Value);
 
         for (int i = lengthSlots.Length - 1; i >= 0; i--)
             RemoveAnonymousVariable(lengthSlots[i]);
@@ -232,15 +271,20 @@ internal partial class MethodConvert
             expression => CanDeferExpressionEmission(model, expression));
     }
 
-    private void EmitCreateMultiDimensionalArray(ITypeSymbol elementType, byte[] lengthSlots, int dimension)
+    private void EmitCreateMultiDimensionalArray(ITypeSymbol elementType, byte[] lengthSlots, int dimension, byte? structTemplateSlot)
     {
-        var lenSlot = lengthSlots[dimension];
+        var lengthSlot = lengthSlots[dimension];
         if (dimension == lengthSlots.Length - 1)
         {
-            AccessSlot(OpCode.LDLOC, lenSlot);
+
             if (elementType.IsStructArray())
-                EmitCreateStructArray(elementType);
-            else if (elementType.SpecialType == SpecialType.System_Byte)
+            {
+                EmitCreateStructArray(elementType, lengthSlot, structTemplateSlot);
+                return;
+            }
+
+            AccessSlot(OpCode.LDLOC, lengthSlot);
+            if (elementType.SpecialType == SpecialType.System_Byte)
                 AddInstruction(OpCode.NEWBUFFER);
             else if (elementType.SpecialType == SpecialType.System_String)
                 AddInstruction(OpCode.NEWARRAY);
@@ -253,35 +297,24 @@ internal partial class MethodConvert
             return;
         }
 
-        byte arraySlot = AddAnonymousVariable();
-        byte counterSlot = AddAnonymousVariable();
         JumpTarget conditionTarget = new();
         JumpTarget bodyTarget = new();
 
-        AccessSlot(OpCode.LDLOC, lenSlot);
-        AddInstruction(OpCode.NEWARRAY);
-        AccessSlot(OpCode.STLOC, arraySlot);
+        LdLoc(lengthSlot);
+        NewArray(null);
         Push(0);
-        AccessSlot(OpCode.STLOC, counterSlot);
-        Jump(OpCode.JMP_L, conditionTarget);
+        JumpAlwaysLong(conditionTarget);
 
-        bodyTarget.Instruction = AddInstruction(OpCode.NOP);
-        EmitCreateMultiDimensionalArray(elementType, lengthSlots, dimension + 1);
-        AccessSlot(OpCode.LDLOC, counterSlot);
-        AccessSlot(OpCode.LDLOC, arraySlot);
-        AddInstruction(OpCode.REVERSE3);
-        AddInstruction(OpCode.SETITEM);
-        AccessSlot(OpCode.LDLOC, counterSlot);
-        AddInstruction(OpCode.INC);
-        AccessSlot(OpCode.STLOC, counterSlot);
+        bodyTarget.Instruction = Nop();
+        Over();
+        Over();
+        EmitCreateMultiDimensionalArray(elementType, lengthSlots, dimension + 1, structTemplateSlot);
+        SetItem();
+        Inc();
 
-        conditionTarget.Instruction = AccessSlot(OpCode.LDLOC, counterSlot);
-        AccessSlot(OpCode.LDLOC, lenSlot);
+        conditionTarget.Instruction = Dup();
+        LdLoc(lengthSlot);
         Jump(OpCode.JMPLT_L, bodyTarget);
-
-        AddInstruction(OpCode.NOP);
-        AccessSlot(OpCode.LDLOC, arraySlot);
-        RemoveAnonymousVariable(counterSlot);
-        RemoveAnonymousVariable(arraySlot);
+        Drop();
     }
 }

@@ -2,7 +2,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_ArgumentIsCopied#1": 273396,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyInDeconstructionForeach#1": 275430,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyInForeach#1": 274152,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyIntoArrayElement#1": 274911,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyIntoArrayElement#1": 275056,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyIntoObjectArray#1": 274185,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyIsDeep#1": 275112,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StructSemantics.Test_CopyOnAssignment#1": 273630,
