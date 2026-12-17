@@ -333,22 +333,27 @@ internal partial class MethodConvert
 
     private static void AppendStringBuilderValue(MethodConvert methodConvert, SemanticModel model, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode> arguments, ITypeSymbol? parameterType, bool appendNewLine, bool includeArgument, string? constantText = null)
     {
-        byte builderSlot = CaptureStringBuilderInstance(methodConvert, model, instanceExpression);
-        byte currentSlot = methodConvert.AddAnonymousVariable();
-        byte? valueSlot = null;
+        if (instanceExpression is null)
+            throw new CompilationException(DiagnosticId.SyntaxNotSupported, "A StringBuilder instance is required for this operation.");
+        methodConvert.ConvertExpression(model, instanceExpression);
+        methodConvert.Dup();
+
         if (includeArgument && parameterType is not null)
-            valueSlot = ConvertStringBuilderArgument(methodConvert, model, parameterType, arguments[0]);
-
-        LoadStringBuilderContent(methodConvert, builderSlot);
-        methodConvert.AccessSlot(OpCode.STLOC, currentSlot);
-
-        byte resultSlot = methodConvert.AddAnonymousVariable();
-        methodConvert.AccessSlot(OpCode.LDLOC, currentSlot);
-
-        if (valueSlot.HasValue)
         {
-            methodConvert.AccessSlot(OpCode.LDLOC, valueSlot.Value);
+            EmitStringBuilderArgument(methodConvert, model, parameterType, arguments[0]);
+            // The duplicate survives argument evaluation for the final SETITEM. Copy it again
+            // to read the content after the argument has had a chance to mutate the builder.
+            methodConvert.Over();
+            methodConvert.Push(0);
+            methodConvert.PickItem();
+            methodConvert.Swap();
             methodConvert.Cat();
+        }
+        else
+        {
+            methodConvert.Dup();
+            methodConvert.Push(0);
+            methodConvert.PickItem();
         }
 
         if (constantText is not null)
@@ -362,54 +367,20 @@ internal partial class MethodConvert
             methodConvert.Cat();
         }
 
-        methodConvert.AccessSlot(OpCode.STLOC, resultSlot);
-        StoreStringBuilderContent(methodConvert, builderSlot, resultSlot);
-
-        methodConvert.AccessSlot(OpCode.LDLOC, builderSlot);
-
-        methodConvert.RemoveAnonymousVariable(resultSlot);
-        methodConvert.RemoveAnonymousVariable(currentSlot);
-        if (valueSlot.HasValue)
-            methodConvert.RemoveAnonymousVariable(valueSlot.Value);
-        methodConvert.RemoveAnonymousVariable(builderSlot);
-    }
-
-    private static byte CaptureStringBuilderInstance(MethodConvert methodConvert, SemanticModel model, ExpressionSyntax? instanceExpression)
-    {
-        if (instanceExpression is null)
-            throw new CompilationException(DiagnosticId.SyntaxNotSupported, "A StringBuilder instance is required for this operation.");
-        methodConvert.ConvertExpression(model, instanceExpression);
-        byte slot = methodConvert.AddAnonymousVariable();
-        methodConvert.AccessSlot(OpCode.STLOC, slot);
-        return slot;
-    }
-
-    private static void LoadStringBuilderContent(MethodConvert methodConvert, byte builderSlot)
-    {
-        methodConvert.AccessSlot(OpCode.LDLOC, builderSlot);
         methodConvert.Push(0);
-        methodConvert.PickItem();
-    }
-
-    private static void StoreStringBuilderContent(MethodConvert methodConvert, byte builderSlot, byte valueSlot)
-    {
-        methodConvert.AccessSlot(OpCode.LDLOC, builderSlot);
-        methodConvert.Push(0);
-        methodConvert.AccessSlot(OpCode.LDLOC, valueSlot);
+        methodConvert.Swap();
         methodConvert.SetItem();
     }
 
-    private static byte ConvertStringBuilderArgument(MethodConvert methodConvert, SemanticModel model, ITypeSymbol parameterType, SyntaxNode argument)
+    private static void EmitStringBuilderArgument(MethodConvert methodConvert, SemanticModel model, ITypeSymbol parameterType, SyntaxNode argument)
     {
-        byte slot;
         switch (parameterType.SpecialType)
         {
             case SpecialType.System_String:
-                methodConvert.ConvertExpression(model, ExtractExpression(argument));
-                methodConvert.CoalesceNullStringToEmpty(model);
-                slot = methodConvert.AddAnonymousVariable();
-                methodConvert.AccessSlot(OpCode.STLOC, slot);
-                return slot;
+                var stringExpression = ExtractExpression(argument);
+                methodConvert.ConvertExpression(model, stringExpression);
+                methodConvert.CoalesceNullStringToEmpty(model, stringExpression);
+                return;
             case SpecialType.System_Char:
                 var charExpression = ExtractExpression(argument);
                 var constant = model.GetConstantValue(charExpression);
@@ -422,15 +393,11 @@ internal partial class MethodConvert
                     methodConvert.ConvertExpression(model, charExpression);
                     methodConvert.ConvertCharToUtf8(toByteString: false);
                 }
-                slot = methodConvert.AddAnonymousVariable();
-                methodConvert.AccessSlot(OpCode.STLOC, slot);
-                return slot;
+                return;
             case SpecialType.System_Object:
                 var nullable = methodConvert.ConvertObjectToString(model, ExtractExpression(argument));
                 if (nullable) methodConvert.CoalesceNullStringToEmpty(model);
-                slot = methodConvert.AddAnonymousVariable();
-                methodConvert.AccessSlot(OpCode.STLOC, slot);
-                return slot;
+                return;
             case SpecialType.System_SByte:
             case SpecialType.System_Byte:
             case SpecialType.System_Int16:
@@ -441,33 +408,26 @@ internal partial class MethodConvert
             case SpecialType.System_UInt64:
             case SpecialType.System_Boolean:
                 methodConvert.ConvertObjectToString(model, ExtractExpression(argument));
-                slot = methodConvert.AddAnonymousVariable();
-                methodConvert.AccessSlot(OpCode.STLOC, slot);
-                return slot;
+                return;
             default:
                 var typeName = parameterType.ToString();
                 if (typeName == "System.Text.StringBuilder" || typeName == "System.Text.StringBuilder?")
                 {
                     methodConvert.ConvertExpression(model, ExtractExpression(argument));
-                    byte nestedSlot = methodConvert.AddAnonymousVariable();
-                    methodConvert.AccessSlot(OpCode.STLOC, nestedSlot);
 
-                    JumpTarget nullBuilder = new();
-                    JumpTarget end = new();
-                    methodConvert.AccessSlot(OpCode.LDLOC, nestedSlot);
+                    JumpTarget nullTarget = new(), endTarget = new();
+                    methodConvert.Dup();
                     methodConvert.IsNull();
-                    methodConvert.JumpIfTrue(nullBuilder);
-                    LoadStringBuilderContent(methodConvert, nestedSlot);
-                    methodConvert.CoalesceNullStringToEmpty(model);
-                    methodConvert.Jump(end);
-                    nullBuilder.Instruction = methodConvert.Nop();
+                    methodConvert.JumpIfTrue(nullTarget); // StringBuilder is null?
+                    methodConvert.Push0();
+                    methodConvert.PickItem();
+                    methodConvert.Dup();
+                    methodConvert.IsNull();
+                    methodConvert.JumpIfFalse(endTarget); // Content is null?
+                    nullTarget.Instruction = methodConvert.Drop();
                     methodConvert.Push("");
-                    end.Instruction = methodConvert.Nop();
-
-                    slot = methodConvert.AddAnonymousVariable();
-                    methodConvert.AccessSlot(OpCode.STLOC, slot);
-                    methodConvert.RemoveAnonymousVariable(nestedSlot);
-                    return slot;
+                    endTarget.Instruction = methodConvert.Nop();
+                    return;
                 }
                 break;
         }
