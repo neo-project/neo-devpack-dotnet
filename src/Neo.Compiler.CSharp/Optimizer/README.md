@@ -70,6 +70,7 @@ nccs MyContract.csproj --optimize all          # All optimizations
 **Purpose**: Pattern-based local optimizations that replace inefficient instruction sequences with more efficient equivalents.
 
 **Key Optimizations**:
+- **Dead local stores** (`RemoveDeadLocalStores`) propagates liveness backwards across branches and loops with an unambiguous `INITSLOT` frame. It removes literal or in-range slot loads and their stores when the destination is overwritten before a read or dies at `RET`. At unknown exits and potential faults it assumes every slot may be read. Calls, arithmetic, allocations and field reads are never discarded by this rule.
 - **Push/drop removal** (`RemovePushDrop`): removes a stack-producing instruction whose result is immediately discarded by `DROP`
 - **Stack-operation fusion** (`StackOpFusion`): combines equivalent adjacent stack permutations such as `SWAP DROP -> NIP`
 - **Redundant DUP/DROP removal** (`RemoveDupDrop`): eliminates a `DUP` whose value is immediately dropped or overwritten
@@ -99,6 +100,18 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 - Removes unused exception handlers
 - Eliminates unreachable branches
 
+#### Conditional propagation through locals
+
+Before folding conditional jumps, the optimizer summarizes each block using
+entry parameters, literal truth values and local copies. A copy binds to the
+value at the time of the load. A join keeps a fact only when all executable
+incoming edges agree. Newly reachable edges and loop back edges can invalidate
+facts, so the optimizer waits for the worklist to settle before rewriting.
+
+The analysis only replaces local loads used directly by boolean branches.
+It never substitutes a boolean for an integer in data uses. Method entries,
+handler targets and continuations after a possible finally start without facts.
+
 ### 4. Miscellaneous Optimizations (`Miscellaneous.cs`)
 
 **Purpose**: Various small optimizations that don't fit other categories.
@@ -107,6 +120,14 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 - **Method-token rewriting** (`RemoveMethodToken`): drops unused method tokens and renumbers `CALLT` operands accordingly
 
 (NOP removal is part of the in-codegen cleanup, not a strategy pass.)
+
+#### Reusing stored expressions
+
+The optimizer records ordered binary scalar expressions of arguments and
+locals that have already been stored in a local. A later evaluation can load
+that slot if every incoming path agrees. Writes invalidate dependent facts.
+Calls, mutations, unknown operations, method entries, exception handlers and
+unresolved back edges prevent reuse. This introduces no new slots.
 
 ### 5. Constant Folding (`ConstantFold.cs`)
 
@@ -126,6 +147,17 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 - Division by a constant zero is left unfolded to preserve the runtime fault.
 - `CAT` is left unfolded because its mutable `Buffer` result cannot be replaced by an immutable `ByteString` push.
 - Patterns whose operands or operation are jump or exception-handler targets are left unfolded.
+
+### 6. Local value numbering (`LocalValueNumbering.cs`)
+
+After unreachable code is removed, the optimizer numbers ordered expressions
+within each basic block. If an identical scalar result is still one of the
+top two stack items, the repeated calculation becomes `DUP` or `OVER`.
+For example, `(x - y) * (x - y)` requires one subtraction and a duplicate.
+The first evaluation stays in place, including any fault it may raise.
+Stores, calls, unsupported operations and control-flow boundaries end reuse.
+Field reads may occur inside a scalar expression, but the pass never
+duplicates the result of `PICKITEM` directly.
 
 ## Usage
 
