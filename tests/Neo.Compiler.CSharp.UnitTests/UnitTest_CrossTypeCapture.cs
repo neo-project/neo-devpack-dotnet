@@ -25,6 +25,216 @@ public class UnitTest_CrossTypeCapture
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void InterfaceImplementationRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    ICall next = new Handler();
+                    return n == 0 ? current() : next.Call(n - 1) + current();
+                }
+            }
+
+            public interface ICall
+            {
+                int Call(int n);
+            }
+
+            public class Handler : ICall
+            {
+                public int Call(int n) => Contract.Run(n);
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ExplicitInterfaceImplementationRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    ICall next = new Handler();
+                    return n == 0 ? current() : next.Call(n - 1) + current();
+                }
+            }
+
+            public interface ICall
+            {
+                int Call(int n);
+            }
+
+            public class Handler : ICall
+            {
+                int ICall.Call(int n) => Contract.Run(n);
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void VirtualOverrideRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    Base next = new Derived();
+                    return n == 0 ? current() : next.Call(n - 1) + current();
+                }
+            }
+
+            public class Base
+            {
+                public virtual int Call(int n) => 0;
+            }
+
+            public class Derived : Base
+            {
+                public override int Call(int n) => Contract.Run(n);
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DelegateBodyRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    Func<int, int> next = value => Run(value);
+                    return n == 0 ? current() : next(n - 1) + current();
+                }
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnusedDelegateBodyDoesNotReportRecursion(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    Func<int> unused = () => Run(n);
+                    return current();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DelegateArgumentRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    return n == 0 ? current() : Invoke(() => Run(n - 1)) + current();
+                }
+
+                private static int Invoke(Func<int> callback) => callback();
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConstructorRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    return n == 0 ? current() : new Helper(n - 1).Value + current();
+                }
+            }
+
+            public class Helper
+            {
+                public int Value;
+                public Helper(int n) { Value = Contract.Run(n); }
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    private static void AssertReportsCapture(string source, CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+            string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void CrossTypeRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
     {
         const string source = """

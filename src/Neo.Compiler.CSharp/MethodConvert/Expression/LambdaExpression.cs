@@ -168,22 +168,124 @@ internal partial class MethodConvert
         {
             SyntaxNode syntax = reference.GetSyntax();
             SemanticModel methodModel = model.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes(descendIntoChildren: node =>
-                node == syntax || node is not LambdaExpressionSyntax).OfType<InvocationExpressionSyntax>())
+            if (CanCallMethodInSyntax(model, methodModel, syntax, target, visited,
+                new HashSet<LambdaExpressionSyntax>()))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool CanCallMethodInSyntax(SemanticModel model, SemanticModel methodModel,
+        SyntaxNode syntax, IMethodSymbol target, HashSet<IMethodSymbol> visited,
+        HashSet<LambdaExpressionSyntax> visitedLambdas)
+    {
+        // A lambda body runs only when its delegate is invoked. Searching every nested
+        // body would report recursion through unrelated delegates that are never called.
+        foreach (SyntaxNode call in syntax.DescendantNodes(descendIntoChildren: node =>
+            node == syntax || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).Where(node => node is
+                InvocationExpressionSyntax or ObjectCreationExpressionSyntax or
+                ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax))
+        {
+            if (call is InvocationExpressionSyntax invocation &&
+                GetInvokedLambda(methodModel, invocation.Expression) is { } lambda &&
+                visitedLambdas.Add(lambda) &&
+                CanCallMethodInSyntax(model, methodModel, lambda, target, visited, visitedLambdas))
+                return true;
+
+            // A callback passed to another method or constructor may be invoked there.
+            BaseArgumentListSyntax? arguments = call switch
             {
-                if (methodModel.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
-                    continue;
-                // A helper in another type can call back into the capturing method.
-                // Only follow bodies belonging to this compilation.
-                callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
-                if (SymbolEqualityComparer.Default.Equals(callee, target.OriginalDefinition))
+                InvocationExpressionSyntax invocationCall => invocationCall.ArgumentList,
+                ObjectCreationExpressionSyntax objectCreation => objectCreation.ArgumentList,
+                ImplicitObjectCreationExpressionSyntax implicitCreation => implicitCreation.ArgumentList,
+                ConstructorInitializerSyntax initializer => initializer.ArgumentList,
+                _ => null
+            };
+            if (arguments is not null)
+            {
+                foreach (ArgumentSyntax argument in arguments.Arguments)
+                {
+                    if (GetInvokedLambda(methodModel, argument.Expression) is { } callback &&
+                        visitedLambdas.Add(callback) &&
+                        CanCallMethodInSyntax(model, methodModel, callback, target, visited, visitedLambdas))
+                        return true;
+                }
+            }
+
+            if (methodModel.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
+                continue;
+            callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
+            foreach (IMethodSymbol possibleCallee in GetDispatchTargets(model.Compilation, callee))
+            {
+                if (SymbolEqualityComparer.Default.Equals(possibleCallee, target.OriginalDefinition))
                     return true;
-                if (SymbolEqualityComparer.Default.Equals(callee.ContainingAssembly, model.Compilation.Assembly) &&
-                    CanCallMethod(model, callee, target, visited))
+                // A helper in another type, including a constructor or virtual override,
+                // can call back into the capturing method. Follow only source bodies.
+                if (SymbolEqualityComparer.Default.Equals(possibleCallee.ContainingAssembly, model.Compilation.Assembly) &&
+                    CanCallMethod(model, possibleCallee, target, visited))
                     return true;
             }
         }
         return false;
+    }
+
+    private static LambdaExpressionSyntax? GetInvokedLambda(SemanticModel model, ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
+            expression = expression is ParenthesizedExpressionSyntax parenthesized
+                ? parenthesized.Expression
+                : ((CastExpressionSyntax)expression).Expression;
+
+        if (expression is LambdaExpressionSyntax lambda)
+            return lambda;
+        if (model.GetSymbolInfo(expression).Symbol is not ILocalSymbol local)
+            return null;
+        foreach (SyntaxReference reference in local.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax() is VariableDeclaratorSyntax
+                { Initializer.Value: LambdaExpressionSyntax initializer })
+                return initializer;
+        }
+        return null;
+    }
+
+    private static IEnumerable<IMethodSymbol> GetDispatchTargets(Compilation compilation, IMethodSymbol callee)
+    {
+        yield return callee;
+        if (callee.ContainingType.TypeKind == TypeKind.Interface)
+        {
+            foreach (INamedTypeSymbol type in compilation.GetSymbolsWithName(_ => true, SymbolFilter.Type).OfType<INamedTypeSymbol>())
+            {
+                if (type.TypeKind is not (TypeKind.Class or TypeKind.Struct))
+                    continue;
+                foreach (INamedTypeSymbol implementedInterface in type.AllInterfaces)
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(implementedInterface.OriginalDefinition, callee.ContainingType))
+                        continue;
+                    foreach (IMethodSymbol member in implementedInterface.GetMembers(callee.Name).OfType<IMethodSymbol>())
+                    {
+                        if (SymbolEqualityComparer.Default.Equals(member.OriginalDefinition, callee) &&
+                            type.FindImplementationForInterfaceMember(member) is IMethodSymbol implementation)
+                            yield return implementation.OriginalDefinition;
+                    }
+                }
+            }
+            yield break;
+        }
+        if (!callee.IsVirtual && !callee.IsAbstract && !callee.IsOverride)
+            yield break;
+
+        foreach (IMethodSymbol candidate in compilation.GetSymbolsWithName(callee.Name, SymbolFilter.Member).OfType<IMethodSymbol>())
+        {
+            for (IMethodSymbol? overridden = candidate.OverriddenMethod; overridden is not null;
+                overridden = overridden.OverriddenMethod)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(overridden.OriginalDefinition, callee))
+                    continue;
+                yield return candidate.OriginalDefinition;
+                break;
+            }
+        }
     }
 
     private static void RejectCapturedInstance(SemanticModel model, LambdaExpressionSyntax expression)
