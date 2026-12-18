@@ -12,7 +12,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.IsNull#2": 271046,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCoalescing#1": 271926,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCoalescing#2": 271201,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCoalescingAssignment#1": 281913,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCoalescingAssignment#1": 281384,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCollation#1": 271102,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCollation#2": 271182,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullCollationAndCollation#1": 475548,
@@ -33,6 +33,6 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullPropertyLT#2": 271213,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullPropertyLT#3": 271213,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.NullTypeTest#1": 270997,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.StaticNullableCoalesceAssignment#1": 273978,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.StaticNullableCoalesceAssignment#2": 272468
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.StaticNullableCoalesceAssignment#1": 273815,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NULL.StaticNullableCoalesceAssignment#2": 272387
 }

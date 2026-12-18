@@ -48,12 +48,10 @@ internal partial class MethodConvert
         switch (expression.OperatorToken.ValueText)
         {
             case "=":
-                // Only the simple assignment can currently suppress its result; the compound
-                // (`+=`) and coalesce (`??=`) forms always leave their result on the stack.
                 ConvertSimpleAssignmentExpression(model, expression, leaveResultOnStack);
                 break;
             case "??=":
-                ConvertCoalesceAssignmentExpression(model, expression);
+                ConvertCoalesceAssignmentExpression(model, expression, leaveResultOnStack);
                 break;
             default:
                 ConvertComplexAssignmentExpression(model, expression);
