@@ -261,7 +261,22 @@ internal partial class MethodConvert
         IsType(integer ? StackItemType.Integer : boolean ? StackItemType.Boolean : StackItemType.ByteString);
         JumpTarget typeMatches = new();
         Jump(OpCode.JMPIF_L, typeMatches);
-        Throw();
+        if (integer)
+        {
+            // Storage iterators yield byte strings even when the stored value is numeric.
+            // Convert those bytes before applying the integer range check below.
+            Dup();
+            IsType(StackItemType.ByteString);
+            JumpTarget byteString = new();
+            Jump(OpCode.JMPIF_L, byteString);
+            Throw();
+            byteString.Instruction = Nop();
+            ChangeType(StackItemType.Integer);
+        }
+        else
+        {
+            Throw();
+        }
         typeMatches.Instruction = Nop();
 
         if (integer && targetType.Name != "BigInteger")
