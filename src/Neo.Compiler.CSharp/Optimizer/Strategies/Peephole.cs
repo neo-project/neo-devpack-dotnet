@@ -163,12 +163,26 @@ namespace Neo.Optimizer
 
                 // PUSH1|PUSHINT(1), ADD -> INC, NOP
                 // PUSH1|PUSHINT(1), SUB -> DEC, NOP
-                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.UseIncDec)
-                    && IsIntegerPush(current, 1) && opcodes[index + 1] is OpCode.ADD or OpCode.SUB)
+                // PUSHM1, ADD -> DEC, NOP
+                // PUSHM1, SUB -> INC, NOP
+                // PUSHM1, MUL|DIV -> NEGATE, NOP
+                // PUSHM1, XOR -> INVERT, NOP
+                // PUSH2|PUSHINT(2), POW -> DUP, MUL
+                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.StrengthReduceArithmetic)
+                    && TryGetStrengthReduction(current, opcodes[index + 1], out OpCode strengthReducedOpcode, out OpCode? trailing))
                 {
-                    SetOpcode(index, opcodes[index + 1] == OpCode.ADD ? OpCode.INC : OpCode.DEC);
-                    NopRemainder(output, addresses[index], current.Size - 1);
-                    SetOpcode(index + 1, OpCode.NOP);
+                    int consumed = current.Size + block[index + 1].Size;
+                    output[addresses[index]] = (byte)strengthReducedOpcode;
+                    int written = 1;
+                    if (trailing is OpCode second)
+                    {
+                        output[addresses[index] + written] = (byte)second;
+                        written++;
+                    }
+                    for (int offset = written; offset < consumed; offset++)
+                        output[addresses[index] + offset] = (byte)OpCode.NOP;
+                    opcodes[index] = strengthReducedOpcode;
+                    opcodes[index + 1] = trailing is not null && current.Size == 1 ? trailing.Value : OpCode.NOP;
                     index++;
                     continue;
                 }
@@ -391,6 +405,42 @@ namespace Neo.Optimizer
         private static bool IsIntegerPush(Instruction instruction, int value)
         {
             return TryGetIntegerPushValue(instruction, out BigInteger actual) && actual == value;
+        }
+
+        private static bool TryGetStrengthReduction(Instruction constant, OpCode operation, out OpCode replacement, out OpCode? trailing)
+        {
+            trailing = null;
+            if (!TryGetIntegerPushValue(constant, out BigInteger value))
+            {
+                replacement = default;
+                return false;
+            }
+
+            if (value == 1 && operation is OpCode.ADD or OpCode.SUB)
+            {
+                replacement = operation == OpCode.ADD ? OpCode.INC : OpCode.DEC;
+                return true;
+            }
+            if (value == -1)
+            {
+                replacement = operation switch
+                {
+                    OpCode.ADD => OpCode.DEC,
+                    OpCode.SUB => OpCode.INC,
+                    OpCode.MUL or OpCode.DIV => OpCode.NEGATE,
+                    OpCode.XOR => OpCode.INVERT,
+                    _ => default
+                };
+                return operation is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.XOR;
+            }
+            if (value == 2 && operation == OpCode.POW)
+            {
+                replacement = OpCode.DUP;
+                trailing = OpCode.MUL;
+                return true;
+            }
+            replacement = default;
+            return false;
         }
 
         private static bool IsDupDropMiddle(OpCode opcode)
