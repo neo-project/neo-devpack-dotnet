@@ -28,6 +28,28 @@ namespace Neo.SmartContract.Framework
         [DisplayName("Transfer")]
         public static event OnTransferDelegate OnTransfer = null!;
 
+        private static bool MoveBalance(UInt160 from, UInt160 to, BigInteger amount)
+        {
+            var key = BalanceKey(from);
+            BigInteger balance = (BigInteger)Storage.Get(key)! - amount;
+            if (balance < 0) return false;
+            if (from == to) return true;
+
+            if (balance.IsZero)
+                Storage.Delete(key);
+            else
+                Storage.Put(key, balance);
+
+            key = BalanceKey(to);
+            balance = (BigInteger)Storage.Get(key)! + amount;
+            // As with UpdateBalance, leave a negative result untouched.
+            if (balance.IsZero)
+                Storage.Delete(key);
+            else if (balance > 0)
+                Storage.Put(key, balance);
+            return true;
+        }
+
         public static bool Transfer(UInt160 from, UInt160 to, BigInteger amount, object? data = null)
         {
             if (!from.IsValid) throw new Exception("The argument \"from\" is invalid.");
@@ -37,17 +59,8 @@ namespace Neo.SmartContract.Framework
             if (!Runtime.CheckWitness(from)) return false;
             if (amount != 0)
             {
-                if (from == to)
-                {
-                    if (BalanceOf(from) < amount)
-                        return false;
-                }
-                else
-                {
-                    if (!UpdateBalance(from, -amount))
-                        return false;
-                    UpdateBalance(to, +amount);
-                }
+                if (!MoveBalance(from, to, amount))
+                    return false;
             }
             PostTransfer(from, to, amount, data);
             return true;

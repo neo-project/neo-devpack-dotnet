@@ -72,7 +72,7 @@ public class Nep17TransferTest : DebugAndTestBase<Contract_SupportedStandard17En
         SeedBalance(Alice.Account);
         using var excluded = GasExecutionTracker.Exclude();
 
-        Transfer("full-to-contract", Alice.Account, Contract.Hash, 10, "regular");
+        Transfer("full-to-contract", Alice.Account, Contract.Hash, 10, (2, 1, 1), "regular");
         AssertBalance(Alice.Account, 0);
         AssertBalance(Contract.Hash, 10);
 
@@ -104,13 +104,14 @@ public class Nep17TransferTest : DebugAndTestBase<Contract_SupportedStandard17En
         SeedBalance(Alice.Account);
         using var excluded = GasExecutionTracker.Exclude();
 
-        Transfer("partial-regular-new-account", Alice.Account, Bob.Account, 3);
+        Transfer("partial-regular-new-account", Alice.Account, Bob.Account, 3, (2, 2, 0));
         AssertBalance(Alice.Account, 7);
         AssertBalance(Bob.Account, 3);
-        Transfer("full-regular-existing-account", Alice.Account, Bob.Account, 7);
+        Reject("insufficient-funded", Alice.Account, Contract.Hash, 8, Engine.Storage.Export().ToString());
+        Transfer("full-regular-existing-account", Alice.Account, Bob.Account, 7, (2, 1, 1));
         AssertBalance(Alice.Account, 0);
         AssertBalance(Bob.Account, 10);
-        Transfer("zero-regular", Alice.Account, Bob.Account, 0);
+        Transfer("zero-regular", Alice.Account, Bob.Account, 0, (0, 0, 0));
         AssertBalance(Alice.Account, 0);
         AssertBalance(Bob.Account, 10);
         Assert.AreEqual((BigInteger?)10, Contract.TotalSupply);
@@ -118,6 +119,51 @@ public class Nep17TransferTest : DebugAndTestBase<Contract_SupportedStandard17En
         var initial = Engine.Storage.Export().ToString();
         Reject("insufficient-regular", Alice.Account, Contract.Hash, 1, initial);
         Reject("unauthorized-regular", Bob.Account, Contract.Hash, 1, initial);
+    }
+
+    [TestMethod]
+    public void RegularTransferCrossesIntegerEncodingBoundary()
+    {
+        Contract.Storage.Put(BalanceKey(Alice.Account), new BigInteger(128));
+        Contract.Storage.Put(BalanceKey(Bob.Account), new BigInteger(127));
+        Contract.Storage.Put(0x00, new BigInteger(255));
+        using var excluded = GasExecutionTracker.Exclude();
+
+        Transfer("regular-integer-boundary", Alice.Account, Bob.Account, 1, (2, 2, 0));
+        AssertBalance(Alice.Account, 127);
+        AssertBalance(Bob.Account, 128);
+        Assert.AreEqual((BigInteger?)255, Contract.TotalSupply);
+    }
+
+    [TestMethod]
+    public void RecipientOverflowRollsBackDebit()
+    {
+        var max = (BigInteger.One << 255) - 1;
+        SeedBalance(Alice.Account);
+        Contract.Storage.Put(BalanceKey(Bob.Account), max - 1);
+        using var excluded = GasExecutionTracker.Exclude();
+
+        Transfer("regular-max", Alice.Account, Bob.Account, 1, (2, 2, 0));
+        Assert.AreEqual((BigInteger?)max, Contract.BalanceOf(Bob.Account));
+        var initial = Engine.Storage.Export().ToString();
+        using (GasExecutionTracker.Label("regular-overflow"))
+            Assert.ThrowsExactly<TestException>(() => Contract.Transfer(Alice.Account, Bob.Account, 1));
+        Assert.IsEmpty(_events);
+        Assert.AreEqual(initial, Engine.Storage.Export().ToString());
+    }
+
+    [TestMethod]
+    public void NegativeRecipientBalanceRetainsUpdateBalanceSemantics()
+    {
+        SeedBalance(Alice.Account);
+        Contract.Storage.Put(BalanceKey(Bob.Account), new BigInteger(-2));
+        using var excluded = GasExecutionTracker.Exclude();
+
+        Transfer("negative-recipient", Alice.Account, Bob.Account, 1, (2, 1, 0));
+        AssertBalance(Bob.Account, -2);
+        Transfer("zeroed-recipient", Alice.Account, Bob.Account, 2, (2, 1, 1));
+        AssertBalance(Bob.Account, 0);
+        AssertBalance(Alice.Account, 7);
     }
 
     private void SeedBalance(UInt160 account)
@@ -130,22 +176,20 @@ public class Nep17TransferTest : DebugAndTestBase<Contract_SupportedStandard17En
 
     private void AssertSelfTransferStorage(string label, UInt160 account, int amount, int balance, string? data = null)
     {
+        Transfer(label, account, account, amount, (amount == 0 ? 0 : 1, 0, 0), data);
+        AssertBalance(account, balance);
+        Assert.AreEqual((BigInteger?)10, Contract.TotalSupply);
+    }
+
+    private (int Reads, int Puts, int Deletes) StorageHits()
+    {
         int Hits(params uint[] hashes) => Contract.GetCoverage()!.Lines
             .Where(hit => !hit.OutOfScript && hit.Instruction.OpCode == OpCode.SYSCALL && hashes.Contains(hit.Instruction.TokenU32))
             .Sum(hit => hit.Hits);
 
-        uint[] reads = [ApplicationEngine.System_Storage_Get.Hash, ApplicationEngine.System_Storage_Local_Get.Hash];
-        uint[] mutations = [ApplicationEngine.System_Storage_Put.Hash, ApplicationEngine.System_Storage_Local_Put.Hash,
-            ApplicationEngine.System_Storage_Delete.Hash, ApplicationEngine.System_Storage_Local_Delete.Hash];
-        var readsBefore = Hits(reads);
-        var mutationsBefore = Hits(mutations);
-
-        Transfer(label, account, account, amount, data);
-
-        Assert.AreEqual(amount == 0 ? 0 : 1, Hits(reads) - readsBefore);
-        Assert.AreEqual(mutationsBefore, Hits(mutations));
-        AssertBalance(account, balance);
-        Assert.AreEqual((BigInteger?)10, Contract.TotalSupply);
+        return (Hits(ApplicationEngine.System_Storage_Get.Hash, ApplicationEngine.System_Storage_Local_Get.Hash),
+            Hits(ApplicationEngine.System_Storage_Put.Hash, ApplicationEngine.System_Storage_Local_Put.Hash),
+            Hits(ApplicationEngine.System_Storage_Delete.Hash, ApplicationEngine.System_Storage_Local_Delete.Hash));
     }
 
     private void AssertBalance(UInt160 account, int amount)
@@ -154,10 +198,14 @@ public class Nep17TransferTest : DebugAndTestBase<Contract_SupportedStandard17En
         Assert.AreEqual(amount != 0, Contract.Storage.Contains(BalanceKey(account)));
     }
 
-    private void Transfer(string label, UInt160 from, UInt160 to, int amount, string? data = null)
+    private void Transfer(string label, UInt160 from, UInt160 to, int amount,
+        (int Reads, int Puts, int Deletes) expected, string? data = null)
     {
+        var before = StorageHits();
         using (GasExecutionTracker.Label(label))
             Assert.IsTrue(Contract.Transfer(from, to, amount, data));
+        var after = StorageHits();
+        Assert.AreEqual(expected, (after.Reads - before.Reads, after.Puts - before.Puts, after.Deletes - before.Deletes));
         AssertEvents(from, to, amount, data);
     }
 
