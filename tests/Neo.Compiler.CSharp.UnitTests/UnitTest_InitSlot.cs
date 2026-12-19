@@ -191,6 +191,39 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        [DataRow("public struct Pt { public int X; public int Y; }", "SP.X + 1", "private static Pt SP = new Pt { X = 7, Y = 8 };")]
+        [DataRow("", "Pair.Item1 + 1", "private static (int, int) Pair = (7, 8);")]
+        [DataRow("public class Reader { public int Read() => Contract.B + 1; }", "new Reader().Read()", "public static int B = 5;")]
+        [DataRow("public class Reader { public int Value; public Reader() { Value = Contract.B + 1; } }", "new Reader().Value", "public static int B = 5;")]
+        [DataRow("public class Reader { public int Value = Contract.B + 1; }", "new Reader().Value", "public static int B = 5;")]
+        [DataRow("public class Reader { public int Value { get; } = Contract.B + 1; }", "new Reader().Value", "public static int B = 5;")]
+        [DataRow("public class Reader { public int Value => Contract.B + 1; }", "new Reader().Value", "public static int B = 5;")]
+        [DataRow("public class ReaderBase { public int Value; public ReaderBase() { Value = Contract.B + 1; } } public class Reader : ReaderBase { }", "new Reader().Value", "public static int B = 5;")]
+        public void ForwardReferencedStaticFieldsReadIndirectDefaults(string helper, string initializer, string laterField)
+        {
+            string source = $$"""
+                using Neo.SmartContract.Framework;
+                using System.ComponentModel;
+
+                {{helper}}
+                public class Contract : SmartContract
+                {
+                    private static int A = {{initializer}};
+                    {{laterField}}
+
+                    [DisplayName("get")]
+                    public static int Get() => A;
+                }
+                """;
+
+            var context = TestHelper.CompileSingleContract(source);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            var engine = new TestEngine(true);
+            var contract = engine.Deploy<StaticInitializerContract>(context.CreateExecutable(), context.CreateManifest());
+            Assert.AreEqual(new BigInteger(1), contract.Get());
+        }
+
+        [TestMethod]
         public void StaticPropertyDependenciesInitializeBeforeDependents()
         {
             const string source = """

@@ -149,7 +149,7 @@ internal partial class MethodConvert
         int defaultsStart = _instructions.Count;
         foreach (IFieldSymbol field in _context.StaticFieldSymbols.Where(fieldsReadDuringInitialization.Contains).ToArray())
         {
-            if (field.Type.TypeKind != TypeKind.Enum
+            if (!field.Type.IsStructArray() && field.Type.TypeKind != TypeKind.Enum
                 && field.Type.GetStackItemType() != VM.Types.StackItemType.Integer
                 && field.Type.GetStackItemType() != VM.Types.StackItemType.Boolean)
                 continue;
@@ -174,11 +174,8 @@ internal partial class MethodConvert
             // read a field in a class that has not been initialized yet.
             foreach (IFieldSymbol field in @class.GetAllMembers().OfType<IFieldSymbol>())
             {
-                if (field.IsConst || !field.IsStatic || field.DeclaringSyntaxReferences.IsEmpty) continue;
-                if (field.DeclaringSyntaxReferences[0].GetSyntax() is not VariableDeclaratorSyntax { Initializer: { } initializer }) continue;
-
-                HashSet<ISymbol> visitedMembers = new(SymbolEqualityComparer.Default);
-                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers);
+                if (field.IsConst || !field.IsStatic) continue;
+                ScanFieldInitializer(field, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
             }
 
             initializingClasses.Remove(@class);
@@ -209,26 +206,73 @@ internal partial class MethodConvert
                         fieldsReadDuringInitialization.Add(field);
                         InitializeClass(field.ContainingType);
                         break;
-                    case IPropertySymbol { IsStatic: true } property:
-                        foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
-                            if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
-                                fieldsReadDuringInitialization.Add(backingField);
-                        InitializeClass(property.ContainingType);
+                    case IPropertySymbol property:
+                        if (property.IsStatic)
+                        {
+                            foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
+                                if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
+                                    fieldsReadDuringInitialization.Add(backingField);
+                            InitializeClass(property.ContainingType);
+                        }
                         ScanMember(property.GetMethod, visitedMembers);
                         break;
-                    case IMethodSymbol { IsStatic: true } method:
-                        InitializeClass(method.ContainingType);
+                    case IMethodSymbol method:
+                        if (method.IsStatic)
+                            InitializeClass(method.ContainingType);
                         ScanMember(method, visitedMembers);
                         break;
                 }
             }
         }
 
+        void ScanFieldInitializer(IFieldSymbol field, HashSet<ISymbol> visitedMembers)
+        {
+            if (!visitedMembers.Add(field)) return;
+            SyntaxNode? declaration = (field.AssociatedSymbol ?? field).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            EqualsValueClauseSyntax? initializer = declaration switch
+            {
+                VariableDeclaratorSyntax variable => variable.Initializer,
+                PropertyDeclarationSyntax property => property.Initializer,
+                _ => null
+            };
+            if (initializer is not null)
+                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers);
+        }
+
         void ScanMember(IMethodSymbol? method, HashSet<ISymbol> visitedMembers)
         {
             if (method is null || !visitedMembers.Add(method)) return;
+            bool isConstructor = method.MethodKind == MethodKind.Constructor;
+            bool hasExplicitInitializer = false;
             foreach (SyntaxReference reference in method.DeclaringSyntaxReferences)
-                ScanDependencies(reference.GetSyntax(), method.ContainingAssembly, visitedMembers);
+            {
+                SyntaxNode declaration = reference.GetSyntax();
+                if (isConstructor && declaration is TypeDeclarationSyntax typeDeclaration)
+                {
+                    // A primary constructor's syntax is the type declaration, not all its members.
+                    if (typeDeclaration.BaseList is { } baseList)
+                    {
+                        hasExplicitInitializer = baseList.Types.Any(p => p is PrimaryConstructorBaseTypeSyntax);
+                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers);
+                    }
+                }
+                else
+                {
+                    hasExplicitInitializer |= declaration is ConstructorDeclarationSyntax { Initializer: not null };
+                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers);
+                }
+            }
+
+            if (!isConstructor || method.ContainingType.DeclaringSyntaxReferences.IsEmpty) return;
+
+            // Object creation emits instance field and auto-property initializers outside the
+            // constructor body. They can also read a static field before it is initialized.
+            foreach (IFieldSymbol field in method.ContainingType.GetAllMembers().OfType<IFieldSymbol>())
+                if (!field.IsStatic)
+                    ScanFieldInitializer(field, visitedMembers);
+
+            if (!hasExplicitInitializer && !method.ContainingType.IsValueType)
+                ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers);
         }
     }
 }
