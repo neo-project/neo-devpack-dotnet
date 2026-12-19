@@ -20,8 +20,15 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
-    // A helper that returns its callback or stores it outside a local slot passes
-    // the lifetime decision to the caller. Validate the use of the call just like the lambda itself.
+    private enum CallbackFlow
+    {
+        None,
+        Returned,
+        Escaped
+    }
+
+    // A helper that returns its callback passes the lifetime decision to the caller;
+    // a helper that stores it outside its local frame escapes it immediately.
     private static SyntaxNode FollowForwardedCapture(SemanticModel model, LambdaExpressionSyntax expression)
     {
         SyntaxNode value = expression;
@@ -31,14 +38,17 @@ internal partial class MethodConvert
                 value = value.Parent;
 
             var argumentOperation = GetArgumentOperation(model, value);
-            if (argumentOperation?.Parameter is not { } parameter ||
-                !ReturnsCallback(model.Compilation, parameter, new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default)))
+            if (argumentOperation?.Parameter is not { } parameter)
                 return value;
 
-            if (argumentOperation.Parent is IInvocationOperation or IObjectCreationOperation)
-                value = argumentOperation.Parent.Syntax;
-            else
+            var flow = AnalyzeCallbackFlow(model.Compilation, parameter, new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default));
+            if (flow == CallbackFlow.None)
                 return value;
+            if (flow == CallbackFlow.Escaped)
+                throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
+                    "A captured lambda cannot escape its creating method. Pass captured values as explicit parameters.");
+
+            value = argumentOperation.Parent!.Syntax;
         }
     }
 
@@ -64,57 +74,41 @@ internal partial class MethodConvert
         return null;
     }
 
-    private static bool ReturnsCallback(Compilation compilation, IParameterSymbol parameter, HashSet<IParameterSymbol> path)
+    private static CallbackFlow AnalyzeCallbackFlow(Compilation compilation, IParameterSymbol parameter, HashSet<IParameterSymbol> path)
     {
         if (parameter.ContainingSymbol is not IMethodSymbol method ||
             !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly))
-            return false;
+            return CallbackFlow.None;
 
+        var result = CallbackFlow.None;
         foreach (var candidate in GetDispatchTargets(compilation, method))
         {
-            if (parameter.Ordinal >= candidate.Parameters.Length)
-                continue;
-            var candidateParam = candidate.Parameters[parameter.Ordinal];
-            if (MethodForwardsOrEscapesCallback(compilation, candidate, candidateParam, path))
-                return true;
+            var flow = AnalyzeMethodCallbackFlow(compilation, candidate, candidate.Parameters[parameter.Ordinal], path);
+            if (flow == CallbackFlow.Escaped)
+                return CallbackFlow.Escaped;
+            if (flow == CallbackFlow.Returned)
+                result = CallbackFlow.Returned;
         }
 
-        return false;
+        return result;
     }
 
     private static IEnumerable<IMethodSymbol> GetDispatchTargets(Compilation compilation, IMethodSymbol method)
     {
         var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var original = method.OriginalDefinition;
-        if (seen.Add(original))
-            yield return original;
+        seen.Add(original);
+        yield return original;
 
-        if (!(original.IsVirtual || original.IsAbstract || original.IsOverride ||
-              original.ContainingType?.TypeKind == TypeKind.Interface))
+        if (!(original.IsVirtual || original.IsAbstract || original.IsOverride))
             yield break;
 
-        foreach (var type in EnumerateTypes(compilation.Assembly.GlobalNamespace))
+        foreach (var tree in compilation.SyntaxTrees)
         {
-            if (original.ContainingType?.TypeKind == TypeKind.Interface)
+            var model = compilation.GetSemanticModel(tree);
+            foreach (var decl in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
             {
-                if (type.AllInterfaces.Any(i => SymbolEqualityComparer.Default.Equals(i.OriginalDefinition, original.ContainingType)))
-                {
-                    foreach (var iface in type.AllInterfaces)
-                    {
-                        if (!SymbolEqualityComparer.Default.Equals(iface.OriginalDefinition, original.ContainingType))
-                            continue;
-                        var member = iface.GetMembers(original.Name)
-                            .OfType<IMethodSymbol>()
-                            .FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, original));
-                        if (member is not null &&
-                            type.FindImplementationForInterfaceMember(member) is IMethodSymbol impl &&
-                            seen.Add(impl.OriginalDefinition))
-                            yield return impl.OriginalDefinition;
-                    }
-                }
-            }
-            else
-            {
+                if (model.GetDeclaredSymbol(decl) is not INamedTypeSymbol type) continue;
                 foreach (var candidate in type.GetMembers(original.Name).OfType<IMethodSymbol>())
                 {
                     for (var overridden = candidate.OverriddenMethod; overridden is not null; overridden = overridden.OverriddenMethod)
@@ -131,56 +125,34 @@ internal partial class MethodConvert
         }
     }
 
-    private static IEnumerable<INamedTypeSymbol> EnumerateTypes(INamespaceSymbol ns)
+    private static CallbackFlow AnalyzeMethodCallbackFlow(Compilation compilation, IMethodSymbol method, IParameterSymbol parameter, HashSet<IParameterSymbol> path)
     {
-        foreach (var member in ns.GetMembers())
-        {
-            if (member is INamespaceSymbol childNamespace)
-            {
-                foreach (var nested in EnumerateTypes(childNamespace))
-                    yield return nested;
-            }
-            else if (member is INamedTypeSymbol type)
-            {
-                yield return type;
-                foreach (var nestedType in EnumerateNestedTypes(type))
-                    yield return nestedType;
-            }
-        }
-    }
-
-    private static IEnumerable<INamedTypeSymbol> EnumerateNestedTypes(INamedTypeSymbol type)
-    {
-        foreach (var nested in type.GetTypeMembers())
-        {
-            yield return nested;
-            foreach (var inner in EnumerateNestedTypes(nested))
-                yield return inner;
-        }
-    }
-
-    private static bool MethodForwardsOrEscapesCallback(Compilation compilation, IMethodSymbol method, IParameterSymbol parameter, HashSet<IParameterSymbol> path)
-    {
-        if (!SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly))
-            return false;
-
         parameter = parameter.OriginalDefinition;
         if (!path.Add(parameter))
-            return false;
+            return CallbackFlow.None;
         try
         {
+            var result = CallbackFlow.None;
             foreach (var reference in method.DeclaringSyntaxReferences)
             {
                 SyntaxNode syntax = reference.GetSyntax();
                 var model = compilation.GetSemanticModel(syntax.SyntaxTree);
-                if (model.GetOperation(syntax) is IMethodBodyOperation body &&
-                    ControlFlowGraph.Create(body) is { } graph && ForwardsCallback(graph))
-                    return true;
-                if (model.GetOperation(syntax) is IConstructorBodyOperation ctorBody &&
-                    ControlFlowGraph.Create(ctorBody) is { } ctorGraph && ForwardsCallback(ctorGraph))
-                    return true;
+                ControlFlowGraph? graph = model.GetOperation(syntax) switch
+                {
+                    IMethodBodyOperation body => ControlFlowGraph.Create(body),
+                    IConstructorBodyOperation ctorBody => ControlFlowGraph.Create(ctorBody),
+                    _ => null
+                };
+                if (graph is not null)
+                {
+                    var flow = ForwardsCallback(graph);
+                    if (flow == CallbackFlow.Escaped)
+                        return CallbackFlow.Escaped;
+                    if (flow == CallbackFlow.Returned)
+                        result = CallbackFlow.Returned;
+                }
             }
-            return false;
+            return result;
         }
         finally
         {
@@ -190,13 +162,14 @@ internal partial class MethodConvert
         // Follow "may hold the callback" over the control flow graph. The
         // parameter starts tainted, an assignment replaces the taint of its
         // target, branches and loops merge the taint of every path that can
-        // reach them, and a return of a tainted value forwards the callback.
-        bool ForwardsCallback(ControlFlowGraph graph)
+        // reach them, and a return or external write propagates the flow.
+        CallbackFlow ForwardsCallback(ControlFlowGraph graph)
         {
             var states = new Dictionary<BasicBlock, TaintState>();
             var pending = new Queue<BasicBlock>();
             var queued = new HashSet<BasicBlock>();
             var captures = new Dictionary<CaptureId, IOperation>();
+            var returned = false;
             foreach (var block in graph.Blocks)
                 foreach (var operation in block.Operations)
                     Collect(operation);
@@ -216,14 +189,14 @@ internal partial class MethodConvert
                 foreach (var operation in block.Operations)
                 {
                     if (handlers.Count > 0) thrown.MergeFrom(state);
-                    if (Flow(operation, state)) return true;
+                    if (Flow(operation, state)) return CallbackFlow.Escaped;
                 }
                 if (block.BranchValue is not null)
                 {
-                    if (Flow(block.BranchValue, state)) return true;
+                    if (Flow(block.BranchValue, state)) return CallbackFlow.Escaped;
                     if (block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return &&
                         Tainted(block.BranchValue, state))
-                        return true;
+                        returned = true;
                 }
                 if (handlers.Count > 0) thrown.MergeFrom(state);
                 Propagate(block.FallThroughSuccessor, state);
@@ -231,7 +204,7 @@ internal partial class MethodConvert
                 foreach (var handler in handlers)
                     Merge(handler, thrown);
             }
-            return false;
+            return returned ? CallbackFlow.Returned : CallbackFlow.None;
 
             void Merge(BasicBlock target, TaintState incoming)
             {
@@ -306,26 +279,30 @@ internal partial class MethodConvert
                             BindRef(alias.Local, assignment.Value, keep, state);
                             return false;
                         }
-                        if (Tainted(assignment.Value, state) && EscapesTarget(assignment.Target, state))
-                            return true;
-                        UpdateTarget(assignment.Target, Tainted(assignment.Value, state), keep || assignment.IsRef, state);
+                        var rhsTainted = Tainted(assignment.Value, state);
+                        if (RecordTargetEscape(assignment.Target, rhsTainted, state)) return true;
+                        UpdateTarget(assignment.Target, rhsTainted, keep || assignment.IsRef, state);
                         return false;
                     case IDeconstructionAssignmentOperation deconstruction:
                         if (Flow(deconstruction.Value, state, keep)) return true;
-                        if (UpdateDeconstruction(deconstruction.Target, deconstruction.Value, keep, state))
-                            return true;
-                        return false;
+                        return UpdateDeconstruction(deconstruction.Target, deconstruction.Value, keep, state);
                     case IFlowCaptureOperation capture:
                         if (Flow(capture.Value, state, keep)) return true;
                         if (Tainted(capture.Value, state)) state.Captures.Add(capture.Id);
                         if (ReferencedSymbol(capture.Value) is { } captured) state.Targets[capture.Id] = captured;
                         return false;
-                    case IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } argument:
+                    case IArgumentOperation { Parameter: { } argParam } argument:
                         if (Flow(argument.Value, state, keep)) return true;
-                        // A ref keeps what it holds, an out is overwritten, and the callee can
-                        // only store the callback when it can reach one.
-                        UpdateTarget(argument.Value, StoresCallback(argument, state) ||
-                            (argument.Parameter.RefKind == RefKind.Ref && Tainted(argument.Value, state)), keep, state);
+                        if (Tainted(argument.Value, state) &&
+                            AnalyzeCallbackFlow(compilation, argParam, path) == CallbackFlow.Escaped)
+                            return true;
+                        if (argParam.RefKind is RefKind.Ref or RefKind.Out)
+                        {
+                            // A ref keeps what it holds, an out is overwritten, and the callee can
+                            // only store the callback when it can reach one.
+                            UpdateTarget(argument.Value, StoresCallback(argument, state) ||
+                                (argParam.RefKind == RefKind.Ref && Tainted(argument.Value, state)), keep, state);
+                        }
                         return false;
                     default:
                         foreach (var child in operation.ChildOperations)
@@ -385,24 +362,36 @@ internal partial class MethodConvert
                 }
 
                 var tainted = Tainted(value, state);
-                if (tainted && EscapesTarget(target, state))
-                    return true;
+                if (RecordTargetEscape(target, tainted, state)) return true;
                 UpdateTarget(target, tainted, keep, state);
                 return false;
             }
 
-            // Assigning a tainted callback to a field, property, array/indexer slot, or ref/out
-            // parameter of this helper lets the callback escape the helper's local frame.
-            bool EscapesTarget(IOperation? target, TaintState state) => target switch
+            // Inside a constructor, storing into this.Field/this.Property attaches the callback
+            // to the constructed instance (Returned); any other non-local store escapes immediately.
+            bool RecordTargetEscape(IOperation? target, bool tainted, TaintState state)
             {
-                IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation => true,
-                IParameterReferenceOperation p => p.Parameter.RefKind is RefKind.Ref or RefKind.Out &&
-                    SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol, method),
-                ILocalReferenceOperation local => Storage(local.Local, state).Any(t =>
-                    t is IParameterSymbol { RefKind: RefKind.Ref or RefKind.Out } p &&
-                    SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, method)),
-                _ => false
-            };
+                if (!tainted) return false;
+                switch (target)
+                {
+                    case IFieldReferenceOperation { Instance: IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } }
+                        when method.MethodKind == MethodKind.Constructor:
+                    case IPropertyReferenceOperation { Instance: IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } }
+                        when method.MethodKind == MethodKind.Constructor:
+                        returned = true;
+                        return false;
+                    case IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation:
+                        return true;
+                    case IParameterReferenceOperation p when p.Parameter.RefKind is RefKind.Ref or RefKind.Out &&
+                        SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol, method):
+                    case ILocalReferenceOperation local when Storage(local.Local, state).Any(t =>
+                        t is IParameterSymbol { RefKind: RefKind.Ref or RefKind.Out } p &&
+                        SymbolEqualityComparer.Default.Equals(p.ContainingSymbol, method)):
+                        return true;
+                    default:
+                        return false;
+                }
+            }
 
             // A capture reference stands for the value that was captured.
             IOperation? Unwrap(IOperation? value)
@@ -461,16 +450,21 @@ internal partial class MethodConvert
                 IConversionOperation conversion when !conversion.Conversion.IsUserDefined => Tainted(conversion.Operand, state),
                 ITupleOperation tuple => tuple.Elements.Any(element => Tainted(element, state)),
                 IArrayCreationOperation array => array.Initializer?.ElementValues.Any(element => Tainted(element, state)) == true,
-                ICollectionExpressionOperation collection => collection.Elements.Any(element => Tainted(element, state)),
-                IObjectCreationOperation creation => creation.Arguments.Any(a => Tainted(a.Value, state)) ||
+                IObjectCreationOperation creation => creation.Arguments.Any(a => a.Parameter is not null && Tainted(a.Value, state) &&
+                        AnalyzeCallbackFlow(compilation, a.Parameter, path) != CallbackFlow.None) ||
                     (creation.Initializer?.Initializers.Any(init => init is ISimpleAssignmentOperation a && Tainted(a.Value, state)) == true),
-                IArrayElementReferenceOperation element => Tainted(element.ArrayReference, state),
-                IFieldReferenceOperation field => field.Instance is not null && Tainted(field.Instance, state),
-                IPropertyReferenceOperation property => property.Instance is not null && Tainted(property.Instance, state),
+                IArrayElementReferenceOperation element => CanHoldCallback(element.Type) && Tainted(element.ArrayReference, state),
+                IFieldReferenceOperation field => CanHoldCallback(field.Type) && field.Instance is not null && Tainted(field.Instance, state),
+                IPropertyReferenceOperation property => CanHoldCallback(property.Type) && property.Instance is not null && Tainted(property.Instance, state),
                 IInvocationOperation call => call.Arguments.Any(a => a.Parameter is not null && Tainted(a.Value, state) &&
-                    ReturnsCallback(compilation, a.Parameter, path)),
+                    AnalyzeCallbackFlow(compilation, a.Parameter, path) != CallbackFlow.None),
                 _ => false
             };
+
+            static bool CanHoldCallback(ITypeSymbol? type) => type is not null &&
+                type.SpecialType is SpecialType.None or SpecialType.System_Object or SpecialType.System_Delegate or
+                    SpecialType.System_MulticastDelegate or SpecialType.System_Array &&
+                type.TypeKind != TypeKind.Enum;
         }
     }
 

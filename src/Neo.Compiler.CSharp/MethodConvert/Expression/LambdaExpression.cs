@@ -124,7 +124,7 @@ internal partial class MethodConvert
             return;
         }
 
-        if (IsLocalDelegateUse(model, value, value != expression))
+        if (IsLocalDelegateUse(model, value))
             return;
 
         // A local collection can retain the delegate. Reject it when the
@@ -157,12 +157,12 @@ internal partial class MethodConvert
             "A captured lambda cannot escape its creating method. Pass captured values as explicit parameters.");
     }
 
-    private static bool IsLocalDelegateUse(SemanticModel model, SyntaxNode value, bool isForwardedCall)
+    private static bool IsLocalDelegateUse(SemanticModel model, SyntaxNode value)
     {
         if (value.Parent is InvocationExpressionSyntax invocationExpression && invocationExpression.Expression == value)
             return true;
 
-        if (!isForwardedCall)
+        if (value is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax))
             return false;
 
         if (value.Parent is MemberAccessExpressionSyntax
@@ -182,8 +182,8 @@ internal partial class MethodConvert
 
         if (value.Parent is BinaryExpressionSyntax binary &&
             (binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression)) &&
-            ((binary.Left == value && IsNullLiteral(binary.Right)) ||
-             (binary.Right == value && IsNullLiteral(binary.Left))))
+            ((binary.Left == value && binary.Right.IsKind(SyntaxKind.NullLiteralExpression)) ||
+             (binary.Right == value && binary.Left.IsKind(SyntaxKind.NullLiteralExpression))))
             return true;
 
         return false;
@@ -191,18 +191,10 @@ internal partial class MethodConvert
 
     private static bool IsNullPattern(PatternSyntax pattern) => pattern switch
     {
-        ConstantPatternSyntax { Expression: var expr } => IsNullLiteral(expr),
+        ConstantPatternSyntax { Expression: var expr } => expr.IsKind(SyntaxKind.NullLiteralExpression),
         UnaryPatternSyntax { Pattern: var inner } unary when unary.OperatorToken.IsKind(SyntaxKind.NotKeyword) => IsNullPattern(inner),
-        ParenthesizedPatternSyntax { Pattern: var inner } => IsNullPattern(inner),
         _ => false
     };
-
-    private static bool IsNullLiteral(ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-            expression = parenthesized.Expression;
-        return expression.IsKind(SyntaxKind.NullLiteralExpression);
-    }
 
     private static bool CanCallMethod(SemanticModel model, IMethodSymbol current, IMethodSymbol target,
         HashSet<IMethodSymbol> visited)

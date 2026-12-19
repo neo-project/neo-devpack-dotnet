@@ -47,11 +47,15 @@ public class UnitTest_ForwardedCapture
     [DataRow("Wrap(() => n)[0]")]
     [DataRow("First(() => n)")]
     [DataRow("Stash(() => n)")]
+    [DataRow("AfterLocalInvoke(StashAndZero(() => n)())")]
     [DataRow("new Box(() => n).F")]
+    [DataRow("new PropBox(() => n).P")]
+    [DataRow("MakePropBox(() => n).P")]
     [DataRow("VirtualRelay(() => n)")]
     [DataRow("AbstractRelay(() => n)")]
     [DataRow("OutRelay(() => n)")]
     [DataRow("OutRefAliasRelay(() => n)")]
+    [DataRow("MakeOutDirect(n)")]
     [DataRow("Declared(() => n)")]
     [DataRow("Deferred(() => n)")]
     [DataRow("Kept(() => n, false)")]
@@ -108,11 +112,16 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> First(params Func<int>[] fs) => fs[0];
                 private static Func<int>? Saved;
                 private static Func<int> Stash(Func<int> f) { Saved = f; return Saved; }
+                private static Func<int> StashAndZero(Func<int> f) { Saved = f; return Zero; }
+                private static Func<int> AfterLocalInvoke(int _) => Zero;
                 private static void Out(Func<int> f, out Func<int> r) { r = f; }
                 private static void OutRefAlias(Func<int> f, out Func<int> r) { r = Zero; ref Func<int> alias = ref r; alias = f; }
                 private static Func<int> OutRelay(Func<int> f) { Out(f, out var r); return r; }
                 private static Func<int> OutRefAliasRelay(Func<int> f) { OutRefAlias(f, out var r); return r; }
+                private static Func<int> MakeOutDirect(int x) { Out(() => x, out var r); return r; }
                 public class Box { public Func<int> F; public Box(Func<int> f) { F = f; } }
+                public class PropBox { public Func<int>? P { get; set; } public PropBox() { } public PropBox(Func<int> f) { P = f; } }
+                private static PropBox MakePropBox(Func<int> f) => new PropBox { P = f };
                 public class RelayBase { public virtual Func<int> Pass(Func<int> f) => Zero; }
                 public class RelayOverride : RelayBase { public override Func<int> Pass(Func<int> f) => f; }
                 private static Func<int> VirtualRelay(Func<int> f) { RelayBase r = new RelayOverride(); return r.Pass(f); }
@@ -179,8 +188,10 @@ public class UnitTest_ForwardedCapture
                     var other = Other(n);
                     var invoked = Pass(() => n).Invoke();
                     var checkedNull = Pass(() => n) is null ? 0 : n;
-                    var notNull = Pass(() => n) != null ? n : 0;
-                    return local() + Invoke(Pass(() => n)) + other() + invoked + checkedNull + notNull;
+                    var checkedNotNull = Pass(() => n) is not null ? n : 0;
+                    var notNull = null != Pass(() => n) ? n : 0;
+                    var eqNull = Pass(() => n) == null ? 0 : n;
+                    return local() + Invoke(Pass(() => n)) + other() + invoked + checkedNull + checkedNotNull + notNull + eqNull;
                 }
             }
             """;
@@ -189,7 +200,7 @@ public class UnitTest_ForwardedCapture
         var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
         var contract = new TestEngine(true).Deploy<ForwardContract>(context.CreateExecutable(), context.CreateManifest());
-        Assert.AreEqual(15, contract.Run(3));
+        Assert.AreEqual(21, contract.Run(3));
     }
 
     [TestMethod]
@@ -224,6 +235,10 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> DeconstructedOverwritten(Func<int> f) { var copy = f; Func<int> other = Zero; (copy, other) = ((Func<int>)Zero, (Func<int>)Zero); return copy; }
                 private static Func<int> RefAliasOverwritten(Func<int> f) { var copy = f; ref Func<int> alias = ref copy; alias = Zero; return copy; }
                 private static Func<int> RefAliasRebound(Func<int> f) { Func<int> copy = Zero, other = Zero; ref Func<int> alias = ref copy; alias = ref other; alias = f; return copy; }
+                public class SafeBox { public int Value; public SafeBox(Func<int> f) { Value = f(); } }
+                private static int FromSafeBox(Func<int> f) => new SafeBox(f).Value;
+                private static int PairSecond(Func<int> f) => (f, 7).Item2;
+                private static int ArrayLength(Func<int> f) => new[] { f }.Length;
 
                 public static int Run(int n)
                 {
@@ -242,9 +257,12 @@ public class UnitTest_ForwardedCapture
                     var deconstructedOverwritten = DeconstructedOverwritten(() => n);
                     var refAliasOverwritten = RefAliasOverwritten(() => n);
                     var refAliasRebound = RefAliasRebound(() => n);
+                    var safeBox = FromSafeBox(() => n);
+                    var pairSecond = PairSecond(() => n);
+                    var arrayLength = ArrayLength(() => n);
                     return cyclic() + trapped() + applied() + overwritten() + dropped() + later() + failed() +
                         byRef() + outVar() + deconstructedOther() + deconstructedOverwritten() +
-                        refAliasOverwritten() + refAliasRebound();
+                        refAliasOverwritten() + refAliasRebound() + safeBox + pairSecond + arrayLength;
                 }
             }
             """;
