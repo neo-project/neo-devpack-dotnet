@@ -48,25 +48,30 @@ internal partial class MethodConvert
     /// <c>nullableCat = nullableCat ?? nonNullableCat;</c> is evaluated as <c>if (nullableCat == null) nullableCat = nonNullableCat;</c>
     /// </example>
     /// <seealso href="https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/null-coalescing-operator">?? and ??= operators - the null-coalescing operators</seealso>
-    private void ConvertCoalesceAssignmentExpression(SemanticModel model, AssignmentExpressionSyntax expression)
+    /// <param name="leaveResultOnStack">
+    /// When <see langword="true"/> (the default, and the only value used in expression context) the
+    /// resulting value is left on the stack. When <see langword="false"/> (statement context) the
+    /// result is not produced, avoiding result-preserving stack operations and a dead <c>DROP</c>.
+    /// </param>
+    private void ConvertCoalesceAssignmentExpression(SemanticModel model, AssignmentExpressionSyntax expression, bool leaveResultOnStack = true)
     {
         switch (expression.Left)
         {
             case ElementAccessExpressionSyntax left:
-                ConvertElementAccessCoalesceAssignment(model, left, expression.Right);
+                ConvertElementAccessCoalesceAssignment(model, left, expression.Right, leaveResultOnStack);
                 break;
             case IdentifierNameSyntax left:
-                ConvertIdentifierNameCoalesceAssignment(model, left, expression.Right);
+                ConvertIdentifierNameCoalesceAssignment(model, left, expression.Right, leaveResultOnStack);
                 break;
             case MemberAccessExpressionSyntax left:
-                ConvertMemberAccessCoalesceAssignment(model, left, expression.Right);
+                ConvertMemberAccessCoalesceAssignment(model, left, expression.Right, leaveResultOnStack);
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(expression, $"Coalesce assignment (??=) can only be used with element access, identifiers, or member access expressions. Found: {expression.Left.GetType().Name}");
         }
     }
 
-    private void ConvertElementAccessCoalesceAssignment(SemanticModel model, ElementAccessExpressionSyntax left, ExpressionSyntax right)
+    private void ConvertElementAccessCoalesceAssignment(SemanticModel model, ElementAccessExpressionSyntax left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
@@ -80,15 +85,22 @@ internal partial class MethodConvert
                 ConvertExpression(model, left.ArgumentList.Arguments[0].Expression);
                 AddInstruction(OpCode.DUP);
                 CallMethodWithConvention(model, property.GetMethod!, CallingConvention.StdCall, left.Expression);
-                AddInstruction(OpCode.DUP);
+                if (leaveResultOnStack) Dup();
                 AddInstruction(OpCode.ISNULL);
                 Jump(OpCode.JMPIF_L, assignmentTarget);
-                AddInstruction(OpCode.NIP);
+                AddInstruction(leaveResultOnStack ? OpCode.NIP : OpCode.DROP);
                 Jump(OpCode.JMP_L, endTarget);
-                assignmentTarget.Instruction = AddInstruction(OpCode.DROP);
+                assignmentTarget.Instruction = leaveResultOnStack ? Drop() : Nop();
                 ConvertExpression(model, right);
-                AddInstruction(OpCode.DUP);
-                AddInstruction(OpCode.REVERSE3);
+                if (leaveResultOnStack)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AddInstruction(OpCode.REVERSE3);
+                }
+                else
+                {
+                    AddInstruction(OpCode.SWAP);
+                }
                 CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, left.Expression);
             }
             else
@@ -98,16 +110,31 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.OVER);
                 AddInstruction(OpCode.OVER);
                 CallMethodWithConvention(model, property.GetMethod!, CallingConvention.StdCall, left.Expression);
-                AddInstruction(OpCode.DUP);
+                if (leaveResultOnStack) Dup();
                 AddInstruction(OpCode.ISNULL);
                 Jump(OpCode.JMPIF_L, assignmentTarget);
-                AddInstruction(OpCode.NIP);
-                AddInstruction(OpCode.NIP);
+                if (leaveResultOnStack)
+                {
+                    AddInstruction(OpCode.NIP);
+                    AddInstruction(OpCode.NIP);
+                }
+                else
+                {
+                    AddInstruction(OpCode.DROP);
+                    AddInstruction(OpCode.DROP);
+                }
                 Jump(OpCode.JMP_L, endTarget);
-                assignmentTarget.Instruction = AddInstruction(OpCode.DROP);
+                assignmentTarget.Instruction = leaveResultOnStack ? Drop() : Nop(); ;
                 ConvertExpression(model, right);
-                AddInstruction(OpCode.DUP);
-                AddInstruction(OpCode.REVERSE4);
+                if (leaveResultOnStack)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AddInstruction(OpCode.REVERSE4);
+                }
+                else
+                {
+                    AddInstruction(OpCode.REVERSE3);
+                }
                 CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, left.Expression);
             }
         }
@@ -125,13 +152,16 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.PICKITEM);
                 AddInstruction(OpCode.ISNULL);
                 Jump(OpCode.JMPIF_L, assignmentTarget);
-                AddInstruction(OpCode.PICKITEM);
+                _ = leaveResultOnStack ? PickItem() : Drop(2);
                 Jump(OpCode.JMP_L, endTarget);
                 assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
                 ConvertExpression(model, right);
-                AddInstruction(OpCode.DUP);
-                AddInstruction(OpCode.REVERSE4);
-                AddInstruction(OpCode.REVERSE3);
+                if (leaveResultOnStack)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AddInstruction(OpCode.REVERSE4);
+                    AddInstruction(OpCode.REVERSE3);
+                }
                 AddInstruction(OpCode.SETITEM);
             }
             else
@@ -145,58 +175,61 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.PICKITEM);
                 AddInstruction(OpCode.ISNULL);
                 Jump(OpCode.JMPIF_L, assignmentTarget);
-                AddInstruction(OpCode.PICKITEM);
+                _ = leaveResultOnStack ? PickItem() : Drop(2);
                 Jump(OpCode.JMP_L, endTarget);
                 assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
                 ConvertExpression(model, right);
-                AddInstruction(OpCode.DUP);
-                AddInstruction(OpCode.REVERSE4);
-                AddInstruction(OpCode.REVERSE3);
+                if (leaveResultOnStack)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AddInstruction(OpCode.REVERSE4);
+                    AddInstruction(OpCode.REVERSE3);
+                }
                 AddInstruction(OpCode.SETITEM);
             }
         }
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void ConvertIdentifierNameCoalesceAssignment(SemanticModel model, IdentifierNameSyntax left, ExpressionSyntax right)
+    private void ConvertIdentifierNameCoalesceAssignment(SemanticModel model, IdentifierNameSyntax left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         ISymbol symbol = model.GetSymbolInfo(left).Symbol!;
         switch (symbol)
         {
             case IFieldSymbol field:
-                ConvertFieldIdentifierNameCoalesceAssignment(model, field, right);
+                ConvertFieldIdentifierNameCoalesceAssignment(model, field, right, leaveResultOnStack);
                 break;
             case ILocalSymbol local:
-                ConvertLocalIdentifierNameCoalesceAssignment(model, local, right);
+                ConvertLocalIdentifierNameCoalesceAssignment(model, local, right, leaveResultOnStack);
                 break;
             case IParameterSymbol parameter:
-                ConvertParameterIdentifierNameCoalesceAssignment(model, parameter, right);
+                ConvertParameterIdentifierNameCoalesceAssignment(model, parameter, right, leaveResultOnStack);
                 break;
             case IPropertySymbol property:
-                ConvertPropertyIdentifierNameCoalesceAssignment(model, property, right);
+                ConvertPropertyIdentifierNameCoalesceAssignment(model, property, right, leaveResultOnStack);
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(left, $"Coalesce assignment (??=) cannot be applied to symbol type '{symbol.GetType().Name}'. Only fields, locals, parameters, and properties are supported.");
         }
     }
 
-    private void ConvertMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right)
+    private void ConvertMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         ISymbol symbol = model.GetSymbolInfo(left).Symbol!;
         switch (symbol)
         {
             case IFieldSymbol field:
-                ConvertFieldMemberAccessCoalesceAssignment(model, left, right, field);
+                ConvertFieldMemberAccessCoalesceAssignment(model, left, right, field, leaveResultOnStack);
                 break;
             case IPropertySymbol property:
-                ConvertPropertyMemberAccessCoalesceAssignment(model, left, right, property);
+                ConvertPropertyMemberAccessCoalesceAssignment(model, left, right, property, leaveResultOnStack);
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(left, $"Coalesce assignment (??=) cannot be applied to symbol type '{symbol.GetType().Name}'. Only fields, locals, parameters, and properties are supported.");
         }
     }
 
-    private void ConvertFieldIdentifierNameCoalesceAssignment(SemanticModel model, IFieldSymbol left, ExpressionSyntax right)
+    private void ConvertFieldIdentifierNameCoalesceAssignment(SemanticModel model, IFieldSymbol left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
@@ -206,11 +239,11 @@ internal partial class MethodConvert
             AccessSlot(OpCode.LDSFLD, index);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            AccessSlot(OpCode.LDSFLD, index);
+            if (leaveResultOnStack) AccessSlot(OpCode.LDSFLD, index);
             Jump(OpCode.JMP_L, endTarget);
             assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertExpression(model, right);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             AccessSlot(OpCode.STSFLD, index);
         }
         else
@@ -223,81 +256,84 @@ internal partial class MethodConvert
             AddInstruction(OpCode.PICKITEM);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            AddInstruction(OpCode.PICKITEM);
+            _ = leaveResultOnStack ? PickItem() : Drop(2);
             Jump(OpCode.JMP_L, endTarget);
             assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertExpression(model, right);
-            AddInstruction(OpCode.DUP);
-            AddInstruction(OpCode.REVERSE4);
-            AddInstruction(OpCode.REVERSE3);
+            if (leaveResultOnStack)
+            {
+                AddInstruction(OpCode.DUP);
+                AddInstruction(OpCode.REVERSE4);
+                AddInstruction(OpCode.REVERSE3);
+            }
             AddInstruction(OpCode.SETITEM);
         }
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void ConvertLocalIdentifierNameCoalesceAssignment(SemanticModel model, ILocalSymbol left, ExpressionSyntax right)
+    private void ConvertLocalIdentifierNameCoalesceAssignment(SemanticModel model, ILocalSymbol left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
         LdLocSlot(left);
         AddInstruction(OpCode.ISNULL);
         Jump(OpCode.JMPIF_L, assignmentTarget);
-        LdLocSlot(left);
+        if (leaveResultOnStack) LdLocSlot(left);
         Jump(OpCode.JMP_L, endTarget);
         assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
         ConvertExpression(model, right);
-        AddInstruction(OpCode.DUP);
+        if (leaveResultOnStack) Dup();
         StLocSlot(left);
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void ConvertParameterIdentifierNameCoalesceAssignment(SemanticModel model, IParameterSymbol left, ExpressionSyntax right)
+    private void ConvertParameterIdentifierNameCoalesceAssignment(SemanticModel model, IParameterSymbol left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
         LdArgSlot(left);
         AddInstruction(OpCode.ISNULL);
         Jump(OpCode.JMPIF_L, assignmentTarget);
-        LdArgSlot(left);
+        if (leaveResultOnStack) LdArgSlot(left);
         Jump(OpCode.JMP_L, endTarget);
         assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
         ConvertExpression(model, right);
-        AddInstruction(OpCode.DUP);
+        if (leaveResultOnStack) Dup();
         StArgSlot(left);
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void ConvertPropertyIdentifierNameCoalesceAssignment(SemanticModel model, IPropertySymbol left, ExpressionSyntax right)
+    private void ConvertPropertyIdentifierNameCoalesceAssignment(SemanticModel model, IPropertySymbol left, ExpressionSyntax right, bool leaveResultOnStack)
     {
         JumpTarget endTarget = new();
         if (!NeedInstanceConstructor(left.GetMethod!))
         {
             CallMethodWithConvention(model, left.GetMethod!);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIFNOT_L, endTarget);
-            AddInstruction(OpCode.DROP);
+            if (leaveResultOnStack) Drop();
             ConvertExpression(model, right);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             CallMethodWithConvention(model, left.SetMethod!);
         }
         else
         {
             AddInstruction(OpCode.LDARG0);
             CallMethodWithConvention(model, left.GetMethod!);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIFNOT_L, endTarget);
-            AddInstruction(OpCode.DROP);
+            if (leaveResultOnStack) Drop();
             AddInstruction(OpCode.LDARG0);
             ConvertExpression(model, right);
-            AddInstruction(OpCode.TUCK);
+            if (leaveResultOnStack) Tuck();
             CallMethodWithConvention(model, left.SetMethod!, CallingConvention.StdCall);
         }
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void ConvertFieldMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right, IFieldSymbol field)
+    private void ConvertFieldMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right, IFieldSymbol field, bool leaveResultOnStack)
     {
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
@@ -307,11 +343,11 @@ internal partial class MethodConvert
             AccessSlot(OpCode.LDSFLD, index);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            AccessSlot(OpCode.LDSFLD, index);
+            if (leaveResultOnStack) AccessSlot(OpCode.LDSFLD, index);
             Jump(OpCode.JMP_L, endTarget);
             assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertExpression(model, right);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             AccessSlot(OpCode.STSFLD, index);
         }
         else
@@ -324,31 +360,34 @@ internal partial class MethodConvert
             AddInstruction(OpCode.PICKITEM);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            AddInstruction(OpCode.PICKITEM);
+            _ = leaveResultOnStack ? PickItem() : Drop(2);
             Jump(OpCode.JMP_L, endTarget);
             assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertExpression(model, right);
-            AddInstruction(OpCode.DUP);
-            AddInstruction(OpCode.REVERSE4);
-            AddInstruction(OpCode.REVERSE3);
+            if (leaveResultOnStack)
+            {
+                AddInstruction(OpCode.DUP);
+                AddInstruction(OpCode.REVERSE4);
+                AddInstruction(OpCode.REVERSE3);
+            }
             AddInstruction(OpCode.SETITEM);
         }
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void ConvertPropertyMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right, IPropertySymbol property)
+    private void ConvertPropertyMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right, IPropertySymbol property, bool leaveResultOnStack)
     {
         JumpTarget endTarget = new();
         if (!NeedInstanceConstructor(property.GetMethod!))
         {
             EmitIgnoredReceiverIfNeeded(model, property, left.Expression);
             CallMethodWithConvention(model, property.GetMethod!, CallingConvention.Cdecl, left.Expression);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIFNOT_L, endTarget);
-            AddInstruction(OpCode.DROP);
+            if (leaveResultOnStack) Drop();
             ConvertExpression(model, right);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, left.Expression);
         }
         else
@@ -357,14 +396,14 @@ internal partial class MethodConvert
             ConvertExpression(model, left.Expression);
             AddInstruction(OpCode.DUP);
             CallMethodWithConvention(model, property.GetMethod!, CallingConvention.Cdecl, left.Expression);
-            AddInstruction(OpCode.DUP);
+            if (leaveResultOnStack) Dup();
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            AddInstruction(OpCode.NIP);
+            AddInstruction(leaveResultOnStack ? OpCode.NIP : OpCode.DROP);
             Jump(OpCode.JMP_L, endTarget);
-            assignmentTarget.Instruction = AddInstruction(OpCode.DROP);
+            assignmentTarget.Instruction = leaveResultOnStack ? Drop() : Nop(); ;
             ConvertExpression(model, right);
-            AddInstruction(OpCode.TUCK);
+            if (leaveResultOnStack) Tuck();
             CallMethodWithConvention(model, property.SetMethod!, CallingConvention.StdCall, left.Expression);
         }
         endTarget.Instruction = AddInstruction(OpCode.NOP);

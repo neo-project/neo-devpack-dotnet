@@ -36,6 +36,11 @@ The example includes methods for storing and retrieving various data types:
 - Storage context management
 - Read-only operations
 
+`Storage.Find` with `FindOptions.ValuesOnly` yields stored byte strings. When the
+values were stored as integers, the compiler converts each value to an integer
+for a cast such as `(int)item` in a `foreach` loop. The cast still faults if the
+decoded value is outside the target integer type's range.
+
 ## Storage Patterns
 The example demonstrates several important storage patterns:
 1. **Direct Storage**: Using the Storage class directly

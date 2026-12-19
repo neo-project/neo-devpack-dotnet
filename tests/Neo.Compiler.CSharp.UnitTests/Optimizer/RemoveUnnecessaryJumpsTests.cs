@@ -191,33 +191,17 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
                 "outer jump folded onto its own next instruction must be cleared; compressed inner JMP retained");
         }
 
-        private static NefFile CreateNefFile(byte[] script)
-        {
-            return new NefFile
-            {
-                Compiler = "test",
-                Source = "test.cs",
-                Tokens = [],
-                Script = script
-            };
-        }
+        private static NefFile CreateNefFile(byte[] script) => new() { Compiler = "test", Source = "test.cs", Tokens = [], Script = script };
 
-        private static ContractManifest CreateManifest()
+        private static ContractManifest CreateManifest() => new()
         {
-            return new ContractManifest
-            {
-                Name = "test",
-                Groups = [],
-                SupportedStandards = [],
-                Abi = new ContractAbi
-                {
-                    Methods = [],
-                    Events = []
-                },
-                Permissions = [],
-                Trusts = WildcardContainer<ContractPermissionDescriptor>.Create(),
-            };
-        }
+            Name = "TestContract",
+            Groups = [],
+            SupportedStandards = [],
+            Abi = new ContractAbi { Methods = [new() { Name = "main", Parameters = [], ReturnType = ContractParameterType.Any }], Events = [] },
+            Permissions = [],
+            Trusts = WildcardContainer<ContractPermissionDescriptor>.Create()
+        };
 
         private static OpCode[] GetOpCodes(NefFile nef)
         {

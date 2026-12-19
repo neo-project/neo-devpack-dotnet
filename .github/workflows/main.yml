@@ -360,6 +360,9 @@ jobs:
     needs: [Test, PublishPackage]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
     steps:
     - name: Checkout
       uses: actions/checkout@v7.0.1
@@ -439,7 +442,15 @@ jobs:
       uses: actions/setup-dotnet@v6
       with:
         dotnet-version: ${{ env.DOTNET_VERSION }}
+    - name: NuGet login (OIDC)
+      if: steps.check_nuget.outputs.complete != 'true'
+      id: login
+      uses: NuGet/login@v1.2.0
+      with:
+        user: ${{ secrets.NUGET_USER }}
     - name: Run ordered release script to NuGet
       if: steps.check_nuget.outputs.complete != 'true'
+      env:
+        NUGET_TOKEN: ${{ steps.login.outputs.NUGET_API_KEY }}
       run: |
-        ./scripts/release-ordered.sh --api-key "${{ secrets.NUGET_TOKEN }}"
+        ./scripts/release-ordered.sh

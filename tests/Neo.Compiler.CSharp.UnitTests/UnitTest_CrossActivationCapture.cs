@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using System;
 using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -38,5 +39,60 @@ public class UnitTest_CrossActivationCapture
         const string source = "using Neo.SmartContract.Framework; public class Contract : SmartContract { public static int Local(int n) { System.Func<int> f = () => n; return f(); } }";
         var context = TestHelper.CompileSingleContract(source);
         Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics.Select(d => d.ToString())));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DelegateCallbackReentry_ReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => WithCallback(() => WithCallback(null, 100), 1);
+
+                private static int WithCallback(Func<int> callback, int value)
+                {
+                    int captured = value;
+                    Func<int> read = () => captured;
+                    if (callback is not null) callback();
+                    return read();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+            string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    public void NonRecursiveCallback_RemainsSupported()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => WithCallback(() => 5, 1);
+
+                private static int WithCallback(Func<int> callback, int value)
+                {
+                    int captured = value;
+                    Func<int> read = () => captured;
+                    callback();
+                    return read();
+                }
+            }
+            """;
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
     }
 }

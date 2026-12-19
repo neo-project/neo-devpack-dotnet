@@ -35,46 +35,30 @@ namespace Neo.Optimizer
 
             Script parsedScript = nef.Script;
             var instructions = parsedScript.EnumerateInstructions().ToList();
-            var addressByInstruction = instructions.ToDictionary(static item => item.instruction, static item => item.address);
-            var (jumpTargets, tryTargets, incomingTargets) = FindAllJumpAndTrySourceToTargets(instructions);
+            var (_, _, incomingTargets) = FindAllJumpAndTrySourceToTargets(instructions);
+            var methodEntries = manifest.Abi.Methods.Select(static method => method.Offset).ToHashSet();
 
-            HashSet<int> starts = [0];
-            foreach (Instruction target in jumpTargets.Values)
-                starts.Add(addressByInstruction[target]);
-            foreach ((Instruction target1, Instruction target2) in tryTargets.Values)
-            {
-                starts.Add(addressByInstruction[target1]);
-                starts.Add(addressByInstruction[target2]);
-            }
-            foreach (ContractMethodDescriptor method in manifest.Abi.Methods)
-                starts.Add(method.Offset);
-
-            List<List<Instruction>> blocks = [];
-            List<Instruction> current = [];
+            // Discover targets before rewriting, then consume each block once.
+            // Rewrites only touch the output buffer and preserve all offsets.
+            byte[] output = nef.Script.AsMemory().ToArray();
+            List<Instruction> block = [];
+            int blockAddress = 0;
             foreach ((int address, Instruction instruction) in instructions)
             {
-                if (current.Count > 0 && (starts.Contains(address) || allowedBasicBlockEnds.Contains(current[^1].OpCode)))
+                if (block.Count > 0 && (allowedBasicBlockEnds.Contains(block[^1].OpCode)
+                    || incomingTargets.ContainsKey(instruction) || methodEntries.Contains(address)))
                 {
-                    blocks.Add(current);
-                    current = [];
+                    RewriteBlock(block, blockAddress, output, rules);
+                    block.Clear();
+                    blockAddress = address;
                 }
-                current.Add(instruction);
-                if (allowedBasicBlockEnds.Contains(instruction.OpCode))
-                {
-                    blocks.Add(current);
-                    current = [];
-                }
+                block.Add(instruction);
             }
-
-            if (current.Count > 0)
-                blocks.Add(current);
-
-            byte[] output = nef.Script.AsMemory().ToArray();
-            foreach (List<Instruction> block in blocks)
-            {
-                int blockAddress = instructions.First(item => item.instruction == block[0]).address;
+            if (block.Count > 0)
                 RewriteBlock(block, blockAddress, output, rules);
-            }
+
+            if (rules.HasFlag(PeepholeRule.RemoveDeadLocalStores))
+                DeadStores.Rewrite(instructions, incomingTargets, manifest, output);
 
             nef.Script = output;
             nef.CheckSum = NefFile.ComputeChecksum(nef);
@@ -179,12 +163,26 @@ namespace Neo.Optimizer
 
                 // PUSH1|PUSHINT(1), ADD -> INC, NOP
                 // PUSH1|PUSHINT(1), SUB -> DEC, NOP
-                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.UseIncDec)
-                    && IsIntegerPush(current, 1) && opcodes[index + 1] is OpCode.ADD or OpCode.SUB)
+                // PUSHM1, ADD -> DEC, NOP
+                // PUSHM1, SUB -> INC, NOP
+                // PUSHM1, MUL|DIV -> NEGATE, NOP
+                // PUSHM1, XOR -> INVERT, NOP
+                // PUSH2|PUSHINT(2), POW -> DUP, MUL
+                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.StrengthReduceArithmetic)
+                    && TryGetStrengthReduction(current, opcodes[index + 1], out OpCode strengthReducedOpcode, out OpCode? trailing))
                 {
-                    SetOpcode(index, opcodes[index + 1] == OpCode.ADD ? OpCode.INC : OpCode.DEC);
-                    NopRemainder(output, addresses[index], current.Size - 1);
-                    SetOpcode(index + 1, OpCode.NOP);
+                    int consumed = current.Size + block[index + 1].Size;
+                    output[addresses[index]] = (byte)strengthReducedOpcode;
+                    int written = 1;
+                    if (trailing is OpCode second)
+                    {
+                        output[addresses[index] + written] = (byte)second;
+                        written++;
+                    }
+                    for (int offset = written; offset < consumed; offset++)
+                        output[addresses[index] + offset] = (byte)OpCode.NOP;
+                    opcodes[index] = strengthReducedOpcode;
+                    opcodes[index + 1] = trailing is not null && current.Size == 1 ? trailing.Value : OpCode.NOP;
                     index++;
                     continue;
                 }
@@ -263,6 +261,24 @@ namespace Neo.Optimizer
                         OpCode.JMPIFNOT_L => OpCode.JMPIF_L,
                         _ => throw new BadScriptException($"Unexpected conditional jump {opcodes[index + 1]}"),
                     });
+                    index++;
+                }
+
+                // NUMEQUAL, JMPIF         -> NOP, JMPEQ
+                // NUMEQUAL, JMPIFNOT      -> NOP, JMPNE
+                // NUMNOTEQUAL, JMPIF      -> NOP, JMPNE
+                // NUMNOTEQUAL, JMPIFNOT   -> NOP, JMPEQ
+                // NUMEQUAL, JMPIF_L       -> NOP, JMPEQ_L
+                // NUMEQUAL, JMPIFNOT_L    -> NOP, JMPNE_L
+                // NUMNOTEQUAL, JMPIF_L    -> NOP, JMPNE_L
+                // NUMNOTEQUAL, JMPIFNOT_L -> NOP, JMPEQ_L
+                // Keep the jump at its original address so its offset still reaches
+                // the same target until final compaction remaps all addresses.
+                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.FuseNumericComparisonJump)
+                    && GetNumericComparisonJumpReplacement(opcodes[index], opcodes[index + 1]) is OpCode comparisonJump)
+                {
+                    SetOpcode(index, OpCode.NOP);
+                    SetOpcode(index + 1, comparisonJump);
                     index++;
                 }
             }
@@ -351,6 +367,19 @@ namespace Neo.Optimizer
             }
         }
 
+        private static OpCode? GetNumericComparisonJumpReplacement(OpCode comparison, OpCode jump) => (comparison, jump) switch
+        {
+            (OpCode.NUMEQUAL, OpCode.JMPIF) => OpCode.JMPEQ,
+            (OpCode.NUMEQUAL, OpCode.JMPIFNOT) => OpCode.JMPNE,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIF) => OpCode.JMPNE,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIFNOT) => OpCode.JMPEQ,
+            (OpCode.NUMEQUAL, OpCode.JMPIF_L) => OpCode.JMPEQ_L,
+            (OpCode.NUMEQUAL, OpCode.JMPIFNOT_L) => OpCode.JMPNE_L,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIF_L) => OpCode.JMPNE_L,
+            (OpCode.NUMNOTEQUAL, OpCode.JMPIFNOT_L) => OpCode.JMPEQ_L,
+            _ => null
+        };
+
         private static bool TryGetIntegerPushValue(Instruction instruction, out BigInteger value)
         {
             if (instruction.OpCode == OpCode.PUSHM1)
@@ -376,6 +405,42 @@ namespace Neo.Optimizer
         private static bool IsIntegerPush(Instruction instruction, int value)
         {
             return TryGetIntegerPushValue(instruction, out BigInteger actual) && actual == value;
+        }
+
+        private static bool TryGetStrengthReduction(Instruction constant, OpCode operation, out OpCode replacement, out OpCode? trailing)
+        {
+            trailing = null;
+            if (!TryGetIntegerPushValue(constant, out BigInteger value))
+            {
+                replacement = default;
+                return false;
+            }
+
+            if (value == 1 && operation is OpCode.ADD or OpCode.SUB)
+            {
+                replacement = operation == OpCode.ADD ? OpCode.INC : OpCode.DEC;
+                return true;
+            }
+            if (value == -1)
+            {
+                replacement = operation switch
+                {
+                    OpCode.ADD => OpCode.DEC,
+                    OpCode.SUB => OpCode.INC,
+                    OpCode.MUL or OpCode.DIV => OpCode.NEGATE,
+                    OpCode.XOR => OpCode.INVERT,
+                    _ => default
+                };
+                return operation is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.XOR;
+            }
+            if (value == 2 && operation == OpCode.POW)
+            {
+                replacement = OpCode.DUP;
+                trailing = OpCode.MUL;
+                return true;
+            }
+            replacement = default;
+            return false;
         }
 
         private static bool IsDupDropMiddle(OpCode opcode)
