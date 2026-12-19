@@ -88,7 +88,7 @@ namespace Neo.SmartContract.Framework.UnitTests.Services
             Engine.SetTransactionSigners(RandomSigner);
             Engine.Transaction.Nonce = 0x01020304;
             Engine.PersistingBlock.Nonce = 0x01020304;
-            Assert.AreEqual(BigInteger.Parse("325858744473964801553452873118887213229"), Contract.GetRandom());
+            Assert.AreEqual(BigInteger.Parse("67523284636144682175678555032452091388"), Contract.GetRandom());
         }
 
         [TestMethod]

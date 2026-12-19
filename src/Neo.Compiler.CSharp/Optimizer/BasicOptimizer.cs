@@ -51,135 +51,43 @@ namespace Neo.Compiler.Optimizer
             if (instructions.Count == 0)
                 return;
 
-            // Basic jump compression is a fixed-point problem: compressing long-form jumps shrinks the
-            // script and can make other long-form jumps compressible. We avoid rebuilding offsets after
-            // each pass by computing effective offsets relative to the initial (current) layout and a
-            // prefix-sum of size reductions from already-compressed instructions.
-
-            Dictionary<Instruction, int> indexByInstruction = new();
+            Dictionary<Instruction, int> indexByInstruction = new(instructions.Count);
+            int[] sizes = new int[instructions.Count];
             for (int i = 0; i < instructions.Count; i++)
-                indexByInstruction[instructions[i]] = i;
-
-            int n = instructions.Count;
-            int[] baseOffsets = new int[n];
-            for (int i = 0; i < n; i++)
-                baseOffsets[i] = instructions[i].Offset;
-
-            bool[] alreadyCompressed = new bool[n];
-            int[] sizeReduction = new int[n];
-            bool[] isLongCandidate = new bool[n];
-
-            for (int i = 0; i < n; i++)
             {
-                Instruction instruction = instructions[i];
-                if (instruction.Target is null)
-                    continue;
-
-                if (instruction.OpCode >= OpCode.JMP && instruction.OpCode <= OpCode.CALL_L)
-                {
-                    // Long-form opcodes are the odd values (e.g. JMP_L = JMP + 1).
-                    if ((instruction.OpCode - OpCode.JMP) % 2 == 0)
-                        continue;
-
-                    isLongCandidate[i] = true;
-                    sizeReduction[i] = 3; // 4-byte operand -> 1-byte operand
-                    continue;
-                }
-
-                if (instruction.OpCode == OpCode.ENDTRY_L)
-                {
-                    isLongCandidate[i] = true;
-                    sizeReduction[i] = 3;
-                    continue;
-                }
-
-                if (instruction.OpCode == OpCode.TRY_L)
-                {
-                    if (instruction.Target2 is null)
-                        continue;
-                    isLongCandidate[i] = true;
-                    sizeReduction[i] = 6; // 2x 4-byte operand -> 2x 1-byte operand
-                }
+                indexByInstruction[instructions[i]] = i;
+                sizes[i] = instructions[i].Size;
             }
 
-            bool changed;
-            bool anyCompressed = false;
-            int[] prefixReduction = new int[n + 1];
-            List<int> toCompress = new();
-
-            do
+            List<BranchRelaxation.Branch> branches = new();
+            for (int i = 0; i < instructions.Count; i++)
             {
-                changed = false;
-                toCompress.Clear();
-
-                prefixReduction[0] = 0;
-                for (int i = 0; i < n; i++)
-                    prefixReduction[i + 1] = prefixReduction[i] + (alreadyCompressed[i] ? sizeReduction[i] : 0);
-
-                for (int i = 0; i < n; i++)
+                Instruction instruction = instructions[i];
+                OpCode opcode = instruction.OpCode;
+                if (instruction.Target is null) continue;
+                if (opcode == OpCode.TRY_L)
                 {
-                    if (!isLongCandidate[i] || alreadyCompressed[i])
-                        continue;
-
-                    Instruction instruction = instructions[i];
-                    if (instruction.Target?.Instruction is not Instruction targetInstruction)
-                        continue;
-                    if (!indexByInstruction.TryGetValue(targetInstruction, out int targetIndex))
-                        continue;
-
-                    int sourceEffective = baseOffsets[i] - prefixReduction[i];
-                    int targetEffective = baseOffsets[targetIndex] - prefixReduction[targetIndex];
-
-                    // Account for the size reduction of this instruction itself, which shifts any
-                    // targets that come after it. This mirrors what would happen once we flip the
-                    // opcode and rebuild offsets.
-                    if (i < targetIndex)
-                        targetEffective -= sizeReduction[i];
-
-                    if (instruction.OpCode == OpCode.TRY_L)
-                    {
-                        if (instruction.Target2?.Instruction is not Instruction target2Instruction)
-                            continue;
-                        if (!indexByInstruction.TryGetValue(target2Instruction, out int target2Index))
-                            continue;
-
-                        int target2Effective = baseOffsets[target2Index] - prefixReduction[target2Index];
-                        if (i < target2Index)
-                            target2Effective -= sizeReduction[i];
-
-                        int delta1 = targetEffective - sourceEffective;
-                        int delta2 = target2Effective - sourceEffective;
-                        if (delta1 < sbyte.MinValue || delta1 > sbyte.MaxValue)
-                            continue;
-                        if (delta2 < sbyte.MinValue || delta2 > sbyte.MaxValue)
-                            continue;
-
-                        toCompress.Add(i);
-                    }
-                    else
-                    {
-                        int delta = targetEffective - sourceEffective;
-                        if (delta < sbyte.MinValue || delta > sbyte.MaxValue)
-                            continue;
-
-                        toCompress.Add(i);
-                    }
+                    // RebuildOperands encodes a missing handler as offset zero.
+                    if (instruction.Target2 is not null &&
+                        indexByInstruction.TryGetValue(instruction.Target.Instruction ?? instruction, out int first) &&
+                        indexByInstruction.TryGetValue(instruction.Target2.Instruction ?? instruction, out int second))
+                        branches.Add(new(i, first, second));
                 }
+                else if ((opcode == OpCode.ENDTRY_L ||
+                    (opcode >= OpCode.JMP && opcode <= OpCode.CALL_L && (opcode - OpCode.JMP) % 2 != 0)) &&
+                    instruction.Target.Instruction is Instruction target && indexByInstruction.TryGetValue(target, out int index))
+                    branches.Add(new(i, index));
+            }
 
-                if (toCompress.Count == 0)
-                    break;
-
+            BranchRelaxation.Solve(sizes, branches);
+            bool changed = false;
+            foreach (var branch in branches)
+            {
+                if (sizes[branch.Source] != branch.ShortSize) continue;
+                instructions[branch.Source].OpCode--;
                 changed = true;
-                anyCompressed = true;
-                foreach (int index in toCompress)
-                {
-                    instructions[index].OpCode--;
-                    alreadyCompressed[index] = true;
-                }
-            } while (changed);
-
-            if (anyCompressed)
-                instructions.RebuildOffsets();
+            }
+            if (changed) instructions.RebuildOffsets();
         }
 
         private static Dictionary<Instruction, List<JumpTarget>> CollectIncomingTargets(IReadOnlyList<Instruction> instructions)

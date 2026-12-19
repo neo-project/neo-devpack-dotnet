@@ -14,6 +14,7 @@ using Neo.Persistence;
 using Neo.SmartContract.Testing.Storage.Rpc;
 using Newtonsoft.Json;
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -82,7 +83,18 @@ public class RpcStoreHttpResponseTests
                 using var client = await _listener.AcceptTcpClientAsync();
                 await using var stream = client.GetStream();
                 var buffer = new byte[4096];
-                await stream.ReadAtLeastAsync(buffer, 1, throwOnEndOfStream: false);
+                var read = 0;
+
+                // Read the whole request before replying. Closing a socket that still holds
+                // unread data makes Windows send RST instead of FIN, and the client can then
+                // lose the tail of the response.
+                while (read < buffer.Length && !RequestIsComplete(buffer.AsSpan(0, read)))
+                {
+                    var count = await stream.ReadAsync(buffer.AsMemory(read));
+                    if (count == 0) break;
+                    read += count;
+                }
+
                 var bytes = Encoding.UTF8.GetBytes(responseBody);
                 var headers = Encoding.ASCII.GetBytes(
                     $"HTTP/1.1 {statusLine}\r\nContent-Type: application/json\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
@@ -92,6 +104,23 @@ public class RpcStoreHttpResponseTests
         }
 
         public Uri Url { get; }
+
+        private static bool RequestIsComplete(ReadOnlySpan<byte> request)
+        {
+            var text = Encoding.ASCII.GetString(request);
+            var headerEnd = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            if (headerEnd < 0) return false;
+
+            const string contentLengthName = "Content-Length:";
+            var contentLength = 0;
+            foreach (var line in text[..headerEnd].Split("\r\n"))
+            {
+                if (line.StartsWith(contentLengthName, StringComparison.OrdinalIgnoreCase))
+                    contentLength = int.Parse(line[contentLengthName.Length..].Trim(), CultureInfo.InvariantCulture);
+            }
+
+            return request.Length - (headerEnd + 4) >= contentLength;
+        }
 
         public void Dispose()
         {

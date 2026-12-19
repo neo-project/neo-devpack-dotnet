@@ -183,21 +183,7 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             Name = "TestContract",
             Groups = [],
             SupportedStandards = [],
-            Abi = new ContractAbi
-            {
-                Methods =
-                [
-                    new ContractMethodDescriptor
-                    {
-                        Name = "main",
-                        Offset = 0,
-                        Parameters = [],
-                        ReturnType = ContractParameterType.Any,
-                        Safe = false
-                    }
-                ],
-                Events = [],
-            },
+            Abi = new ContractAbi { Methods = [new() { Name = "main", Parameters = [], ReturnType = ContractParameterType.Any }], Events = [] },
             Permissions = [],
             Trusts = WildcardContainer<ContractPermissionDescriptor>.Create()
         };

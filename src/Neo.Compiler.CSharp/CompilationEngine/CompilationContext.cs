@@ -266,6 +266,9 @@ namespace Neo.Compiler
             if (!ValidateContractDescriptor(contract))
                 throw new CompilationException(symbol, DiagnosticId.InvalidArgument, $"The value {contract} is not a valid ContractPermission descriptor.");
 
+            if (methods.Count == 0)
+                throw new CompilationException(symbol, DiagnosticId.InvalidArgument, "ContractPermission methods cannot be empty. Use Method.Any to allow all methods.");
+
             foreach (string method in methods)
             {
                 if (string.IsNullOrEmpty(method))
@@ -951,7 +954,7 @@ namespace Neo.Compiler
         internal MethodConvert ConvertContextualLambda(SemanticModel model, IMethodSymbol symbol, IMethodSymbol caller)
         {
             // An anonymous function symbol belongs to the generic definition. Each constructed
-            // caller needs its own body so typeof(T) and new T[n] can use that caller's type arguments.
+            // caller needs its own body so generic type-dependent expressions can use that caller's type arguments.
             MethodConvert method = new(this, symbol, caller);
             _contextualLambdas.Add(method);
             method.Convert(model);
