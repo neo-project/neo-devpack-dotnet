@@ -80,7 +80,6 @@ This catalog is the stable landing page for analyzer and compiler diagnostics. E
 | <a id="nc4048"></a>[NC4048](#nc4048) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4049"></a>[NC4049](#nc4049) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4050"></a>[NC4050](#nc4050) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
-| <a id="nc4051"></a>[NC4051](#nc4051) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4053"></a>[NC4053](#nc4053) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4054"></a>[NC4054](#nc4054) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4055"></a>[NC4055](#nc4055) | See the diagnostic message and the contract compatibility profile for the supported replacement. |

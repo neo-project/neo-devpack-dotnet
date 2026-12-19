@@ -15,6 +15,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
+using System;
 using System.Linq;
 
 namespace Neo.Compiler;
@@ -151,6 +152,10 @@ internal partial class MethodConvert
                 {
                     // An enum's default value is its underlying zero, not a struct.
                     AddInstruction(OpCode.PUSH0);
+                }
+                else if (type.IsReadOnlySpanOfByte())
+                {
+                    Push(Array.Empty<byte>());
                 }
                 else if (type.IsValueType)
                 {

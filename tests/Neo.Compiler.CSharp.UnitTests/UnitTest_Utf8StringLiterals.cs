@@ -33,6 +33,9 @@ public class UnitTest_Utf8StringLiterals
 
             public class Contract : SmartContract
             {
+                private static int PrivateHelper(ReadOnlySpan<byte> data, int fromEnd)
+                    => data.Length * 1000 + data[^fromEnd];
+
                 [DisplayName("Ascii")]
                 public static byte[] Ascii() => "neo"u8.ToArray();
                 [DisplayName("Empty")]
@@ -58,6 +61,20 @@ public class UnitTest_Utf8StringLiterals
                 public static bool EmptyFlag(bool useEmpty) => useEmpty ? ""u8.IsEmpty : "x"u8.IsEmpty;
                 [DisplayName("ByteAt")]
                 public static int ByteAt(int index) => "neo"u8[index];
+                [DisplayName("FromEnd")]
+                public static int FromEnd(int offset) => PrivateHelper("neo"u8, offset);
+                [DisplayName("DefaultAndEmptySpan")]
+                public static int DefaultAndEmptySpan(int kind)
+                {
+                    ReadOnlySpan<byte> span = kind switch
+                    {
+                        0 => default,
+                        1 => default(ReadOnlySpan<byte>),
+                        2 => ReadOnlySpan<byte>.Empty,
+                        _ => "neo"u8
+                    };
+                    return span.Length * 10 + (span.IsEmpty ? 1 : 0);
+                }
                 [DisplayName("SumBytes")]
                 public static int SumBytes()
                 {
@@ -100,9 +117,51 @@ public class UnitTest_Utf8StringLiterals
         Assert.IsFalse(contract.EmptyFlag(false));
         Assert.AreEqual('n', (int)contract.ByteAt(0)!);
         Assert.AreEqual('o', (int)contract.ByteAt(2)!);
+        Assert.AreEqual(3000 + 'o', (int)contract.FromEnd(1)!);
+        Assert.AreEqual(3000 + 'n', (int)contract.FromEnd(3)!);
+        Assert.AreEqual(1, (int)contract.DefaultAndEmptySpan(0)!);
+        Assert.AreEqual(1, (int)contract.DefaultAndEmptySpan(1)!);
+        Assert.AreEqual(1, (int)contract.DefaultAndEmptySpan(2)!);
+        Assert.AreEqual(30, (int)contract.DefaultAndEmptySpan(3)!);
         Assert.AreEqual('A' + 'B' + 'C', (int)contract.SumBytes()!);
         CollectionAssert.AreEqual("Neo"u8.ToArray(), contract.CopyIsMutable());
         Assert.AreEqual('n', (int)contract.OriginalUnchanged()!);
+    }
+
+    [TestMethod]
+    public void ExportedAbiReadOnlySpanByte_IsRejected()
+    {
+        var returnSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static ReadOnlySpan<byte> BadReturn() => "neo"u8;
+            }
+            """;
+
+        var returnContext = TestHelper.CompileSingleContract(returnSource);
+        Assert.IsFalse(returnContext.Success);
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, returnContext.Diagnostics.Select(p => p.ToString())),
+            "exported contract ABI return type");
+
+        var paramSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int BadParam(ReadOnlySpan<byte> data) => data.Length;
+            }
+            """;
+
+        var paramContext = TestHelper.CompileSingleContract(paramSource);
+        Assert.IsFalse(paramContext.Success);
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, paramContext.Diagnostics.Select(p => p.ToString())),
+            "exported contract ABI parameter type");
     }
 
     public abstract class Utf8Contract(SmartContractInitialize initialize)
@@ -117,6 +176,8 @@ public class UnitTest_Utf8StringLiterals
         public abstract System.Numerics.BigInteger? Length();
         public abstract bool? EmptyFlag(bool? useEmpty);
         public abstract System.Numerics.BigInteger? ByteAt(System.Numerics.BigInteger? index);
+        public abstract System.Numerics.BigInteger? FromEnd(System.Numerics.BigInteger? offset);
+        public abstract System.Numerics.BigInteger? DefaultAndEmptySpan(System.Numerics.BigInteger? kind);
         public abstract System.Numerics.BigInteger? SumBytes();
         public abstract byte[]? CopyIsMutable();
         public abstract System.Numerics.BigInteger? OriginalUnchanged();

@@ -475,11 +475,16 @@ internal partial class MethodConvert
         ExpressionSyntax? instanceExpression,
         IReadOnlyList<SyntaxNode>? arguments)
     {
-        if (symbol.IsStatic ||
-            symbol.ContainingType is not INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1 } spanType ||
-            spanType.ContainingNamespace.ToDisplayString() != "System" ||
-            spanType.TypeArguments[0].SpecialType != SpecialType.System_Byte)
+        if (!symbol.ContainingType.IsReadOnlySpanOfByte())
+            return false;
+
+        if (symbol.IsStatic)
         {
+            if (symbol.Name == "get_Empty" && symbol.Parameters.Length == 0)
+            {
+                Push(System.Array.Empty<byte>());
+                return true;
+            }
             return false;
         }
 
@@ -502,17 +507,9 @@ internal partial class MethodConvert
                     ConvertExpression(model, instanceExpression);
                 ChangeType(VM.Types.StackItemType.Buffer);
                 return true;
-            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg]:
-                if (instanceExpression is not null)
-                {
-                    ConvertExpression(model, instanceExpression);
-                    ConvertExpression(model, ExtractExpression(indexArg));
-                }
-                else
-                {
-                    ConvertExpression(model, ExtractExpression(indexArg));
-                    AddInstruction(OpCode.SWAP);
-                }
+            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg] && instanceExpression is not null:
+                ConvertExpression(model, instanceExpression);
+                ConvertExpression(model, ExtractExpression(indexArg));
                 PickItem();
                 return true;
             default:
