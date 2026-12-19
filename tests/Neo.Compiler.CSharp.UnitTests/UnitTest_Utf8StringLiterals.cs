@@ -1,0 +1,124 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UnitTest_Utf8StringLiterals.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.SmartContract.Testing;
+using System;
+using System.Linq;
+using System.Text;
+
+namespace Neo.Compiler.CSharp.UnitTests;
+
+[TestClass]
+public class UnitTest_Utf8StringLiterals
+{
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    [TestMethod]
+    public void Utf8StringLiterals_MatchUtf8Bytes(CompilationOptions.OptimizationType optimization)
+    {
+        var source = """"
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.ComponentModel;
+
+            public class Contract : SmartContract
+            {
+                [DisplayName("Ascii")]
+                public static byte[] Ascii() => "neo"u8.ToArray();
+                [DisplayName("Empty")]
+                public static byte[] Empty() => ""u8.ToArray();
+                [DisplayName("EmbeddedNull")]
+                public static byte[] EmbeddedNull() => "a\0b"u8.ToArray();
+                [DisplayName("MultiByte")]
+                public static byte[] MultiByte() => "你好🚀"u8.ToArray();
+                [DisplayName("Verbatim")]
+                public static byte[] Verbatim() => @"a\nb"u8.ToArray();
+                [DisplayName("Raw")]
+                public static byte[] Raw() => """
+                    neo
+                    n3
+                    """u8.ToArray();
+                [DisplayName("Length")]
+                public static int Length()
+                {
+                    var label = "neo"u8;
+                    return label.Length;
+                }
+                [DisplayName("EmptyFlag")]
+                public static bool EmptyFlag(bool useEmpty) => useEmpty ? ""u8.IsEmpty : "x"u8.IsEmpty;
+                [DisplayName("ByteAt")]
+                public static int ByteAt(int index) => "neo"u8[index];
+                [DisplayName("SumBytes")]
+                public static int SumBytes()
+                {
+                    int sum = 0;
+                    foreach (byte b in "ABC"u8)
+                        sum += b;
+                    return sum;
+                }
+                [DisplayName("CopyIsMutable")]
+                public static byte[] CopyIsMutable()
+                {
+                    byte[] copy = "neo"u8.ToArray();
+                    copy[0] = (byte)'N';
+                    return copy;
+                }
+                [DisplayName("OriginalUnchanged")]
+                public static int OriginalUnchanged() => "neo"u8[0];
+            }
+            """";
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<Utf8Contract>(context.CreateExecutable(), context.CreateManifest());
+
+        CollectionAssert.AreEqual("neo"u8.ToArray(), contract.Ascii());
+        CollectionAssert.AreEqual(""u8.ToArray(), contract.Empty());
+        CollectionAssert.AreEqual("a\0b"u8.ToArray(), contract.EmbeddedNull());
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes("你好🚀"), contract.MultiByte());
+        CollectionAssert.AreEqual(@"a\nb"u8.ToArray(), contract.Verbatim());
+        CollectionAssert.AreEqual("""
+            neo
+            n3
+            """u8.ToArray(), contract.Raw());
+        Assert.AreEqual(3, (int)contract.Length()!);
+        Assert.IsTrue(contract.EmptyFlag(true));
+        Assert.IsFalse(contract.EmptyFlag(false));
+        Assert.AreEqual('n', (int)contract.ByteAt(0)!);
+        Assert.AreEqual('o', (int)contract.ByteAt(2)!);
+        Assert.AreEqual('A' + 'B' + 'C', (int)contract.SumBytes()!);
+        CollectionAssert.AreEqual("Neo"u8.ToArray(), contract.CopyIsMutable());
+        Assert.AreEqual('n', (int)contract.OriginalUnchanged()!);
+    }
+
+    public abstract class Utf8Contract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        public abstract byte[]? Ascii();
+        public abstract byte[]? Empty();
+        public abstract byte[]? EmbeddedNull();
+        public abstract byte[]? MultiByte();
+        public abstract byte[]? Verbatim();
+        public abstract byte[]? Raw();
+        public abstract System.Numerics.BigInteger? Length();
+        public abstract bool? EmptyFlag(bool? useEmpty);
+        public abstract System.Numerics.BigInteger? ByteAt(System.Numerics.BigInteger? index);
+        public abstract System.Numerics.BigInteger? SumBytes();
+        public abstract byte[]? CopyIsMutable();
+        public abstract System.Numerics.BigInteger? OriginalUnchanged();
+    }
+}
