@@ -117,15 +117,14 @@ internal partial class MethodConvert
             }
         }
 
-        bool nullableTarget = IsNullableValueType(tType);
         sType = GetNonNullableValueType(sType!);
+        if (sType.SpecialType == SpecialType.System_Object)
+            GuardObjectCast(tType);
         tType = GetNonNullableValueType(tType);
         if (sType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } sEnum)
             sType = sEnum.EnumUnderlyingType;
         if (tType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } tEnum)
             tType = tEnum.EnumUnderlyingType;
-        if (sType.SpecialType == SpecialType.System_Object)
-            GuardObjectCast(tType, nullableTarget);
         switch ((sType.Name, tType.Name))
         {
             case ("ByteString", "ECPoint"):
@@ -234,8 +233,13 @@ internal partial class MethodConvert
             nullableEnd.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void GuardObjectCast(ITypeSymbol targetType, bool nullableTarget)
+    private void GuardObjectCast(ITypeSymbol targetType)
     {
+        bool nullableTarget = IsNullableValueType(targetType);
+        targetType = GetNonNullableValueType(targetType);
+        if (targetType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } targetEnum)
+            targetType = targetEnum.EnumUnderlyingType;
+
         bool integer = targetType.Name is "SByte" or "Byte" or "Int16" or "UInt16" or "Int32" or "UInt32" or "Int64" or "UInt64" or "Char" or "BigInteger";
         bool boolean = targetType.SpecialType == SpecialType.System_Boolean;
         int byteLength = targetType.Name switch
