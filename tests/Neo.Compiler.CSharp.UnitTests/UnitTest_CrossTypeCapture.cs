@@ -221,12 +221,92 @@ public class UnitTest_CrossTypeCapture
         AssertReportsCapture(source, optimization);
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void IndirectDelegateTargetsReportCapture(CompilationOptions.OptimizationType optimization)
+    {
+        (string members, string setup, string invocation)[] cases =
+        [
+            ("", "Func<int, int> next = Run;", "next(n - 1)"),
+            ("private static T Apply<T>(Func<T, T> f, T x) => f(x);", "", "Apply<int>(Run, n - 1)"),
+            ("", "Func<int, int> next = v => v; next = v => Run(v);", "next(n - 1)"),
+            ("", "Func<int, int> next = v => v; next = Run;", "next(n - 1)"),
+            ("private static Func<int, int> Next = v => Run(v);", "", "Next(n - 1)"),
+            ("private static Func<int, int> Next; private static void Set() => Next = Run;", "Set();", "Next(n - 1)"),
+            ("private static Func<int, int> Next => Run;", "", "Next(n - 1)"),
+            ("private static Func<int, int> Next() => Run;", "", "Next()(n - 1)"),
+            ("private static Func<int, int> Next() { return Run; }", "", "Next()(n - 1)"),
+            ("private static Func<int, int> Next { get; set; }", "Next = Run;", "Next(n - 1)"),
+            ("", "Func<int, int> next = Run; Func<int, int> alias = next;", "alias.Invoke(n - 1)"),
+        ];
+        foreach (var (members, setup, invocation) in cases)
+        {
+            string source = $$"""
+                using Neo.SmartContract.Framework;
+                using System;
+
+                public class Contract : SmartContract
+                {
+                    {{members}}
+                    public static int Run(int n)
+                    {
+                        Func<int> current = () => n;
+                        {{setup}}
+                        return n == 0 ? current() : {{invocation}} + current();
+                    }
+                }
+                """;
+            AssertReportsCapture(source, optimization);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void NonRecursiveDelegateTargetsDoNotReportCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int Identity(int n) => n;
+                private static Func<int, int> Next = Identity;
+                private static Func<int, int> Property => Next;
+                private static Func<int, int> Factory() => Property;
+                private static int Apply(Func<int, int> f, int n) => f(n);
+
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    Func<int, int> unused = Run;
+                    Func<int, int> alsoUnused = v => v;
+                    alsoUnused = v => Run(v);
+                    var callbacks = new Neo.SmartContract.Framework.List<Func<int>>();
+                    callbacks.Add(() => n);
+                    int sum = 0;
+                    foreach (var callback in callbacks)
+                        sum += callback();
+                    return Apply(Factory(), n) + current() + sum;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
     private static void AssertReportsCapture(string source, CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
         var context = TestHelper.CompileSingleContract(source, options);
-        Assert.IsFalse(context.Success);
+        Assert.IsFalse(context.Success, source);
         Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
             string.Join(Environment.NewLine, context.Diagnostics));
     }
@@ -258,7 +338,7 @@ public class UnitTest_CrossTypeCapture
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
         var context = TestHelper.CompileSingleContract(source, options);
-        Assert.IsFalse(context.Success);
+        Assert.IsFalse(context.Success, source);
         Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
             string.Join(Environment.NewLine, context.Diagnostics));
     }

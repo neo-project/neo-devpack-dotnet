@@ -91,7 +91,7 @@ internal partial class MethodConvert
             SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, Symbol)))
             return;
 
-        if (CanCallMethod(model, Symbol, Symbol, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)))
+        if (new RecursiveCallAnalysis(model.Compilation, Symbol).CanCallMethod(Symbol))
             throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
                 "A lambda capturing local variables is not supported in a recursive method. Pass the values explicitly instead.");
 
@@ -159,94 +159,243 @@ internal partial class MethodConvert
             "A captured lambda cannot escape its creating method. Pass captured values as explicit parameters.");
     }
 
-    private static bool CanCallMethod(SemanticModel model, IMethodSymbol current, IMethodSymbol target,
-        HashSet<IMethodSymbol> visited)
+    private sealed class RecursiveCallAnalysis(Compilation compilation, IMethodSymbol target)
     {
-        if (!visited.Add(current.OriginalDefinition))
-            return false;
-        foreach (SyntaxReference reference in current.DeclaringSyntaxReferences)
+        private readonly HashSet<IMethodSymbol> _visitedMethods = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<(SyntaxTree, int, int, bool)> _visitedDelegates = new();
+        private Dictionary<ISymbol, List<ExpressionSyntax>>? _delegateSources;
+
+        public bool CanCallMethod(IMethodSymbol current)
         {
-            SyntaxNode syntax = reference.GetSyntax();
-            SemanticModel methodModel = model.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            if (CanCallMethodInSyntax(model, methodModel, syntax, target, visited,
-                new HashSet<LambdaExpressionSyntax>()))
-                return true;
+            if (!_visitedMethods.Add(current.OriginalDefinition))
+                return false;
+            return current.DeclaringSyntaxReferences.Any(reference => CanCallMethodInSyntax(reference.GetSyntax()));
         }
-        return false;
-    }
 
-    private static bool CanCallMethodInSyntax(SemanticModel model, SemanticModel methodModel,
-        SyntaxNode syntax, IMethodSymbol target, HashSet<IMethodSymbol> visited,
-        HashSet<LambdaExpressionSyntax> visitedLambdas)
-    {
-        // A lambda body runs only when its delegate is invoked. Searching every nested
-        // body would report recursion through unrelated delegates that are never called.
-        foreach (SyntaxNode call in syntax.DescendantNodes(descendIntoChildren: node =>
-            node == syntax || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).Where(node => node is
-                InvocationExpressionSyntax or ObjectCreationExpressionSyntax or
-                ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax))
+        private bool CanCallMethodInSyntax(SyntaxNode syntax)
         {
-            if (call is InvocationExpressionSyntax invocation &&
-                GetInvokedLambda(methodModel, invocation.Expression) is { } lambda &&
-                visitedLambdas.Add(lambda) &&
-                CanCallMethodInSyntax(model, methodModel, lambda, target, visited, visitedLambdas))
-                return true;
+            var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+            // Do not follow nested bodies unless their delegates may be invoked.
+            foreach (SyntaxNode call in syntax.DescendantNodes(descendIntoChildren: node =>
+                node == syntax || node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)).Where(node => node is
+                    InvocationExpressionSyntax or ObjectCreationExpressionSyntax or
+                    ImplicitObjectCreationExpressionSyntax or ConstructorInitializerSyntax))
+            {
+                if (model.GetOperation(call) is IInvocationOperation
+                    { TargetMethod.MethodKind: MethodKind.DelegateInvoke, Instance: { } instance } &&
+                    CanInvokeDelegate(instance, unknownIsRecursive: true))
+                    return true;
 
-            // A callback passed to another method or constructor may be invoked there.
-            BaseArgumentListSyntax? arguments = call switch
-            {
-                InvocationExpressionSyntax invocationCall => invocationCall.ArgumentList,
-                ObjectCreationExpressionSyntax objectCreation => objectCreation.ArgumentList,
-                ImplicitObjectCreationExpressionSyntax implicitCreation => implicitCreation.ArgumentList,
-                ConstructorInitializerSyntax initializer => initializer.ArgumentList,
-                _ => null
-            };
-            if (arguments is not null)
-            {
-                foreach (ArgumentSyntax argument in arguments.Arguments)
+                // A callback passed to a method or constructor may be invoked there.
+                BaseArgumentListSyntax? arguments = call switch
                 {
-                    if (GetInvokedLambda(methodModel, argument.Expression) is { } callback &&
-                        visitedLambdas.Add(callback) &&
-                        CanCallMethodInSyntax(model, methodModel, callback, target, visited, visitedLambdas))
-                        return true;
+                    InvocationExpressionSyntax invocation => invocation.ArgumentList,
+                    ObjectCreationExpressionSyntax creation => creation.ArgumentList,
+                    ImplicitObjectCreationExpressionSyntax creation => creation.ArgumentList,
+                    ConstructorInitializerSyntax initializer => initializer.ArgumentList,
+                    _ => null
+                };
+                if (arguments is not null)
+                {
+                    foreach (ArgumentSyntax argument in arguments.Arguments)
+                        if (model.GetTypeInfo(argument.Expression).ConvertedType?.TypeKind == TypeKind.Delegate &&
+                            CanInvokeExpression(argument.Expression, unknownIsRecursive: false))
+                            return true;
+                }
+
+                if (model.GetSymbolInfo(call).Symbol is IMethodSymbol callee && CanReachTarget(callee))
+                    return true;
+            }
+            return false;
+        }
+
+        private bool CanReachTarget(IMethodSymbol callee)
+        {
+            callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
+            return GetDispatchTargets(compilation, callee).Any(possibleCallee =>
+                SymbolEqualityComparer.Default.Equals(possibleCallee, target.OriginalDefinition) ||
+                SymbolEqualityComparer.Default.Equals(possibleCallee.ContainingAssembly, compilation.Assembly) &&
+                CanCallMethod(possibleCallee));
+        }
+
+        private bool CanInvokeExpression(ExpressionSyntax expression, bool unknownIsRecursive)
+        {
+            var model = compilation.GetSemanticModel(expression.SyntaxTree);
+            if (model.GetOperation(expression) is { } operation)
+                return CanInvokeDelegate(operation, unknownIsRecursive);
+            // Some method group references are exposed only through symbol information.
+            if (expression is not InvocationExpressionSyntax && model.GetSymbolInfo(expression).Symbol is IMethodSymbol method)
+                return CanReachTarget(method);
+            return unknownIsRecursive;
+        }
+
+        private bool CanInvokeDelegate(IOperation operation, bool unknownIsRecursive)
+        {
+            // Conversions and delegate creations may have the same syntax as their operand.
+            switch (operation)
+            {
+                case IDelegateCreationOperation creation:
+                    return CanInvokeDelegate(creation.Target, unknownIsRecursive);
+                case IConversionOperation conversion:
+                    return CanInvokeDelegate(conversion.Operand, unknownIsRecursive);
+                case IParenthesizedOperation parenthesized:
+                    return CanInvokeDelegate(parenthesized.Operand, unknownIsRecursive);
+            }
+            if (!_visitedDelegates.Add((operation.Syntax.SyntaxTree, operation.Syntax.SpanStart, operation.Syntax.Span.Length, unknownIsRecursive)))
+                return false;
+
+            return operation switch
+            {
+                IAnonymousFunctionOperation lambda => CanCallMethodInSyntax(lambda.Syntax),
+                IMethodReferenceOperation method => CanReachTarget(method.Method),
+                IConditionalOperation conditional => CanInvokeDelegate(conditional.WhenTrue, unknownIsRecursive) ||
+                    conditional.WhenFalse is { } whenFalse && CanInvokeDelegate(whenFalse, unknownIsRecursive),
+                ICoalesceOperation coalesce => CanInvokeDelegate(coalesce.Value, unknownIsRecursive) ||
+                    CanInvokeDelegate(coalesce.WhenNull, unknownIsRecursive),
+                ILocalReferenceOperation local => CanInvokeSources(local.Local, unknownIsRecursive),
+                IFieldReferenceOperation field => CanInvokeSources(field.Field, unknownIsRecursive),
+                IParameterReferenceOperation parameter => CanInvokeSources(parameter.Parameter, unknownIsRecursive),
+                IPropertyReferenceOperation property => property.Property.GetMethod is { } getter && CanReachTarget(getter) ||
+                    CanInvokeSources(property.Property, unknownIsRecursive),
+                IInvocationOperation invocation => GetDispatchTargets(compilation, invocation.TargetMethod.OriginalDefinition).Any(method =>
+                    CanInvokeSources(method, unknownIsRecursive)),
+                // An unresolved delegate invocation can re-enter the capturing method.
+                _ => unknownIsRecursive && operation.ConstantValue is not { HasValue: true, Value: null }
+            };
+        }
+
+        private bool CanInvokeSources(ISymbol symbol, bool unknownIsRecursive)
+        {
+            var sources = symbol is ILocalSymbol local ? GetLocalSources(local) : GetDelegateSources(symbol);
+            bool found = false;
+            foreach (var source in sources)
+            {
+                found = true;
+                if (CanInvokeExpression(source, unknownIsRecursive))
+                    return true;
+            }
+            return !found && unknownIsRecursive && (symbol is not ILocalSymbol iteration || !IsLocalCollectionIteration(iteration));
+        }
+
+        private bool IsLocalCollectionIteration(ILocalSymbol local)
+        {
+            // Preserve iteration over a locally created list. Its Add callbacks are already
+            // checked at their call sites; do not treat the iteration variable as an unknown pointer.
+            foreach (var reference in local.DeclaringSyntaxReferences)
+            {
+                if (reference.GetSyntax() is not ForEachStatementSyntax loop)
+                    continue;
+                var model = compilation.GetSemanticModel(loop.SyntaxTree);
+                if (model.GetSymbolInfo(loop.Expression).Symbol is not ILocalSymbol collection ||
+                    collection.Type.Name != "List" || collection.Type.ContainingNamespace.ToDisplayString() != "Neo.SmartContract.Framework" ||
+                    !SymbolEqualityComparer.Default.Equals(collection.ContainingSymbol, local.ContainingSymbol))
+                    continue;
+                var values = GetLocalSources(collection).ToArray();
+                if (values.Length != 1 || values[0] is not ObjectCreationExpressionSyntax
+                    { ArgumentList.Arguments.Count: 0, Initializer: null })
+                    continue;
+                foreach (var declaration in collection.ContainingSymbol.DeclaringSyntaxReferences)
+                {
+                    var syntax = declaration.GetSyntax();
+                    var methodModel = compilation.GetSemanticModel(syntax.SyntaxTree);
+                    foreach (var use in syntax.DescendantNodes().OfType<IdentifierNameSyntax>())
+                    {
+                        if (!SymbolEqualityComparer.Default.Equals(methodModel.GetSymbolInfo(use).Symbol, collection))
+                            continue;
+                        if (use.Parent is ForEachStatementSyntax each && each.Expression == use)
+                            continue;
+                        if (use.Parent is MemberAccessExpressionSyntax member && member.Expression == use &&
+                            member.Name.Identifier.ValueText == "Add" && member.Parent is InvocationExpressionSyntax invocation &&
+                            invocation.Expression == member)
+                            continue;
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        }
+
+        private IEnumerable<ExpressionSyntax> GetLocalSources(ILocalSymbol local)
+        {
+            foreach (var reference in local.DeclaringSyntaxReferences)
+                if (reference.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } value })
+                    yield return value;
+            foreach (var reference in local.ContainingSymbol.DeclaringSyntaxReferences)
+            {
+                var syntax = reference.GetSyntax();
+                var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+                foreach (var assignment in syntax.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+                    if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(assignment.Left).Symbol, local))
+                        yield return assignment.Right;
+            }
+        }
+
+        private IEnumerable<ExpressionSyntax> GetDelegateSources(ISymbol symbol)
+        {
+            // Lazily index non-local definitions since they may occur in another syntax tree.
+            _delegateSources ??= BuildDelegateSources();
+            return _delegateSources.TryGetValue(NormalizeSourceSymbol(symbol), out var sources) ? sources : [];
+        }
+
+        private static ISymbol NormalizeSourceSymbol(ISymbol symbol)
+            => (symbol is IMethodSymbol { AssociatedSymbol: { } associated } ? associated : symbol).OriginalDefinition;
+
+        private Dictionary<ISymbol, List<ExpressionSyntax>> BuildDelegateSources()
+        {
+            var sources = new Dictionary<ISymbol, List<ExpressionSyntax>>(SymbolEqualityComparer.Default);
+            void Add(ISymbol? symbol, ExpressionSyntax value)
+            {
+                ITypeSymbol? type = symbol switch
+                {
+                    IFieldSymbol field => field.Type,
+                    IPropertySymbol property => property.Type,
+                    IParameterSymbol parameter => parameter.Type,
+                    IMethodSymbol method => method.ReturnType,
+                    _ => null
+                };
+                if (type?.TypeKind is not (TypeKind.Delegate or TypeKind.TypeParameter))
+                    return;
+                symbol = NormalizeSourceSymbol(symbol!);
+                if (!sources.TryGetValue(symbol, out var values))
+                    sources[symbol] = values = [];
+                values.Add(value);
+            }
+
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                var model = compilation.GetSemanticModel(tree);
+                foreach (var node in tree.GetRoot().DescendantNodes())
+                {
+                    switch (node)
+                    {
+                        case VariableDeclaratorSyntax { Initializer.Value: { } value } variable:
+                            Add(model.GetDeclaredSymbol(variable), value);
+                            break;
+                        case PropertyDeclarationSyntax { Initializer.Value: { } value } property:
+                            Add(model.GetDeclaredSymbol(property), value);
+                            break;
+                        case ParameterSyntax { Default.Value: { } value } parameter:
+                            Add(model.GetDeclaredSymbol(parameter), value);
+                            break;
+                        case AssignmentExpressionSyntax assignment:
+                            Add(model.GetSymbolInfo(assignment.Left).Symbol, assignment.Right);
+                            break;
+                        case ArgumentSyntax argument when model.GetOperation(argument) is IArgumentOperation { Parameter: { } parameter }:
+                            Add(parameter, argument.Expression);
+                            break;
+                        case ReturnStatementSyntax { Expression: { } value }:
+                            Add(model.GetEnclosingSymbol(node.SpanStart), value);
+                            break;
+                        case ArrowExpressionClauseSyntax arrow when arrow.Parent is MethodDeclarationSyntax or
+                            LocalFunctionStatementSyntax or PropertyDeclarationSyntax or AccessorDeclarationSyntax:
+                            Add(model.GetDeclaredSymbol(arrow.Parent), arrow.Expression);
+                            break;
+                    }
                 }
             }
-
-            if (methodModel.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
-                continue;
-            callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
-            foreach (IMethodSymbol possibleCallee in GetDispatchTargets(model.Compilation, callee))
-            {
-                if (SymbolEqualityComparer.Default.Equals(possibleCallee, target.OriginalDefinition))
-                    return true;
-                // A helper in another type, including a constructor or virtual override,
-                // can call back into the capturing method. Follow only source bodies.
-                if (SymbolEqualityComparer.Default.Equals(possibleCallee.ContainingAssembly, model.Compilation.Assembly) &&
-                    CanCallMethod(model, possibleCallee, target, visited))
-                    return true;
-            }
+            return sources;
         }
-        return false;
-    }
-
-    private static LambdaExpressionSyntax? GetInvokedLambda(SemanticModel model, ExpressionSyntax expression)
-    {
-        while (expression is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-            expression = expression is ParenthesizedExpressionSyntax parenthesized
-                ? parenthesized.Expression
-                : ((CastExpressionSyntax)expression).Expression;
-
-        if (expression is LambdaExpressionSyntax lambda)
-            return lambda;
-        if (model.GetSymbolInfo(expression).Symbol is not ILocalSymbol local)
-            return null;
-        foreach (SyntaxReference reference in local.DeclaringSyntaxReferences)
-        {
-            if (reference.GetSyntax() is VariableDeclaratorSyntax
-                { Initializer.Value: LambdaExpressionSyntax initializer })
-                return initializer;
-        }
-        return null;
     }
 
     private static IEnumerable<IMethodSymbol> GetDispatchTargets(Compilation compilation, IMethodSymbol callee)
