@@ -421,6 +421,9 @@ internal partial class MethodConvert
             return true;
         }
 
+        if (TryProcessReadOnlySpanByteMember(model, symbol, instanceExpression, arguments))
+            return true;
+
         var key = symbol.ToString()!.Replace("out ", "");
         key = (from parameter in symbol.Parameters let parameterType = parameter.Type.ToString() where !parameter.Type.IsValueType && parameterType!.EndsWith('?') select parameterType).Aggregate(key, (current, parameterType) => current.Replace(parameterType, parameterType[..^1]));
         if (key == "string.ToString()") key = "object.ToString()";
@@ -464,5 +467,56 @@ internal partial class MethodConvert
             && symbol.ContainingType.ToString() is "System.Type" or "System.Reflection.MemberInfo")
             throw new CompilationException(instanceExpression, DiagnosticId.ExternMethod, $"Unknown method: {symbol}");
         return false;
+    }
+
+    private bool TryProcessReadOnlySpanByteMember(
+        SemanticModel model,
+        IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression,
+        IReadOnlyList<SyntaxNode>? arguments)
+    {
+        if (symbol.IsStatic ||
+            symbol.ContainingType is not INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1 } spanType ||
+            spanType.ContainingNamespace.ToDisplayString() != "System" ||
+            spanType.TypeArguments[0].SpecialType != SpecialType.System_Byte)
+        {
+            return false;
+        }
+
+        switch (symbol.Name)
+        {
+            case "get_Length" when symbol.Parameters.Length == 0:
+                if (instanceExpression is not null)
+                    ConvertExpression(model, instanceExpression);
+                Size();
+                return true;
+            case "get_IsEmpty" when symbol.Parameters.Length == 0:
+                if (instanceExpression is not null)
+                    ConvertExpression(model, instanceExpression);
+                Size();
+                Push(0);
+                AddInstruction(OpCode.NUMEQUAL);
+                return true;
+            case "ToArray" when symbol.Parameters.Length == 0:
+                if (instanceExpression is not null)
+                    ConvertExpression(model, instanceExpression);
+                ChangeType(VM.Types.StackItemType.Buffer);
+                return true;
+            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg]:
+                if (instanceExpression is not null)
+                {
+                    ConvertExpression(model, instanceExpression);
+                    ConvertExpression(model, ExtractExpression(indexArg));
+                }
+                else
+                {
+                    ConvertExpression(model, ExtractExpression(indexArg));
+                    AddInstruction(OpCode.SWAP);
+                }
+                PickItem();
+                return true;
+            default:
+                return false;
+        }
     }
 }

@@ -48,6 +48,10 @@ internal partial class MethodConvert
         {
             AddInstruction(OpCode.PUSHNULL);
         }
+        else if (expression.IsKind(SyntaxKind.Utf8StringLiteralExpression))
+        {
+            Push(Utility.StrictUTF8.GetBytes(expression.Token.ValueText));
+        }
         else
         {
             throw CompilationException.UnsupportedSyntax(expression, $"Unsupported literal expression type. Use supported literals: numbers, strings, booleans, null, or default expressions.");
