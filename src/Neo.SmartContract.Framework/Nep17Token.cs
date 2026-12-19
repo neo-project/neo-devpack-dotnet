@@ -41,12 +41,7 @@ namespace Neo.SmartContract.Framework
                 Storage.Put(key, balance);
 
             key = BalanceKey(to);
-            balance = (BigInteger)Storage.Get(key)! + amount;
-            // As with UpdateBalance, leave a negative result untouched.
-            if (balance.IsZero)
-                Storage.Delete(key);
-            else if (balance > 0)
-                Storage.Put(key, balance);
+            Storage.Put(key, (BigInteger)Storage.Get(key)! + amount);
             return true;
         }
 

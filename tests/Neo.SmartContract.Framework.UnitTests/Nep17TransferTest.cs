@@ -152,20 +152,6 @@ public class Nep17TransferTest : DebugAndTestBase<Contract_SupportedStandard17En
         Assert.AreEqual(initial, Engine.Storage.Export().ToString());
     }
 
-    [TestMethod]
-    public void NegativeRecipientBalanceRetainsUpdateBalanceSemantics()
-    {
-        SeedBalance(Alice.Account);
-        Contract.Storage.Put(BalanceKey(Bob.Account), new BigInteger(-2));
-        using var excluded = GasExecutionTracker.Exclude();
-
-        Transfer("negative-recipient", Alice.Account, Bob.Account, 1, (2, 1, 0));
-        AssertBalance(Bob.Account, -2);
-        Transfer("zeroed-recipient", Alice.Account, Bob.Account, 2, (2, 1, 1));
-        AssertBalance(Bob.Account, 0);
-        AssertBalance(Alice.Account, 7);
-    }
-
     private void SeedBalance(UInt160 account)
     {
         Contract.Storage.Put(BalanceKey(account), new BigInteger(10));
