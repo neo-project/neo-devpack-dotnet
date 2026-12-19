@@ -43,6 +43,15 @@ public class UnitTest_ForwardedCapture
     [DataRow("RefAliasMaybeWrite(() => n, true)")]
     [DataRow("RefAliasReturned(() => n)")]
     [DataRow("RefAliasChain(() => n)")]
+    [DataRow("Pair(() => n).Item1")]
+    [DataRow("Wrap(() => n)[0]")]
+    [DataRow("First(() => n)")]
+    [DataRow("Stash(() => n)")]
+    [DataRow("new Box(() => n).F")]
+    [DataRow("VirtualRelay(() => n)")]
+    [DataRow("AbstractRelay(() => n)")]
+    [DataRow("OutRelay(() => n)")]
+    [DataRow("OutRefAliasRelay(() => n)")]
     [DataRow("Declared(() => n)")]
     [DataRow("Deferred(() => n)")]
     [DataRow("Kept(() => n, false)")]
@@ -94,6 +103,22 @@ public class UnitTest_ForwardedCapture
                 private static Func<int> RefAliasMaybeWrite(Func<int> f, bool flag) { Func<int> copy = Zero; ref Func<int> alias = ref copy; if (flag) alias = f; return copy; }
                 private static Func<int> RefAliasReturned(Func<int> f) { ref Func<int> alias = ref f; return alias; }
                 private static Func<int> RefAliasChain(Func<int> f) { Func<int> copy = Zero; ref Func<int> first = ref copy; ref Func<int> second = ref first; second = f; return copy; }
+                private static (Func<int>, int) Pair(Func<int> f) => (f, 0);
+                private static Func<int>[] Wrap(Func<int> f) => new[] { f };
+                private static Func<int> First(params Func<int>[] fs) => fs[0];
+                private static Func<int>? Saved;
+                private static Func<int> Stash(Func<int> f) { Saved = f; return Saved; }
+                private static void Out(Func<int> f, out Func<int> r) { r = f; }
+                private static void OutRefAlias(Func<int> f, out Func<int> r) { r = Zero; ref Func<int> alias = ref r; alias = f; }
+                private static Func<int> OutRelay(Func<int> f) { Out(f, out var r); return r; }
+                private static Func<int> OutRefAliasRelay(Func<int> f) { OutRefAlias(f, out var r); return r; }
+                public class Box { public Func<int> F; public Box(Func<int> f) { F = f; } }
+                public class RelayBase { public virtual Func<int> Pass(Func<int> f) => Zero; }
+                public class RelayOverride : RelayBase { public override Func<int> Pass(Func<int> f) => f; }
+                private static Func<int> VirtualRelay(Func<int> f) { RelayBase r = new RelayOverride(); return r.Pass(f); }
+                public abstract class AbstractRelayBase { public abstract Func<int> Pass(Func<int> f); }
+                public class AbstractRelayImpl : AbstractRelayBase { public override Func<int> Pass(Func<int> f) => f; }
+                private static Func<int> AbstractRelay(Func<int> f) { AbstractRelayBase r = new AbstractRelayImpl(); return r.Pass(f); }
                 private static Func<int> Declared(Func<int> f) { (var copy, var other) = (f, (Func<int>)Zero); return copy; }
                 private static Func<int> Deferred(Func<int> f) { var copy = f; Action overwrite = () => copy = Zero; return copy; }
                 private static Func<int> Kept(Func<int> f, bool flag) { var copy = f; copy = flag ? Zero : copy; return copy; }
@@ -152,7 +177,10 @@ public class UnitTest_ForwardedCapture
                 {
                     Func<int> local = Pass(() => n);
                     var other = Other(n);
-                    return local() + Invoke(Pass(() => n)) + other();
+                    var invoked = Pass(() => n).Invoke();
+                    var checkedNull = Pass(() => n) is null ? 0 : n;
+                    var notNull = Pass(() => n) != null ? n : 0;
+                    return local() + Invoke(Pass(() => n)) + other() + invoked + checkedNull + notNull;
                 }
             }
             """;
@@ -161,7 +189,7 @@ public class UnitTest_ForwardedCapture
         var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
         var contract = new TestEngine(true).Deploy<ForwardContract>(context.CreateExecutable(), context.CreateManifest());
-        Assert.AreEqual(6, contract.Run(3));
+        Assert.AreEqual(15, contract.Run(3));
     }
 
     [TestMethod]
