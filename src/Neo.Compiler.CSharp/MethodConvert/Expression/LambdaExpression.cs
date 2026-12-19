@@ -181,7 +181,7 @@ internal partial class MethodConvert
     {
         if (SyntaxNode is null || model.GetSymbolInfo(receiver).Symbol is not ILocalSymbol collection ||
             collection.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax
-                { Initializer.Value: BaseObjectCreationExpressionSyntax })
+            { Initializer.Value: BaseObjectCreationExpressionSyntax })
             return false;
 
         // Reject aliases, reassignment, forwarding and extraction of a delegate
