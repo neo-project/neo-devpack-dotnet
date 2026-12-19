@@ -73,6 +73,57 @@ public class UnitTest_CrossActivationCapture
     }
 
     [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void GenericDelegateCallbackReentry_ReportsCapture(CompilationOptions.OptimizationType optimization, bool genericType)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(CreateGenericCallbackContract(genericType, true), options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+            string.Join("\n", context.Diagnostics.Select(d => d.ToString())));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void GenericNonRecursiveCallback_RemainsSupported(bool genericType)
+    {
+        var context = TestHelper.CompileSingleContract(CreateGenericCallbackContract(genericType, false));
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics.Select(d => d.ToString())));
+    }
+
+    private static string CreateGenericCallbackContract(bool genericType, bool reenter)
+    {
+        var helperType = genericType ? "Helper<int>" : "Helper";
+        var callback = reenter ? $"() => {helperType}.WithCallback(null, 100)" : "() => 5";
+        return $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => {{helperType}}.WithCallback({{callback}}, 1);
+            }
+
+            public static class {{(genericType ? "Helper<T>" : "Helper")}}
+            {
+                public static T {{(genericType ? "WithCallback" : "WithCallback<T>")}}(Func<T>? callback, T value)
+                {
+                    Func<T> read = () => value;
+                    if (callback is not null) callback();
+                    return read();
+                }
+            }
+            """;
+    }
+
+    [TestMethod]
     public void NonRecursiveCallback_RemainsSupported()
     {
         const string source = """

@@ -235,7 +235,7 @@ internal partial class MethodConvert
             {
                 ExpressionSyntax target = call.Expression is MemberAccessExpressionSyntax member &&
                     member.Name.Identifier.ValueText == "Invoke" ? member.Expression : call.Expression;
-                if (SymbolEqualityComparer.Default.Equals(methodModel.GetSymbolInfo(target).Symbol, parameter))
+                if (SymbolEqualityComparer.Default.Equals(methodModel.GetSymbolInfo(target).Symbol?.OriginalDefinition, parameter.OriginalDefinition))
                     return true;
             }
         }
