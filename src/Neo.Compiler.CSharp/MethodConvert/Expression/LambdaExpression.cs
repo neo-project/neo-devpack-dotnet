@@ -88,7 +88,7 @@ internal partial class MethodConvert
     {
         if (!model.AnalyzeDataFlow(expression.Body).Captured.Any(symbol =>
             symbol is ILocalSymbol or IParameterSymbol &&
-            SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, Symbol)))
+            SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol.OriginalDefinition, Symbol.OriginalDefinition)))
             return;
 
         if (CanCallMethod(model, Symbol, Symbol, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)) ||
