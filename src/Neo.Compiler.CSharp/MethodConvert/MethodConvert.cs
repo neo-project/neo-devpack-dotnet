@@ -119,7 +119,7 @@ namespace Neo.Compiler
         {
             // Lambdas are emitted as separate methods, but their overflow context
             // comes from the declaration site, even if invocation happens elsewhere.
-            if (symbol.MethodKind == MethodKind.AnonymousFunction && !symbol.DeclaringSyntaxReferences.IsEmpty)
+            if (symbol.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction && !symbol.DeclaringSyntaxReferences.IsEmpty)
             {
                 foreach (var scope in symbol.DeclaringSyntaxReferences[0].GetSyntax().Ancestors())
                 {

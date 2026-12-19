@@ -903,7 +903,7 @@ namespace Neo.Compiler
 
             static bool NeedInstanceConstructorCore(IMethodSymbol symbol)
             {
-                if (symbol.IsStatic || symbol.MethodKind == MethodKind.AnonymousFunction)
+                if (symbol.IsStatic || symbol.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction)
                     return false;
                 INamedTypeSymbol? containingClass = symbol.ContainingType;
                 if (containingClass == null)

@@ -252,6 +252,19 @@ internal partial class MethodConvert
                     ConvertStatement(model, syntax.Block);
                 }
                 break;
+            case LocalFunctionStatementSyntax syntax:
+                if (syntax.Body is not null)
+                {
+                    ConvertStatement(model, syntax.Body);
+                }
+                else if (syntax.ExpressionBody is not null)
+                {
+                    ConvertExpression(model, syntax.ExpressionBody.Expression);
+                    CopyStructReturn(model, syntax.ExpressionBody.Expression);
+                    if (Symbol.ReturnsVoid && IsExpressionReturningValue(model, syntax.ExpressionBody.Expression))
+                        AddInstruction(OpCode.DROP);
+                }
+                break;
             case RecordDeclarationSyntax record:
                 ConvertDefaultRecordConstruct(record);
                 break;

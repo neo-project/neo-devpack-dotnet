@@ -10,9 +10,11 @@
 // modifications are permitted.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Neo.Compiler
 {
@@ -151,9 +153,10 @@ namespace Neo.Compiler
                 case LocalDeclarationStatementSyntax syntax:
                     ConvertLocalDeclarationStatement(model, syntax);
                     break;
-                // Local function statements are currently unsupported and must fail explicitly.
+                // Non-capturing local functions are lowered on demand when invoked.
                 case LocalFunctionStatementSyntax syntax:
-                    throw CompilationException.UnsupportedSyntax(syntax, "Local functions are not supported. Move the function to a class-level method.");
+                    ValidateLocalFunctionStatement(model, syntax);
+                    break;
                 // Converts a return statement, used to exit a method and optionally return a value.
                 // Example: return x + y;
                 case ReturnStatementSyntax syntax:
@@ -182,6 +185,57 @@ namespace Neo.Compiler
                 default:
                     throw CompilationException.UnsupportedSyntax(statement, $"Unsupported statement type '{statement.GetType().Name}'. Use supported statements: if, while, for, try-catch, switch, return, or expression statements.");
             }
+        }
+
+        private static void ValidateLocalFunctionStatement(SemanticModel model, LocalFunctionStatementSyntax syntax)
+        {
+            if (syntax.Modifiers.Any(SyntaxKind.AsyncKeyword))
+                throw CompilationException.UnsupportedSyntax(syntax, "Async local functions are not supported.");
+
+            if (syntax.TypeParameterList is not null)
+                throw CompilationException.UnsupportedSyntax(syntax, "Generic local functions are not supported. Move the method to a class-level generic method.");
+
+            if (model.GetDeclaredSymbol(syntax) is not IMethodSymbol methodSymbol)
+                return;
+
+            if (methodSymbol.ReturnsByRef || methodSymbol.ReturnsByRefReadonly)
+                throw CompilationException.UnsupportedSyntax(syntax, "Local functions returning by reference are not supported.");
+
+            SyntaxNode? body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody?.Expression;
+            if (body is null)
+                return;
+
+            DataFlowAnalysis dataFlow = model.AnalyzeDataFlow(body);
+            if (!dataFlow.Succeeded)
+                throw CompilationException.UnsupportedSyntax(syntax, "Unable to verify captures for local function. Move the function to a class-level method.");
+
+            if (syntax.Modifiers.Any(SyntaxKind.StaticKeyword))
+                return;
+
+            if (dataFlow.Captured.Any(symbol => !IsDeclaredInLocalFunction(symbol, methodSymbol)) ||
+                dataFlow.DataFlowsIn.Any(symbol => !IsDeclaredInLocalFunction(symbol, methodSymbol)))
+            {
+                throw CompilationException.UnsupportedSyntax(syntax, "Local functions that capture enclosing variables, parameters, or 'this' are not supported. Mark the local function 'static' and pass values as parameters.");
+            }
+        }
+
+        private static bool IsDeclaredInLocalFunction(ISymbol symbol, IMethodSymbol localFunctionSymbol)
+        {
+            if (symbol is IParameterSymbol { IsThis: true })
+                return false;
+
+            if (symbol is not ILocalSymbol and not IParameterSymbol)
+                return true;
+
+            for (ISymbol? current = symbol.ContainingSymbol; current is not null; current = current.ContainingSymbol)
+            {
+                if (SymbolEqualityComparer.Default.Equals(current, localFunctionSymbol))
+                    return true;
+                if (current is IMethodSymbol { MethodKind: not MethodKind.LocalFunction and not MethodKind.AnonymousFunction })
+                    return false;
+            }
+
+            return false;
         }
     }
 }
