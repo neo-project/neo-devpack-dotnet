@@ -17,6 +17,7 @@ using System;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using StorageInteger = System.Numerics.BigInteger;
 
 namespace Neo.SmartContract.Framework.UnitTests.Services
 {
@@ -297,6 +298,160 @@ namespace Neo.SmartContract.Framework.UnitTests.Services
             Contract.TestLocalDeleteBytes(key);
             got = Contract.TestLocalGetBytes(key);
             Assert.IsNull(got);
+        }
+
+        [TestMethod]
+        public void DeletePrefixOnly_PreservesEntriesWithSuffix()
+        {
+            byte[] prefix = [0x80, 0x00];
+            byte[] child = [0x80, 0x00, 0x01];
+            byte[] original = [0x11];
+            byte[] other = [0x22];
+            Contract.PutRawKey(prefix, original);
+            Contract.PutRawKey(child, other);
+
+            CollectionAssert.AreEqual(original, Contract.ReadAndDeletePrefix(prefix));
+            Assert.IsNull(Contract.ReadRawKey(prefix));
+            CollectionAssert.AreEqual(other, Contract.ReadRawKey(child));
+        }
+
+        [TestMethod]
+        public void ExactPrefix_InteroperatesWithEmptySuffix()
+        {
+            byte[] prefix = [0x80, 0x00];
+            byte[] first = [0x11, 0xFF];
+            byte[] second = [0x22];
+            CollectionAssert.AreEqual(first, Contract.RoundTripPrefix(prefix, first, true));
+            CollectionAssert.AreEqual(second, Contract.RoundTripPrefix(prefix, second, false));
+            Assert.IsTrue(Contract.RoundTripMarker(prefix, true, true));
+            CollectionAssert.AreEqual(new byte[] { 1 }, Contract.ReadRawKey(prefix));
+            Assert.IsFalse(Contract.RoundTripMarker(prefix, false, false));
+            Assert.IsTrue(Contract.RoundTripMarker(prefix, true, false));
+            Assert.IsFalse(Contract.RoundTripMarker(prefix, false, true));
+        }
+
+        [TestMethod]
+        public void Test_OneByteKey()
+        {
+            var value = new byte[] { 0x04, 0x05, 0x06 };
+            var empty = Array.Empty<byte>();
+
+            // The one-byte overloads write the key as a single byte, without a prefix.
+            Assert.IsTrue(Contract.TestPutOneByteKey(0xFD, value));
+            EnsureChanges(new byte[] { 0xFD }, empty, value, 1);
+            CollectionAssert.AreEqual(value, Contract.TestGetOneByteKey(0xFD));
+            Contract.TestDeleteOneByteKey(0xFD);
+            Assert.IsNull(Contract.TestGetOneByteKey(0xFD));
+
+            Assert.IsTrue(Contract.TestLocalPutOneByteKey(0xFE, value));
+            EnsureChanges(new byte[] { 0xFE }, empty, value, 1);
+            CollectionAssert.AreEqual(value, Contract.TestLocalGetOneByteKey(0xFE));
+            Contract.TestLocalDeleteOneByteKey(0xFE);
+            Assert.IsNull(Contract.TestLocalGetOneByteKey(0xFE));
+
+            Assert.IsTrue(Contract.TestLocalPutOneByteKeyInteger(0xFF, 1));
+            EnsureChanges(new byte[] { 0xFF }, empty, new byte[] { 0x01 }, 1);
+        }
+
+        [TestMethod]
+        [DataRow(0x00, 0)]
+        [DataRow(0x01, 1)]
+        [DataRow(0x7F, -1)]
+        [DataRow(0x80, 128)]
+        [DataRow(0xFB, -129)]
+        [DataRow(0xFC, 256)]
+        [DataRow(0xFD, -256)]
+        [DataRow(0xFF, 65536)]
+        public void OneByteKey_RuntimeOverloads_InteroperateWithExistingStorage(int key, int number)
+        {
+            byte[] rawKey = [(byte)key];
+            byte[] value = [0x00, 0x80, 0xFF];
+            byte[] replacement = [0xFF, 0x00];
+            byte[] integer = number == 0 ? [] : new StorageInteger(number).ToByteArray();
+
+            Assert.IsNull(Contract.TestGetOneByteKey(key));
+            Assert.IsNull(Contract.TestLocalGetOneByteKey(key));
+            Contract.TestDeleteOneByteKey(key);
+            Contract.TestLocalDeleteOneByteKey(key);
+
+            Contract.PutOneByteKeyBytes(key, value);
+            EnsureChanges(rawKey, [], value, 1);
+            CollectionAssert.AreEqual(value, Contract.ReadRawKey(rawKey));
+
+            Contract.LocalPutOneByteKeyBytes(key, replacement);
+            EnsureChanges(rawKey, [], replacement, 1);
+            CollectionAssert.AreEqual(replacement, Contract.TestGetOneByteKey(key));
+
+            Contract.PutRawKey(rawKey, value);
+            CollectionAssert.AreEqual(value, Contract.TestLocalGetOneByteKey(key));
+            CollectionAssert.AreEqual(value, Contract.TestGetOneByteKey(key));
+
+            Contract.PutOneByteKeyInteger(key, number);
+            EnsureChanges(rawKey, [], integer, 1);
+            CollectionAssert.AreEqual(integer, Contract.TestLocalGetOneByteKey(key));
+            Contract.TestLocalPutOneByteKeyInteger(key, number);
+            CollectionAssert.AreEqual(integer, Contract.TestGetOneByteKey(key));
+
+            Contract.TestDeleteOneByteKey(key);
+            Assert.IsNull(Contract.ReadRawKey(rawKey));
+            Contract.TestPutOneByteKey(key, value);
+            CollectionAssert.AreEqual(value, Contract.ReadRawKey(rawKey));
+            Contract.TestLocalPutOneByteKey(key, replacement);
+            CollectionAssert.AreEqual(replacement, Contract.ReadRawKey(rawKey));
+            Contract.TestLocalDeleteOneByteKey(key);
+            Assert.IsFalse(Contract.Storage.Contains(rawKey));
+            Assert.IsNull(Contract.TestGetOneByteKey(key));
+        }
+
+        [TestMethod]
+        [DataRow(true)]
+        [DataRow(false)]
+        public void OneByteKey_ConstantOverloads_UseTheSameKeyAsRuntime(bool local)
+        {
+            byte[] key = [0xFF];
+            byte[] value = [0x80, 0x00];
+            Assert.IsNull(Contract.ReadConstantOneByteKey(local));
+            Contract.DeleteConstantOneByteKey(local);
+
+            Contract.PutConstantOneByteKeyBytes(local, value);
+            EnsureChanges(key, [], value, 1);
+            CollectionAssert.AreEqual(value, Contract.TestLocalGetOneByteKey(0xFF));
+
+            Contract.PutConstantOneByteKeyString(local, value);
+            CollectionAssert.AreEqual(value, Contract.ReadConstantOneByteKey(local));
+
+            Contract.PutConstantOneByteKeyInteger(local, -129);
+            CollectionAssert.AreEqual(new byte[] { 0x7F, 0xFF }, Contract.ReadConstantOneByteKey(local));
+
+            Contract.DeleteConstantOneByteKey(local);
+            EnsureChanges(key, [], 0);
+            Assert.IsNull(Contract.TestLocalGetOneByteKey(0xFF));
+        }
+
+        [TestMethod]
+        public void OneByteKey_AllByteValues_AreDistinct()
+        {
+            for (int key = byte.MinValue; key <= byte.MaxValue; key++)
+                Contract.LocalPutOneByteKeyBytes(key, [(byte)key]);
+
+            var entries = Engine.Storage.Snapshot.GetChangeSet()
+                .Where(entry => entry.Key.Id == Contract.Storage.Id)
+                .ToDictionary(entry => Convert.ToHexString(entry.Key.Key.Span), entry => entry.Value.Item.Value.ToArray());
+            Assert.HasCount(256, entries);
+            for (int key = byte.MinValue; key <= byte.MaxValue; key++)
+                CollectionAssert.AreEqual(new byte[] { (byte)key }, entries[$"{key:X2}"]);
+        }
+
+        [TestMethod]
+        public void OneByteKey_ReadOnlyContext_RejectsWritesAndDeletes()
+        {
+            byte[] value = [0x80];
+            Contract.LocalPutOneByteKeyBytes(0xFF, value);
+            var put = Assert.ThrowsExactly<TestException>(() => Contract.PutOneByteKeyReadOnly(0xFF, [0x01]));
+            var delete = Assert.ThrowsExactly<TestException>(() => Contract.DeleteOneByteKeyReadOnly(0xFF));
+            Assert.IsInstanceOfType<TargetInvocationException>(put.InnerException);
+            Assert.IsInstanceOfType<TargetInvocationException>(delete.InnerException);
+            CollectionAssert.AreEqual(value, Contract.TestGetOneByteKey(0xFF));
         }
     }
 }
