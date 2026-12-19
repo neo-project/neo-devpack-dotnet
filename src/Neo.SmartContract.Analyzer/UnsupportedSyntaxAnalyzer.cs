@@ -40,6 +40,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
     public const string NativeIntRuleId = "NC4046";
     public const string TopLevelStatementRuleId = "NC4047";
     public const string FunctionPointerRuleId = "NC4048";
+    [Obsolete("NC4049 is no longer reported. Global using directives are supported.")]
     public const string GlobalUsingRuleId = "NC4049";
     public const string ListPatternRuleId = "NC4050";
     public const string Utf8LiteralRuleId = "NC4051";
@@ -112,11 +113,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         "Function pointers are not supported",
         "Function pointer syntax is not supported by the Neo compiler.");
 
-    private static readonly DiagnosticDescriptor GlobalUsingRule = CreateDescriptor(
-        GlobalUsingRuleId,
-        "Global using directives are not supported",
-        "Global using directives are not supported by the Neo compiler.");
-
     private static readonly DiagnosticDescriptor ListPatternRule = CreateDescriptor(
         ListPatternRuleId,
         "List pattern is not supported",
@@ -167,7 +163,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         NativeIntRule,
         TopLevelStatementRule,
         FunctionPointerRule,
-        GlobalUsingRule,
         ListPatternRule,
         Utf8LiteralRule,
         FileLocalTypeRule,
@@ -194,7 +189,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeNativeSizedIntegers, SyntaxKind.IdentifierName);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(TopLevelStatementRule), SyntaxKind.GlobalStatement);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(FunctionPointerRule), SyntaxKind.FunctionPointerType);
-        context.RegisterSyntaxNodeAction(AnalyzeUsingDirective, SyntaxKind.UsingDirective);
         context.RegisterSyntaxNodeAction(AnalyzeUsingStatement, SyntaxKind.UsingStatement);
         context.RegisterSyntaxNodeAction(AnalyzeUsingLocalDeclaration, SyntaxKind.LocalDeclarationStatement);
         context.RegisterSyntaxNodeAction(AnalyzeListPattern, SyntaxKind.ListPattern);
@@ -260,14 +254,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         if (symbol is ITypeSymbol)
         {
             context.ReportDiagnostic(Diagnostic.Create(NativeIntRule, identifier.GetLocation()));
-        }
-    }
-
-    private static void AnalyzeUsingDirective(SyntaxNodeAnalysisContext context)
-    {
-        if (context.Node is UsingDirectiveSyntax directive && !directive.GlobalKeyword.IsKind(SyntaxKind.None))
-        {
-            context.ReportDiagnostic(Diagnostic.Create(GlobalUsingRule, directive.GlobalKeyword.GetLocation()));
         }
     }
 
