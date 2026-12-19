@@ -27,6 +27,7 @@ namespace Neo.Compiler
                 AccessorDeclarationSyntax accessor => (SyntaxNode?)accessor.Body ?? accessor.ExpressionBody?.Expression,
                 SimpleLambdaExpressionSyntax lambda => lambda.Body,
                 ParenthesizedLambdaExpressionSyntax lambda => lambda.Body,
+                LocalFunctionStatementSyntax local => (SyntaxNode?)local.Body ?? local.ExpressionBody?.Expression,
                 ArrowExpressionClauseSyntax arrow => arrow.Expression,
                 _ => null
             };

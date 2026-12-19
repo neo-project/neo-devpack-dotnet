@@ -233,16 +233,74 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task LocalFunction_IsFlagged()
+    public async Task NonCapturingLocalFunction_IsAllowed()
     {
         var test = """
                    class Test
                    {
-                       void Outer()
+                       int Outer(int x)
                        {
-                           {|#0:void Inner()
+                           int Add(int a, int b) => a + b;
+                           static int Double(int v) => v * 2;
+                           return Double(Add(x, 1));
+                       }
+                   }
+                   """;
+
+        await VerifyCS.VerifyAnalyzerAsync(test);
+    }
+
+    [TestMethod]
+    public async Task CapturingLocalFunction_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       int Outer(int offset)
+                       {
+                           {|#0:int Add(int value)
                            {
+                               return value + offset;
                            }|}
+                           return Add(1);
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task ThisCapturingLocalFunction_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       int _offset;
+
+                       int Outer()
+                       {
+                           {|#0:int Add(int value) => value + _offset;|}
+                           return Add(1);
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task GenericLocalFunction_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       int Outer(int value)
+                       {
+                           {|#0:T Identity<T>(T input) => input;|}
+                           return Identity(value);
                        }
                    }
                    """;
