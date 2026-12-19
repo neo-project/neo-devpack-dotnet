@@ -359,13 +359,13 @@ internal partial class MethodConvert
 
     /// <summary>
     /// Replaces the type parameters in <paramref name="type"/> with the type arguments of the method
-    /// being converted, or of its containing types.
+    /// being converted, or of the constructed type whose field initializer is being emitted.
     /// </summary>
     private ITypeSymbol ResolveTypeParameters(SemanticModel model, ITypeSymbol type)
     {
         if (type is ITypeParameterSymbol parameter)
         {
-            for (ISymbol? scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
+            for (ISymbol? scope = _fieldInitializerContext ?? (_inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol);
                  scope is not null; scope = scope.ContainingSymbol)
             {
                 if (scope is IMethodSymbol method)
@@ -402,6 +402,17 @@ internal partial class MethodConvert
         }
 
         return type;
+    }
+
+    private IMethodSymbol ResolveMethodTypeArguments(SemanticModel model, IMethodSymbol method)
+    {
+        if (!method.IsGenericMethod) return method;
+
+        ITypeSymbol[] arguments = method.TypeArguments.Select(t => ResolveTypeParameters(model, t)).ToArray();
+        for (int i = 0; i < arguments.Length; i++)
+            if (!SymbolEqualityComparer.Default.Equals(arguments[i], method.TypeArguments[i]))
+                return method.ConstructedFrom.Construct(arguments);
+        return method;
     }
 
     private static ITypeSymbol? GetTypeSymbol(SyntaxNode? syntaxNode, SemanticModel model)
@@ -650,6 +661,8 @@ internal partial class MethodConvert
                 endTarget.Instruction = Nop();
                 return false; // NonNullable
             case "byte[]":
+                ConvertExpression(model, expression);
+                Drop();
                 Push("System.Byte[]");
                 return false; // the result of `byte[].ToString()` cannot be null
             default:

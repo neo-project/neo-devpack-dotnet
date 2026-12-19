@@ -41,9 +41,6 @@ namespace Neo.SmartContract.Framework
     [ExcludeFromCodeCoverage]
     public abstract class Ownable2Step : SmartContract
     {
-        // Keep the ByteString casts at the storage call sites: the compiler emits these
-        // constant keys as literals, but a byte passed to Storage.Get/Put/Delete still
-        // needs a one-byte buffer inside the overload.
         // The current confirmed owner. Absent (null) means renounced or not yet initialized.
         private const byte Prefix_Owner = 0xFD;
 
@@ -52,12 +49,10 @@ namespace Neo.SmartContract.Framework
 
         // Separates "not initialized yet" from "initialized and later renounced".
         private const byte Prefix_OwnerInitialized = 0xFB;
-        private const int OwnerInitializedValue = 1;
 
-        // Match LocalStorageMap.GetBoolean, including a missing (null) marker.
-        [OpCode(OpCode.NOT)]
-        [OpCode(OpCode.NOT)]
-        private static extern bool ToBoolean(ByteString? value);
+        private static LocalStorageMap OwnerStorage => new(Prefix_Owner);
+        private static LocalStorageMap PendingOwnerStorage => new(Prefix_PendingOwner);
+        private static LocalStorageMap OwnerInitializedStorage => new(Prefix_OwnerInitialized);
 
         /// <summary>
         /// Returns the current owner, or <see langword="null"/> if ownership has been renounced
@@ -66,7 +61,7 @@ namespace Neo.SmartContract.Framework
         [Safe]
         public static UInt160? GetOwner()
         {
-            return (UInt160)Storage.Get((ByteString)new[] { Prefix_Owner })!;
+            return (UInt160)OwnerStorage.Get()!;
         }
 
         /// <summary>
@@ -76,7 +71,7 @@ namespace Neo.SmartContract.Framework
         [Safe]
         public static UInt160? GetPendingOwner()
         {
-            return (UInt160)Storage.Get((ByteString)new[] { Prefix_PendingOwner })!;
+            return (UInt160)PendingOwnerStorage.Get()!;
         }
 
         protected static bool IsOwner()
@@ -135,11 +130,12 @@ namespace Neo.SmartContract.Framework
 
             // A new proposal supersedes any earlier one; emit a terminal event for the dropped
             // candidate so off-chain indexers never see a pending offer left dangling.
-            UInt160? oldPending = (UInt160)Storage.Get((ByteString)new[] { Prefix_PendingOwner })!;
+            var pendingOwnerStorage = PendingOwnerStorage;
+            UInt160? oldPending = (UInt160)pendingOwnerStorage.Get()!;
             if (oldPending is not null)
                 OnOwnershipTransferCanceled(previousOwner, oldPending);
 
-            Storage.Put((ByteString)new[] { Prefix_PendingOwner }, newOwner);
+            pendingOwnerStorage.Put(newOwner);
             OnOwnershipTransferStarted(previousOwner, newOwner);
         }
 
@@ -149,14 +145,15 @@ namespace Neo.SmartContract.Framework
         /// </summary>
         public static void AcceptOwnership()
         {
-            UInt160? pendingOwner = (UInt160)Storage.Get((ByteString)new[] { Prefix_PendingOwner })!;
+            var pendingOwnerStorage = PendingOwnerStorage;
+            UInt160? pendingOwner = (UInt160)pendingOwnerStorage.Get()!;
             ExecutionEngine.Assert(pendingOwner is not null, "no pending owner");
             ExecutionEngine.Assert(pendingOwner!.IsValidAndNotZero, "no pending owner");
             ExecutionEngine.Assert(Runtime.CheckWitness(pendingOwner), "only pending owner");
 
             UInt160? previousOwner = GetOwner();
-            Storage.Put((ByteString)new[] { Prefix_Owner }, pendingOwner);
-            Storage.Delete((ByteString)new[] { Prefix_PendingOwner });
+            OwnerStorage.Put(pendingOwner);
+            pendingOwnerStorage.Delete();
             OnOwnershipTransferred(previousOwner, pendingOwner);
         }
 
@@ -168,10 +165,11 @@ namespace Neo.SmartContract.Framework
         {
             UInt160 previousOwner = GetAuthorizedOwner();
 
-            UInt160? pendingOwner = (UInt160)Storage.Get((ByteString)new[] { Prefix_PendingOwner })!;
+            var pendingOwnerStorage = PendingOwnerStorage;
+            UInt160? pendingOwner = (UInt160)pendingOwnerStorage.Get()!;
             ExecutionEngine.Assert(pendingOwner is not null, "no pending owner");
 
-            Storage.Delete((ByteString)new[] { Prefix_PendingOwner });
+            pendingOwnerStorage.Delete();
             OnOwnershipTransferCanceled(previousOwner, pendingOwner);
         }
 
@@ -183,10 +181,9 @@ namespace Neo.SmartContract.Framework
         public static void RenounceOwnership()
         {
             UInt160 previousOwner = GetAuthorizedOwner();
-
-            Storage.Delete((ByteString)new[] { Prefix_Owner });
-            Storage.Put((ByteString)new[] { Prefix_OwnerInitialized }, OwnerInitializedValue);
-            Storage.Delete((ByteString)new[] { Prefix_PendingOwner });
+            OwnerStorage.Delete();
+            OwnerInitializedStorage.Put(true);
+            PendingOwnerStorage.Delete();
             OnOwnershipTransferred(previousOwner, null);
         }
 
@@ -205,7 +202,7 @@ namespace Neo.SmartContract.Framework
         {
             if (update)
             {
-                if (ToBoolean(Storage.Get((ByteString)new[] { Prefix_OwnerInitialized })))
+                if (OwnerInitializedStorage.GetBoolean())
                     return;
 
                 ExecutionEngine.Assert(GetOwner() is null, "owner initialization state is inconsistent");
@@ -216,8 +213,8 @@ namespace Neo.SmartContract.Framework
             UInt160 initialOwner = (UInt160)data;
             ExecutionEngine.Assert(initialOwner.IsValidAndNotZero, "owner must be valid");
 
-            Storage.Put((ByteString)new[] { Prefix_Owner }, initialOwner);
-            Storage.Put((ByteString)new[] { Prefix_OwnerInitialized }, OwnerInitializedValue);
+            OwnerStorage.Put(initialOwner);
+            OwnerInitializedStorage.Put(true);
             OnOwnershipTransferred(null, initialOwner);
         }
     }

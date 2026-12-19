@@ -481,6 +481,8 @@ internal partial class MethodConvert
             {
                 string parameterName = argument.NameColon.Name.Identifier.ValueText;
                 targetParameter = symbol.Parameters.FirstOrDefault(p => p.Name == parameterName);
+                if (targetParameter is not null)
+                    positionalIndex = Math.Max(positionalIndex, targetParameter.Ordinal + 1);
             }
 
             if (targetParameter is null) continue;
@@ -925,7 +927,7 @@ internal partial class MethodConvert
             return (null, CallingConvention.Cdecl);
         }
 
-        var convert = _context.ConvertMethod(model, symbol);
+        var convert = _context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol));
         return (convert, convert._callingConvention);
     }
 
@@ -963,8 +965,8 @@ internal partial class MethodConvert
         }
 
         var convert = symbol.ReducedFrom is null
-            ? _context.ConvertMethod(model, symbol)
-            : _context.ConvertMethod(model, symbol.ReducedFrom);
+            ? _context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol))
+            : _context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol.ReducedFrom));
         return (convert, convert._callingConvention);
     }
 

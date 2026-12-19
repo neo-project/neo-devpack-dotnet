@@ -12,6 +12,7 @@
 extern alias scfx;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
 
@@ -40,8 +41,19 @@ internal partial class MethodConvert
     {
         JumpTarget falseTarget = new();
         JumpTarget endTarget = new();
-        ConvertExpression(model, expression.Condition);
-        Jump(OpCode.JMPIFNOT_L, falseTarget);
+        if (TryProcessZeroOrFalseCondition(model, expression.Condition, SyntaxKind.EqualsExpression))
+        {
+            Jump(OpCode.JMPIF_L, falseTarget);
+        }
+        else if (TryProcessZeroOrFalseCondition(model, expression.Condition, SyntaxKind.NotEqualsExpression))
+        {
+            Jump(OpCode.JMPIFNOT_L, falseTarget);
+        }
+        else
+        {
+            ConvertExpression(model, expression.Condition);
+            Jump(OpCode.JMPIFNOT_L, falseTarget);
+        }
         ConvertExpression(model, expression.WhenTrue);
         Jump(OpCode.JMP_L, endTarget);
         falseTarget.Instruction = AddInstruction(OpCode.NOP);

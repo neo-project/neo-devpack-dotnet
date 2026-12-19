@@ -495,6 +495,38 @@ namespace Neo.SmartContract.Framework.UnitTests.TestClasses
 
         public static void PutRawKey(ByteString key, ByteString value) => Storage.Put(key, value);
 
+        public static ByteString? ReadAndDeletePrefix(ByteString prefix)
+        {
+            var map = new LocalStorageMap(prefix);
+            var value = map.Get();
+            map.Delete();
+            return value;
+        }
+
+        public static ByteString? RoundTripPrefix(ByteString prefix, ByteString value, bool writePrefix)
+        {
+            var map = new LocalStorageMap(prefix);
+            if (writePrefix)
+            {
+                map.Put(value);
+                return map.Get(ByteString.Empty);
+            }
+            map.Put(ByteString.Empty, value);
+            return map.Get();
+        }
+
+        public static bool RoundTripMarker(ByteString prefix, bool value, bool writePrefix)
+        {
+            var map = new LocalStorageMap(prefix);
+            if (writePrefix)
+            {
+                map.Put(value);
+                return map.GetBoolean(ByteString.Empty);
+            }
+            map.Put(ByteString.Empty, value);
+            return map.GetBoolean();
+        }
+
         public static ByteString? ReadConstantOneByteKey(bool local)
             => local ? Storage.Get(0xFF) : Storage.Get(Storage.CurrentReadOnlyContext, 0xFF);
 

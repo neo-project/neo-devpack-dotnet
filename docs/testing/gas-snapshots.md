@@ -220,10 +220,13 @@ native contract update, whose GAS includes the size-dependent update fee. Use an
 framework test run to verify this baseline in `Verify` mode.
 
 `Storage.Get`, `Put`, and `Delete` accept a `byte` key for both local and explicit contexts.
-These overloads pass a one-byte buffer directly to the syscall. For hot paths with constant
-keys, such as `Ownable2Step`, casting a constant byte-array initializer to `ByteString`
-lets the compiler emit a literal (`PUSHDATA1`) instead. Aggressive inlining removes the
-wrapper call but does not currently propagate the constant into its array initializer.
+These overloads use a one-byte buffer for every key, including `00` and `80`–`FF`.
+
+`Ownable2Step` uses `LocalStorageMap` for the owner (`FD`), pending owner (`FC`) and
+initialization flag (`FB`). `Get()`, `GetBoolean()`, `Put(value)` and `Delete()` use the
+exact prefix without concatenating `ByteString.Empty`. Deleting that entry leaves keys
+with a suffix intact. Transfer, cancellation and renunciation reuse the authorized owner
+for notifications instead of reading `FD` again.
 
 A GAS increase is accepted by committing the regenerated baseline; reviewers see it in the diff and in the
 PR summary.

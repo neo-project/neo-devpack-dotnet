@@ -301,6 +301,36 @@ namespace Neo.SmartContract.Framework.UnitTests.Services
         }
 
         [TestMethod]
+        public void DeletePrefixOnly_PreservesEntriesWithSuffix()
+        {
+            byte[] prefix = [0x80, 0x00];
+            byte[] child = [0x80, 0x00, 0x01];
+            byte[] original = [0x11];
+            byte[] other = [0x22];
+            Contract.PutRawKey(prefix, original);
+            Contract.PutRawKey(child, other);
+
+            CollectionAssert.AreEqual(original, Contract.ReadAndDeletePrefix(prefix));
+            Assert.IsNull(Contract.ReadRawKey(prefix));
+            CollectionAssert.AreEqual(other, Contract.ReadRawKey(child));
+        }
+
+        [TestMethod]
+        public void ExactPrefix_InteroperatesWithEmptySuffix()
+        {
+            byte[] prefix = [0x80, 0x00];
+            byte[] first = [0x11, 0xFF];
+            byte[] second = [0x22];
+            CollectionAssert.AreEqual(first, Contract.RoundTripPrefix(prefix, first, true));
+            CollectionAssert.AreEqual(second, Contract.RoundTripPrefix(prefix, second, false));
+            Assert.IsTrue(Contract.RoundTripMarker(prefix, true, true));
+            CollectionAssert.AreEqual(new byte[] { 1 }, Contract.ReadRawKey(prefix));
+            Assert.IsFalse(Contract.RoundTripMarker(prefix, false, false));
+            Assert.IsTrue(Contract.RoundTripMarker(prefix, true, false));
+            Assert.IsFalse(Contract.RoundTripMarker(prefix, false, true));
+        }
+
+        [TestMethod]
         public void Test_OneByteKey()
         {
             var value = new byte[] { 0x04, 0x05, 0x06 };
