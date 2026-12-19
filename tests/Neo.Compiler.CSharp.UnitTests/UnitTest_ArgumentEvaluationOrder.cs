@@ -14,6 +14,105 @@ public class UnitTest_ArgumentEvaluationOrder
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void IntegralConversionsToBigIntegerAvoidStackSwap(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Combine(int first, int second) => Two(first, second);
+                private static BigInteger Two(BigInteger first, BigInteger second) => first * 10 + second;
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+        Assert.IsFalse(context.CreateExecutable().Script.EnumerateInstructions()
+            .Any(pair => pair.instruction.OpCode == OpCode.SWAP));
+        var contract = new TestEngine(true).Deploy<BigIntegerConversionContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(12), contract.Combine(1, 2));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void InstanceReceiverEvaluatesBeforeConversionsAndOperators(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class Contract : SmartContract
+            {
+                private static Box _current = new Box(1);
+
+                public class Box
+                {
+                    private readonly int _id;
+                    public Box(int id) { _id = id; }
+                    public int Take(Amount amount) => _id * 100 + amount.Value;
+                }
+
+                public class Amount
+                {
+                    public int Value;
+
+                    public static implicit operator Amount(int value)
+                    {
+                        _current = new Box(2);
+                        return new Amount { Value = value };
+                    }
+
+                    public static Amount operator +(Amount left, Amount right)
+                    {
+                        _current = new Box(2);
+                        return new Amount { Value = left.Value + right.Value };
+                    }
+                }
+
+                public static int Conversion()
+                {
+                    _current = new Box(1);
+                    return _current.Take(5);
+                }
+
+                public static int Operator()
+                {
+                    _current = new Box(1);
+                    Amount amount = new Amount { Value = 3 };
+                    return _current.Take(amount + amount);
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<ReceiverConversionOrderContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(105), contract.Conversion());
+        Assert.AreEqual(new BigInteger(106), contract.Operator());
+    }
+
+    public abstract class BigIntegerConversionContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("combine")] public abstract BigInteger? Combine(BigInteger first, BigInteger second);
+    }
+
+    public abstract class ReceiverConversionOrderContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("conversion")] public abstract BigInteger? Conversion();
+        [DisplayName("operator")] public abstract BigInteger? Operator();
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void NoOpConversionsAvoidStackSwap(CompilationOptions.OptimizationType optimization)
     {
         const string source = """

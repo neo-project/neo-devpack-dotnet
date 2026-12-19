@@ -817,6 +817,12 @@ internal partial class MethodConvert
 
     private static bool IsNoOpConversion(IMethodSymbol conversion)
     {
+        // Integral values already use the VM Integer type. Widening to BigInteger
+        // emits no instructions, unlike explicit, range-checked narrowing conversions.
+        if (conversion.Name == "op_Implicit" &&
+            conversion.ContainingType.ToDisplayString() == "System.Numerics.BigInteger")
+            return true;
+
         // The conversion itself emits no instructions. The operand is still checked
         // for observable effects while traversing its syntax nodes.
         return conversion.IsExtern && conversion.GetAttributes().Any(attribute =>
