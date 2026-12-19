@@ -98,9 +98,7 @@ internal partial class MethodConvert
 
         // A delegate is currently just a code pointer. It cannot carry the values
         // from the activation that created it when it leaves that activation.
-        SyntaxNode value = expression;
-        while (value.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-            value = value.Parent;
+        SyntaxNode value = FollowForwardedCapture(model, expression);
 
         ISymbol? local = value.Parent switch
         {
@@ -127,7 +125,7 @@ internal partial class MethodConvert
             return;
         }
 
-        if (value.Parent is InvocationExpressionSyntax invocationExpression && invocationExpression.Expression == value)
+        if (IsLocalDelegateUse(model, value))
             return;
 
         // A local collection can retain the delegate. Reject it when the
@@ -159,6 +157,45 @@ internal partial class MethodConvert
         throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
             "A captured lambda cannot escape its creating method. Pass captured values as explicit parameters.");
     }
+
+    private static bool IsLocalDelegateUse(SemanticModel model, SyntaxNode value)
+    {
+        if (value.Parent is InvocationExpressionSyntax invocationExpression && invocationExpression.Expression == value)
+            return true;
+
+        if (value is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax))
+            return false;
+
+        if (value.Parent is MemberAccessExpressionSyntax
+            {
+                Expression: var receiver,
+                Parent: InvocationExpressionSyntax invoke
+            } member &&
+            receiver == value &&
+            invoke.Expression == member &&
+            model.GetSymbolInfo(member).Symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
+            return true;
+
+        if (value.Parent is IsPatternExpressionSyntax isPattern &&
+            isPattern.Expression == value &&
+            IsNullPattern(isPattern.Pattern))
+            return true;
+
+        if (value.Parent is BinaryExpressionSyntax binary &&
+            (binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression)) &&
+            ((binary.Left == value && binary.Right.IsKind(SyntaxKind.NullLiteralExpression)) ||
+             (binary.Right == value && binary.Left.IsKind(SyntaxKind.NullLiteralExpression))))
+            return true;
+
+        return false;
+    }
+
+    private static bool IsNullPattern(PatternSyntax pattern) => pattern switch
+    {
+        ConstantPatternSyntax { Expression: var expr } => expr.IsKind(SyntaxKind.NullLiteralExpression),
+        UnaryPatternSyntax { Pattern: var inner } unary when unary.OperatorToken.IsKind(SyntaxKind.NotKeyword) => IsNullPattern(inner),
+        _ => false
+    };
 
     private static bool CanCallMethod(SemanticModel model, IMethodSymbol current, IMethodSymbol target,
         HashSet<IMethodSymbol> visited)
