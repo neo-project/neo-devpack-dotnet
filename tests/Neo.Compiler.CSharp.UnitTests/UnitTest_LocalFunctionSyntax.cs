@@ -29,6 +29,7 @@ public class UnitTest_LocalFunctionSyntax
     {
         var source = """
             using Neo.SmartContract.Framework;
+            using System;
             using System.ComponentModel;
 
             public class Contract : SmartContract
@@ -96,6 +97,35 @@ public class UnitTest_LocalFunctionSyntax
                         return CheckedAdd(a, b);
                     }
                 }
+
+                [DisplayName("ForwardCallAndRefOut")]
+                public static int ForwardCallAndRefOut(int value)
+                {
+                    int current = value;
+                    Increment(ref current);
+                    if (TryDouble(current, out int doubled))
+                        return doubled;
+                    return -1;
+
+                    void Increment(ref int x) => x++;
+
+                    static bool TryDouble(int input, out int output)
+                    {
+                        output = input * 2;
+                        return input >= 0;
+                    }
+                }
+
+                [DisplayName("NestedLambdaCapturingLocalFunctionParam")]
+                public static int NestedLambdaCapturingLocalFunctionParam(int value)
+                {
+                    int Apply(int baseValue)
+                    {
+                        Func<int, int> adder = delta => baseValue + delta;
+                        return adder(3);
+                    }
+                    return Apply(value);
+                }
             }
             """;
 
@@ -113,40 +143,104 @@ public class UnitTest_LocalFunctionSyntax
         Assert.AreEqual(new BigInteger(42), contract.UnusedLocalFunction());
         Assert.AreEqual(new BigInteger(19), contract.NonCapturingInInstanceMethod(4));
         Assert.AreEqual(new BigInteger(11), contract.CheckedOverflow(5, 6));
+        Assert.AreEqual(new BigInteger(12), contract.ForwardCallAndRefOut(5));
+        Assert.AreEqual(new BigInteger(10), contract.NestedLambdaCapturingLocalFunctionParam(7));
     }
 
     [TestMethod]
-    public void UnsupportedLocalFunctions_AreRejected()
+    public void UnsupportedLocalFunctions_AreRejectedByAnalyzerAndCompiler()
     {
-        Helper.AssertClassCompilationFails(@"
-public static int CapturesLocal(int x)
-{
-    int Add(int y) => x + y;
-    return Add(1);
-}", "Capturing a parameter must be rejected.");
+        AssertRejectedByBoth("""
+            public static int CapturesLocal(int x)
+            {
+                int Add(int y) => x + y;
+                return Add(1);
+            }
+            """, "capture enclosing variables");
 
-        Helper.AssertClassCompilationFails(@"
-private int _offset = 3;
-public int CapturesThis(int x)
-{
-    int Add(int y) => y + _offset;
-    return Add(x);
-}", "Capturing 'this' must be rejected.");
+        AssertRejectedByBoth("""
+            public static int ForwardCallCapturesLocal(int x)
+            {
+                return Add(1);
+                int Add(int y) => x + y;
+            }
+            """, "capture enclosing variables");
 
-        Helper.AssertClassCompilationFails(@"
-public static int Generic(int x)
-{
-    T Identity<T>(T value) => value;
-    return Identity(x);
-}", "Generic local functions must be rejected.");
+        AssertRejectedByBoth("""
+            public static int WriteOnlyCapture()
+            {
+                int x = 0;
+                void Set() { x = 5; }
+                Set();
+                return x;
+            }
+            """, "capture enclosing variables");
 
-        Helper.AssertClassCompilationFails(@"
-public static int RefReturn(int x)
-{
-    ref int Select(ref int value) => ref value;
-    ref int alias = ref Select(ref x);
-    return alias;
-}", "Ref-returning local functions must be rejected.");
+        AssertRejectedByBoth("""
+            private int _offset = 3;
+            public int CapturesThis(int x)
+            {
+                int Add(int y) => y + _offset;
+                return Add(x);
+            }
+            """, "capture enclosing variables");
+
+        AssertRejectedByBoth("""
+            public static int Generic(int x)
+            {
+                T Identity<T>(T value) => value;
+                return Identity(x);
+            }
+            """, "Generic local functions are not supported");
+
+        AssertRejectedByBoth("""
+            private static T Echo<T>(T value)
+            {
+                static T Wrap(T input) => input;
+                return Wrap(value);
+            }
+            public static int CallGeneric(int x) => Echo(x);
+            """, "Local functions inside generic methods are not supported");
+
+        AssertRejectedByBoth("""
+            public static int RefReturn(int x)
+            {
+                ref int Select(ref int value) => ref value;
+                ref int alias = ref Select(ref x);
+                return alias;
+            }
+            """, "returning by reference are not supported");
+
+        AssertRejectedByBoth("""
+            public static int AsyncLocal()
+            {
+                static async System.Threading.Tasks.Task Work()
+                {
+                    await System.Threading.Tasks.Task.CompletedTask;
+                }
+                _ = Work();
+                return 0;
+            }
+            """, "Async local functions are not supported");
+    }
+
+    private static void AssertRejectedByBoth(string classMembers, string expectedCompilerMessage)
+    {
+        Helper.AssertClassCompilationFails(classMembers, expectedCompilerMessage);
+
+        var source = $$"""
+            using Neo.SmartContract.Framework;
+
+            public class Contract : SmartContract
+            {
+                {{classMembers}}
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsFalse(context.Success, $"Expected compiler to reject:\n{classMembers}");
+        var diagnostics = string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString()));
+        StringAssert.Contains(diagnostics, expectedCompilerMessage);
     }
 
     public abstract class LocalFunctionContract(SmartContractInitialize initialize)
@@ -158,5 +252,7 @@ public static int RefReturn(int x)
         public abstract BigInteger? UnusedLocalFunction();
         public abstract BigInteger? NonCapturingInInstanceMethod(BigInteger? value);
         public abstract BigInteger? CheckedOverflow(BigInteger? a, BigInteger? b);
+        public abstract BigInteger? ForwardCallAndRefOut(BigInteger? value);
+        public abstract BigInteger? NestedLambdaCapturingLocalFunctionParam(BigInteger? value);
     }
 }

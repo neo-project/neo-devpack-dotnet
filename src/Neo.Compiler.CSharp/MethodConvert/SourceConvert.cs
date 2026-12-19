@@ -253,6 +253,7 @@ internal partial class MethodConvert
                 }
                 break;
             case LocalFunctionStatementSyntax syntax:
+                ValidateLocalFunctionStatement(model, syntax);
                 if (syntax.Body is not null)
                 {
                     ConvertStatement(model, syntax.Body);

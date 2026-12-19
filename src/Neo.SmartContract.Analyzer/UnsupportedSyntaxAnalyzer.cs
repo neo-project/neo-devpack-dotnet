@@ -248,18 +248,9 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         if (context.SemanticModel.GetDeclaredSymbol(localFunction, context.CancellationToken) is not IMethodSymbol methodSymbol)
             return;
 
-        if (methodSymbol.ReturnsByRef || methodSymbol.ReturnsByRefReadonly)
-        {
-            context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
-            return;
-        }
-
-        SyntaxNode? body = (SyntaxNode?)localFunction.Body ?? localFunction.ExpressionBody?.Expression;
-        if (body is null)
-            return;
-
-        var dataFlow = context.SemanticModel.AnalyzeDataFlow(body);
-        if (!dataFlow.Succeeded)
+        if (IsContainedInGenericMethod(methodSymbol) ||
+            methodSymbol.ReturnsByRef ||
+            methodSymbol.ReturnsByRefReadonly)
         {
             context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
             return;
@@ -268,11 +259,34 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         if (localFunction.Modifiers.Any(SyntaxKind.StaticKeyword))
             return;
 
-        if (dataFlow.Captured.Any(symbol => !IsDeclaredInLocalFunction(symbol, methodSymbol)) ||
-            dataFlow.DataFlowsIn.Any(symbol => !IsDeclaredInLocalFunction(symbol, methodSymbol)))
+        SyntaxNode? body = (SyntaxNode?)localFunction.Body ?? localFunction.ExpressionBody?.Expression;
+        if (body is null)
+            return;
+
+        var dataFlow = context.SemanticModel.AnalyzeDataFlow(body);
+        if (!dataFlow.Succeeded || CapturesEnclosingState(dataFlow, methodSymbol))
         {
             context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
         }
+    }
+
+    private static bool IsContainedInGenericMethod(IMethodSymbol localFunctionSymbol)
+    {
+        for (ISymbol? current = localFunctionSymbol.ContainingSymbol; current is IMethodSymbol method; current = method.ContainingSymbol)
+        {
+            if (method.IsGenericMethod)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool CapturesEnclosingState(DataFlowAnalysis dataFlow, IMethodSymbol localFunctionSymbol)
+    {
+        return dataFlow.ReadInside.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+            || dataFlow.WrittenInside.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+            || dataFlow.Captured.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+            || dataFlow.UnsafeAddressTaken.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol));
     }
 
     private static bool IsDeclaredInLocalFunction(ISymbol symbol, IMethodSymbol localFunctionSymbol)

@@ -198,25 +198,43 @@ namespace Neo.Compiler
             if (model.GetDeclaredSymbol(syntax) is not IMethodSymbol methodSymbol)
                 return;
 
+            if (IsContainedInGenericMethod(methodSymbol))
+                throw CompilationException.UnsupportedSyntax(syntax, "Local functions inside generic methods are not supported. Move the function to a class-level method.");
+
             if (methodSymbol.ReturnsByRef || methodSymbol.ReturnsByRefReadonly)
                 throw CompilationException.UnsupportedSyntax(syntax, "Local functions returning by reference are not supported.");
+
+            if (syntax.Modifiers.Any(SyntaxKind.StaticKeyword))
+                return;
 
             SyntaxNode? body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody?.Expression;
             if (body is null)
                 return;
 
             DataFlowAnalysis dataFlow = model.AnalyzeDataFlow(body);
-            if (!dataFlow.Succeeded)
-                throw CompilationException.UnsupportedSyntax(syntax, "Unable to verify captures for local function. Move the function to a class-level method.");
-
-            if (syntax.Modifiers.Any(SyntaxKind.StaticKeyword))
-                return;
-
-            if (dataFlow.Captured.Any(symbol => !IsDeclaredInLocalFunction(symbol, methodSymbol)) ||
-                dataFlow.DataFlowsIn.Any(symbol => !IsDeclaredInLocalFunction(symbol, methodSymbol)))
+            if (!dataFlow.Succeeded || CapturesEnclosingState(dataFlow, methodSymbol))
             {
                 throw CompilationException.UnsupportedSyntax(syntax, "Local functions that capture enclosing variables, parameters, or 'this' are not supported. Mark the local function 'static' and pass values as parameters.");
             }
+        }
+
+        private static bool IsContainedInGenericMethod(IMethodSymbol localFunctionSymbol)
+        {
+            for (ISymbol? current = localFunctionSymbol.ContainingSymbol; current is IMethodSymbol method; current = method.ContainingSymbol)
+            {
+                if (method.IsGenericMethod)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool CapturesEnclosingState(DataFlowAnalysis dataFlow, IMethodSymbol localFunctionSymbol)
+        {
+            return dataFlow.ReadInside.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+                || dataFlow.WrittenInside.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+                || dataFlow.Captured.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+                || dataFlow.UnsafeAddressTaken.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol));
         }
 
         private static bool IsDeclaredInLocalFunction(ISymbol symbol, IMethodSymbol localFunctionSymbol)

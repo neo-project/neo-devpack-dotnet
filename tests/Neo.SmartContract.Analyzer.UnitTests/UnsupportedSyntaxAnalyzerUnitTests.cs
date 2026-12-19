@@ -310,6 +310,74 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
+    public async Task WriteOnlyCapturingLocalFunction_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       int Outer()
+                       {
+                           int value = 0;
+                           {|#0:void Set()
+                           {
+                               value = 5;
+                           }|}
+                           Set();
+                           return value;
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task LocalFunctionInGenericMethod_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       T Echo<T>(T value)
+                       {
+                           {|#0:static T Wrap(T input) => input;|}
+                           return Wrap(value);
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task AsyncLocalFunction_IsFlagged()
+    {
+        var test = """
+                   using System.Threading.Tasks;
+
+                   class Test
+                   {
+                       void Outer()
+                       {
+                           {|#0:static async Task Work()
+                           {
+                               await Task.CompletedTask;
+                           }|}
+                           _ = Work();
+                       }
+                   }
+                   """;
+
+        var expected = new[]
+        {
+            VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0),
+            VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.AwaitExpressionRuleId).WithSpan(9, 13, 9, 37)
+        };
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
     public async Task AwaitUsing_IsFlagged()
     {
         var test = """
