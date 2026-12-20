@@ -68,6 +68,139 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(timeParity == 0 ? 1 : 2), contract.Get());
     }
 
+    [TestMethod]
+    public void UnreferencedSideEffectingStaticInitializersExecuteInBaseToDerivedOrder()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public abstract class BaseContract : SmartContract
+            {
+                private static readonly int s_baseBoot = Record(10);
+
+                protected static int Record(int step)
+                {
+                    BigInteger current = (BigInteger)Storage.Get(Storage.CurrentContext, "trace");
+                    BigInteger next = current * 100 + step;
+                    Storage.Put(Storage.CurrentContext, "trace", next);
+                    return (int)next;
+                }
+            }
+
+            public class Contract : BaseContract
+            {
+                private static readonly int s_derivedBoot = Record(20);
+                private static int BootProperty { get; } = Record(30);
+
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "trace");
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // _initialize runs on every call; a single Get() invocation runs base (10), derived (20), and auto-property (30).
+        Assert.AreEqual(new BigInteger(102030), contract.Get());
+    }
+
+    [TestMethod]
+    public void StaticFieldsReferencedOnlyInsideStaticConstructorAreInitializedBeforeBody()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                public static readonly int Seed = 40;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static readonly int LocalOffset = 2;
+
+                static Contract()
+                {
+                    Storage.Put(Storage.CurrentContext, "boot", Helper.Seed + LocalOffset);
+                }
+
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "boot");
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(42), contract.Get());
+    }
+
+    [TestMethod]
+    public void MultiContractCompilationIsolatesUnreferencedStaticInitializersPerContract()
+    {
+        string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");
+        System.IO.File.WriteAllText(tempFile, """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public class ContractClean : SmartContract
+            {
+                private static readonly int s_pureUnused = 7;
+
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+
+            public class ContractSideEffect : SmartContract
+            {
+                private static readonly int s_boot = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+            """);
+
+        try
+        {
+            var references = TestHelper.CompilerReferences.Value;
+            var contexts = new CompilationEngine(TestHelper.CreateDefaultOptions())
+                .Compile([tempFile], references.All, references.Framework);
+            Assert.AreEqual(2, contexts.Count);
+
+            var cleanContext = System.Linq.Enumerable.Single(contexts, c => c.ContractName == "ContractClean");
+            var sideEffectContext = System.Linq.Enumerable.Single(contexts, c => c.ContractName == "ContractSideEffect");
+            Assert.IsTrue(cleanContext.Success, string.Join(Environment.NewLine, cleanContext.Diagnostics));
+            Assert.IsTrue(sideEffectContext.Success, string.Join(Environment.NewLine, sideEffectContext.Diagnostics));
+
+            var (cleanNef, cleanManifest, _) = cleanContext.CreateResults();
+            Assert.IsFalse(System.Linq.Enumerable.Any(cleanManifest.Abi.Methods, m => m.Name == "_initialize"),
+                "Pure unreferenced constant static fields and sibling contract initializers must not emit _initialize.");
+
+            var cleanEngine = new TestEngine(true);
+            var cleanContract = cleanEngine.Deploy<StaticInitializerContract>(cleanNef, cleanManifest);
+            Assert.AreEqual(BigInteger.Zero, cleanContract.Get());
+
+            var (sideNef, sideManifest, _) = sideEffectContext.CreateResults();
+            var sideEngine = new TestEngine(true);
+            var sideContract = sideEngine.Deploy<StaticInitializerContract>(sideNef, sideManifest);
+            Assert.AreEqual(new BigInteger(99), sideContract.Get());
+        }
+        finally
+        {
+            if (System.IO.File.Exists(tempFile))
+                System.IO.File.Delete(tempFile);
+        }
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

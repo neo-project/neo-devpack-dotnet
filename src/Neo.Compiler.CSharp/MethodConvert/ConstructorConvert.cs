@@ -137,9 +137,18 @@ internal partial class MethodConvert
                 staticFieldInitializationStart += vTableInitialization.Count;
             }
 
-            foreach (INamedTypeSymbol @class in _context.StaticFieldSymbols.Select(p => p.ContainingType).Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default).ToArray())
+            foreach (INamedTypeSymbol @class in _context.StaticFieldSymbols
+                .Select(p => p.ContainingType)
+                .Concat(GetTypesWithNonConstantStaticInitializers())
+                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
+                .ToArray())
             {
                 InitializeClass(@class);
+            }
+
+            if (Symbol.MethodKind == MethodKind.StaticConstructor)
+            {
+                InitializeTypesReferencedByStaticConstructor(Symbol);
             }
         }
         while (initializedAny);
@@ -168,11 +177,16 @@ internal partial class MethodConvert
         {
             // Types from metadata (string, Math, ...) have no static slots in a contract.
             if (@class.DeclaringSyntaxReferences.IsEmpty) return;
+            if (initializedClasses.Contains(@class)) return;
+
+            if (@class.BaseType is { } baseType)
+                InitializeClass(baseType);
+
             if (initializedClasses.Contains(@class) || !initializingClasses.Add(@class)) return;
 
             // Follow calls and property getters as well as direct field reads. A helper can
             // read a field in a class that has not been initialized yet.
-            foreach (IFieldSymbol field in @class.GetAllMembers().OfType<IFieldSymbol>())
+            foreach (IFieldSymbol field in @class.GetMembers().OfType<IFieldSymbol>())
             {
                 if (field.IsConst || !field.IsStatic) continue;
                 ScanFieldInitializer(field, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
@@ -182,7 +196,7 @@ internal partial class MethodConvert
             if (initializedClasses.Add(@class))
             {
                 initializedAny = true;
-                foreach (IFieldSymbol field in @class.GetAllMembers().OfType<IFieldSymbol>())
+                foreach (IFieldSymbol field in @class.GetMembers().OfType<IFieldSymbol>())
                 {
                     if (field.IsConst || !field.IsStatic) continue;
                     ProcessFieldInitializer(model, field, null, () =>
@@ -273,6 +287,78 @@ internal partial class MethodConvert
 
             if (!hasExplicitInitializer && !method.ContainingType.IsValueType)
                 ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers);
+        }
+
+        IEnumerable<INamedTypeSymbol> GetTypesWithNonConstantStaticInitializers()
+        {
+            foreach (INamedTypeSymbol candidate in _context.ConvertedMethods
+                .Select(m => m.Symbol.ContainingType)
+                .Append(_context.TargetContract)
+                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default))
+            {
+                if (candidate.DeclaringSyntaxReferences.IsEmpty) continue;
+                if (candidate.GetAllMembers().OfType<IFieldSymbol>().Any(HasNonConstantStaticInitializer))
+                    yield return candidate;
+            }
+        }
+
+        bool HasNonConstantStaticInitializer(IFieldSymbol field)
+        {
+            if (field.IsConst || !field.IsStatic) return false;
+            if (_context.GetInitialValueAttribute(field, out _) is not null) return false;
+            SyntaxNode? declaration = (field.AssociatedSymbol ?? field).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            EqualsValueClauseSyntax? initializer = declaration switch
+            {
+                VariableDeclaratorSyntax variable => variable.Initializer,
+                PropertyDeclarationSyntax property => property.Initializer,
+                _ => null
+            };
+            if (initializer is null || field.ContainingAssembly is not ISourceAssemblySymbol sourceAssembly)
+                return false;
+
+            SemanticModel initModel = sourceAssembly.Compilation.GetSemanticModel(initializer.SyntaxTree);
+            return !initModel.GetConstantValue(initializer.Value).HasValue;
+        }
+
+        void InitializeTypesReferencedByStaticConstructor(IMethodSymbol staticConstructor)
+        {
+            HashSet<ISymbol> visited = new(SymbolEqualityComparer.Default);
+            Queue<IMethodSymbol> pending = new();
+            pending.Enqueue(staticConstructor);
+            while (pending.Count > 0)
+            {
+                IMethodSymbol current = pending.Dequeue();
+                if (!visited.Add(current)) continue;
+                if (current.ContainingAssembly is not ISourceAssemblySymbol currentAssembly) continue;
+
+                foreach (SyntaxReference reference in current.DeclaringSyntaxReferences)
+                {
+                    SyntaxNode syntax = reference.GetSyntax();
+                    SemanticModel semanticModel = currentAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
+                    foreach (SyntaxNode node in syntax.DescendantNodesAndSelf())
+                    {
+                        switch (semanticModel.GetSymbolInfo(node).Symbol)
+                        {
+                            case IFieldSymbol { IsStatic: true, IsConst: false } field:
+                                InitializeClass(field.ContainingType);
+                                break;
+                            case IPropertySymbol property:
+                                if (property.IsStatic)
+                                    InitializeClass(property.ContainingType);
+                                if (property.GetMethod is not null)
+                                    pending.Enqueue(property.GetMethod);
+                                if (property.SetMethod is not null)
+                                    pending.Enqueue(property.SetMethod);
+                                break;
+                            case IMethodSymbol method:
+                                if (method.IsStatic)
+                                    InitializeClass(method.ContainingType);
+                                pending.Enqueue(method);
+                                break;
+                        }
+                    }
+                }
+            }
         }
     }
 }
