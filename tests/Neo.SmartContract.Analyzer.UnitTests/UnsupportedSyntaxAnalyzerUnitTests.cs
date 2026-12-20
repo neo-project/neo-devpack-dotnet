@@ -236,13 +236,16 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     public async Task NonCapturingLocalFunction_IsAllowed()
     {
         var test = """
+                   using System;
+
                    class Test
                    {
                        int Outer(int x)
                        {
                            int Add(int a, int b) => a + b;
                            static int Double(int v) => v * 2;
-                           return Double(Add(x, 1));
+                           Func<int, int> outerAdder = delta => x + delta;
+                           return Double(Add(x, 1)) + outerAdder(2);
                        }
                    }
                    """;
@@ -342,6 +345,24 @@ public class UnsupportedSyntaxAnalyzerUnitTests
                        {
                            {|#0:static T Wrap(T input) => input;|}
                            return Wrap(value);
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task LocalFunctionInGenericType_IsFlagged()
+    {
+        var test = """
+                   class Box<T>
+                   {
+                       T MakeDefault()
+                       {
+                           {|#0:static T Wrap() => default!;|}
+                           return Wrap();
                        }
                    }
                    """;

@@ -124,7 +124,9 @@ public class UnitTest_LocalFunctionSyntax
                         Func<int, int> adder = delta => baseValue + delta;
                         return adder(3);
                     }
-                    return Apply(value);
+                    int ExprApply(int baseValue) => ((Func<int, int>)(delta => baseValue + delta))(2);
+                    Func<int, int> outerAdder = delta => value + delta;
+                    return Apply(value) + ExprApply(value) + outerAdder(1);
                 }
             }
             """;
@@ -144,7 +146,7 @@ public class UnitTest_LocalFunctionSyntax
         Assert.AreEqual(new BigInteger(19), contract.NonCapturingInInstanceMethod(4));
         Assert.AreEqual(new BigInteger(11), contract.CheckedOverflow(5, 6));
         Assert.AreEqual(new BigInteger(12), contract.ForwardCallAndRefOut(5));
-        Assert.AreEqual(new BigInteger(10), contract.NestedLambdaCapturingLocalFunctionParam(7));
+        Assert.AreEqual(new BigInteger(27), contract.NestedLambdaCapturingLocalFunctionParam(7));
     }
 
     [TestMethod]
@@ -200,7 +202,19 @@ public class UnitTest_LocalFunctionSyntax
                 return Wrap(value);
             }
             public static int CallGeneric(int x) => Echo(x);
-            """, "Local functions inside generic methods are not supported");
+            """, "Local functions inside generic types or methods are not supported");
+
+        AssertRejectedByBoth("""
+            private class GenericBox<T>
+            {
+                public static T MakeDefault()
+                {
+                    static T Wrap() => default!;
+                    return Wrap();
+                }
+            }
+            public static int CallGenericType() => GenericBox<int>.MakeDefault();
+            """, "Local functions inside generic types or methods are not supported");
 
         AssertRejectedByBoth("""
             public static int RefReturn(int x)

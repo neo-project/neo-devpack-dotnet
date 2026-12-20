@@ -31,7 +31,7 @@ if (value is int number)
 
 Status: supported
 Scope: method
-Notes: Non-capturing local functions (including `static`, expression-bodied, block-bodied, `void`, and recursive local functions) are compiled on demand as helper methods. Local functions that capture enclosing locals, parameters, or `this`, or that are `async`, generic, declared inside a generic method, or return by reference, remain rejected (NC4042).
+Notes: Non-capturing local functions (including `static`, expression-bodied, block-bodied, `void`, and recursive local functions) are compiled on demand as helper methods. Local functions that capture enclosing locals, parameters, or `this`, or that are `async`, generic, declared inside a generic type or method, or return by reference, remain rejected (NC4042).
 ```csharp
 int Multiply(int left, int right)
 {

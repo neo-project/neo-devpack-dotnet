@@ -198,8 +198,8 @@ namespace Neo.Compiler
             if (model.GetDeclaredSymbol(syntax) is not IMethodSymbol methodSymbol)
                 return;
 
-            if (IsContainedInGenericMethod(methodSymbol))
-                throw CompilationException.UnsupportedSyntax(syntax, "Local functions inside generic methods are not supported. Move the function to a class-level method.");
+            if (IsInGenericContext(methodSymbol))
+                throw CompilationException.UnsupportedSyntax(syntax, "Local functions inside generic types or methods are not supported. Move the function to a non-generic class-level method.");
 
             if (methodSymbol.ReturnsByRef || methodSymbol.ReturnsByRefReadonly)
                 throw CompilationException.UnsupportedSyntax(syntax, "Local functions returning by reference are not supported.");
@@ -218,11 +218,11 @@ namespace Neo.Compiler
             }
         }
 
-        private static bool IsContainedInGenericMethod(IMethodSymbol localFunctionSymbol)
+        private static bool IsInGenericContext(IMethodSymbol localFunctionSymbol)
         {
-            for (ISymbol? current = localFunctionSymbol.ContainingSymbol; current is IMethodSymbol method; current = method.ContainingSymbol)
+            for (ISymbol? current = localFunctionSymbol.ContainingSymbol; current is not null; current = current.ContainingSymbol)
             {
-                if (method.IsGenericMethod)
+                if (current is IMethodSymbol { IsGenericMethod: true } or INamedTypeSymbol { IsGenericType: true })
                     return true;
             }
 
@@ -231,10 +231,13 @@ namespace Neo.Compiler
 
         private static bool CapturesEnclosingState(DataFlowAnalysis dataFlow, IMethodSymbol localFunctionSymbol)
         {
-            return dataFlow.ReadInside.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
-                || dataFlow.WrittenInside.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
-                || dataFlow.Captured.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
-                || dataFlow.UnsafeAddressTaken.Any(symbol => !IsDeclaredInLocalFunction(symbol, localFunctionSymbol));
+            foreach (ISymbol symbol in dataFlow.ReadInside.Concat(dataFlow.WrittenInside).Concat(dataFlow.CapturedInside))
+            {
+                if (!IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+                    return true;
+            }
+
+            return false;
         }
 
         private static bool IsDeclaredInLocalFunction(ISymbol symbol, IMethodSymbol localFunctionSymbol)
