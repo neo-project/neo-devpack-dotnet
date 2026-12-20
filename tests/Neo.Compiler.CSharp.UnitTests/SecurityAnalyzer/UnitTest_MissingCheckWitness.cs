@@ -717,6 +717,316 @@ public class Contract : SmartContract
             CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "branchedPredicateHelper");
         }
 
+        [TestMethod]
+        public void Test_MissingCheckWitness_HandlesEqualityNullNestedTryFinallyAndThrowingHelpers()
+        {
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Services;
+using System;
+
+public class Contract : SmartContract
+{
+    private static void RequireByThrow(UInt160 owner)
+    {
+        if (!Runtime.CheckWitness(owner))
+            throw new Exception();
+    }
+
+    private static void RequireByAssert(UInt160 owner)
+    {
+        ExecutionEngine.Assert(Runtime.CheckWitness(owner), ""unauthorized"");
+    }
+
+    public static void NullComparisonBypassWrite(UInt160 owner)
+    {
+        object ok = Runtime.CheckWitness(owner);
+        if (ok != null)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+    }
+
+    public static void NestedTryFinallyDoesNotPopOuterCatch(UInt160 owner)
+    {
+        try
+        {
+            try
+            {
+                Runtime.Log(""inner"");
+            }
+            finally
+            {
+                Runtime.Log(""cleanup"");
+            }
+
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+        }
+    }
+
+    public static void FinallyWriteOnFailedWitnessThrow(UInt160 owner)
+    {
+        try
+        {
+            try
+            {
+                if (!Runtime.CheckWitness(owner))
+                    throw new Exception();
+            }
+            finally
+            {
+                Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public static void CaughtThrowingHelperWrite(UInt160 owner)
+    {
+        try
+        {
+            RequireByThrow(owner);
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+        }
+    }
+
+    public static void CaughtAssertingHelperIsSafe(UInt160 owner)
+    {
+        try
+        {
+            RequireByAssert(owner);
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x05 }, 1);
+        }
+    }
+
+    public static void ExplicitBooleanEqualityAndHighLocalSlotSafe(UInt160 owner)
+    {
+        int a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7;
+        bool ok = Runtime.CheckWitness(owner);
+        if (ok == false)
+            return;
+        if (ok != true)
+            return;
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x06 }, a + b + c + d + e + f + g);
+    }
+
+    public static void BoolAndOrGuardVariants(UInt160 owner, bool flag)
+    {
+        bool ok = Runtime.CheckWitness(owner);
+        bool guarded = ok & flag;
+        if (guarded)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x07 }, 1);
+    }
+
+    public static void BoolOrUnguardedVariant(UInt160 owner, bool flag)
+    {
+        bool ok = Runtime.CheckWitness(owner);
+        bool unguarded = ok | flag;
+        if (unguarded)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x08 }, 1);
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "nullComparisonBypassWrite");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "nestedTryFinallyDoesNotPopOuterCatch");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "finallyWriteOnFailedWitnessThrow");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "caughtThrowingHelperWrite");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "boolOrUnguardedVariant");
+
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "caughtAssertingHelperIsSafe");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "explicitBooleanEqualityAndHighLocalSlotSafe");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "boolAndOrGuardVariants");
+        }
+
+        [TestMethod]
+        public void Test_MissingCheckWitness_BytecodeEqualityNumericAndStackPrimitives()
+        {
+            // Method 1 (vulnerable): CheckWitness != 2 (NUMNOTEQUAL against PUSH2) -> always true -> Storage.Put
+            var m1 = new List<byte>();
+            m1.Add((byte)OpCode.PUSH0);
+            m1.Add((byte)OpCode.SYSCALL);
+            m1.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Runtime_CheckWitness.Hash));
+            m1.Add((byte)OpCode.PUSH2);
+            m1.Add((byte)OpCode.NUMNOTEQUAL);
+            m1.Add((byte)OpCode.JMPIFNOT);
+            m1.Add(0x07); // skip SYSCALL Storage.Put (5 bytes) + JMP (2 bytes)
+            m1.Add((byte)OpCode.SYSCALL);
+            m1.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Storage_Put.Hash));
+            m1.Add((byte)OpCode.RET);
+
+            // Method 2 (safe): CheckWitness == 0 -> JMPEQ skips Storage.Put, exercising DUP/SWAP/OVER/TUCK/NIP/NZ/CONVERT/BOOLAND/BOOLOR/PUSHINT8
+            var m2 = new List<byte>();
+            m2.Add((byte)OpCode.PUSH0);
+            m2.Add((byte)OpCode.SYSCALL);
+            m2.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Runtime_CheckWitness.Hash));
+            m2.Add((byte)OpCode.DUP);
+            m2.Add((byte)OpCode.PUSHT);
+            m2.Add((byte)OpCode.SWAP);
+            m2.Add((byte)OpCode.OVER);
+            m2.Add((byte)OpCode.TUCK);
+            m2.Add((byte)OpCode.DROP);
+            m2.Add((byte)OpCode.NIP);
+            m2.Add((byte)OpCode.BOOLAND);
+            m2.Add((byte)OpCode.PUSHF);
+            m2.Add((byte)OpCode.BOOLOR);
+            m2.Add((byte)OpCode.NZ);
+            m2.Add((byte)OpCode.CONVERT);
+            m2.Add((byte)VM.Types.StackItemType.Boolean);
+            m2.Add((byte)OpCode.PUSHINT8);
+            m2.Add(0x00);
+            m2.Add((byte)OpCode.JMPEQ);
+            m2.Add(0x07); // jump over Storage.Put (5 bytes) + 2 = RET
+            m2.Add((byte)OpCode.SYSCALL);
+            m2.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Storage_Put.Hash));
+            m2.Add((byte)OpCode.RET);
+
+            // Method 3 (vulnerable): CheckWitness == PUSH0 with EQUAL (Boolean != Integer(0)) -> NOTEQUAL is always true -> Storage.Put
+            var m3 = new List<byte>();
+            m3.Add((byte)OpCode.PUSH0);
+            m3.Add((byte)OpCode.SYSCALL);
+            m3.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Runtime_CheckWitness.Hash));
+            m3.Add((byte)OpCode.PUSH0);
+            m3.Add((byte)OpCode.NOTEQUAL);
+            m3.Add((byte)OpCode.JMPIFNOT);
+            m3.Add(0x07);
+            m3.Add((byte)OpCode.SYSCALL);
+            m3.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Storage_Put.Hash));
+            m3.Add((byte)OpCode.RET);
+
+            int offset1 = 0;
+            int offset2 = m1.Count;
+            int offset3 = m1.Count + m2.Count;
+            var script = new List<byte>();
+            script.AddRange(m1);
+            script.AddRange(m2);
+            script.AddRange(m3);
+
+            var result = MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(
+                CreateNefFile(script.ToArray()),
+                CreateManifest(
+                    Method("numNotEqualTwoBypass", offset1),
+                    Method("jmpeqZeroSafeStackOps", offset2),
+                    Method("boolNotEqualIntZeroBypass", offset3)),
+                null);
+
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "numNotEqualTwoBypass");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "boolNotEqualIntZeroBypass");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "jmpeqZeroSafeStackOps");
+        }
+
+        [TestMethod]
+        public void Test_MissingCheckWitness_CoversNumericConstantsBoolJoinsAndAbortBranches()
+        {
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Services;
+
+public class Contract : SmartContract
+{
+    public static void DoubleNegatedBoolAndGuard(UInt160 a, UInt160 b)
+    {
+        bool na = !Runtime.CheckWitness(a);
+        bool nb = !Runtime.CheckWitness(b);
+        if (na & nb)
+            return;
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+    }
+
+    public static void DoublePositiveBoolOrGuard(UInt160 a, UInt160 b)
+    {
+        bool wa = Runtime.CheckWitness(a);
+        bool wb = Runtime.CheckWitness(b);
+        if (wa | wb)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+    }
+
+    public static void AbortOnFailedWitnessSafe(UInt160 owner)
+    {
+        if (!Runtime.CheckWitness(owner))
+            ExecutionEngine.Abort();
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+    }
+
+    public static void BoolAndWithConstantFalseSafe(UInt160 owner)
+    {
+        bool ok = Runtime.CheckWitness(owner);
+        if (ok & false)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+    }
+
+    public static void BoolOrWithConstantTrueBypass(UInt160 owner)
+    {
+        bool ok = Runtime.CheckWitness(owner);
+        if (ok | true)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x05 }, 1);
+    }
+}";
+            var sourceResult = AnalyzeSource(source);
+            CollectionAssert.DoesNotContain(sourceResult.vulnerableMethodNames.ToArray(), "doubleNegatedBoolAndGuard");
+            CollectionAssert.DoesNotContain(sourceResult.vulnerableMethodNames.ToArray(), "doublePositiveBoolOrGuard");
+            CollectionAssert.DoesNotContain(sourceResult.vulnerableMethodNames.ToArray(), "abortOnFailedWitnessSafe");
+            CollectionAssert.DoesNotContain(sourceResult.vulnerableMethodNames.ToArray(), "boolAndWithConstantFalseSafe");
+            CollectionAssert.Contains(sourceResult.vulnerableMethodNames.ToArray(), "boolOrWithConstantTrueBypass");
+
+            // Bytecode covering PUSH1/NUMEQUAL/JMPNE/PUSHM1/PUSHINT16(1)/PUSHINT32(2)/CONVERT(Integer)/stack cap
+            var m1 = new List<byte>();
+            for (int i = 0; i < 9; i++)
+                m1.Add((byte)OpCode.PUSHM1);
+            m1.Add((byte)OpCode.SYSCALL);
+            m1.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Runtime_CheckWitness.Hash));
+            m1.Add((byte)OpCode.PUSHINT16);
+            m1.AddRange(BitConverter.GetBytes((short)1));
+            m1.Add((byte)OpCode.NUMEQUAL);
+            m1.Add((byte)OpCode.PUSH1);
+            m1.Add((byte)OpCode.JMPNE);
+            m1.Add(0x07); // jump to RET when CheckWitness != 1
+            m1.Add((byte)OpCode.SYSCALL);
+            m1.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Storage_Put.Hash));
+            m1.Add((byte)OpCode.RET);
+
+            var m2 = new List<byte>();
+            m2.Add((byte)OpCode.PUSH0);
+            m2.Add((byte)OpCode.SYSCALL);
+            m2.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Runtime_CheckWitness.Hash));
+            m2.Add((byte)OpCode.CONVERT);
+            m2.Add((byte)VM.Types.StackItemType.Integer);
+            m2.Add((byte)OpCode.PUSHINT32);
+            m2.AddRange(BitConverter.GetBytes(2));
+            m2.Add((byte)OpCode.NUMEQUAL);
+            m2.Add((byte)OpCode.JMPIFNOT);
+            m2.Add(0x07);
+            m2.Add((byte)OpCode.SYSCALL);
+            m2.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Storage_Put.Hash));
+            m2.Add((byte)OpCode.RET);
+
+            var script = new List<byte>();
+            script.AddRange(m1);
+            script.AddRange(m2);
+
+            var bcResult = MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(
+                CreateNefFile(script.ToArray()),
+                CreateManifest(
+                    Method("numEqualOneJmpneSafe", 0),
+                    Method("convertIntUnknownBypass", m1.Count)),
+                null);
+
+            CollectionAssert.DoesNotContain(bcResult.vulnerableMethodNames.ToArray(), "numEqualOneJmpneSafe");
+            CollectionAssert.Contains(bcResult.vulnerableMethodNames.ToArray(), "convertIntUnknownBypass");
+        }
+
         private static MethodToken LifecycleToken(string method, CallFlags flags)
         {
             return new MethodToken
