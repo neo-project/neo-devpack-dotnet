@@ -140,6 +140,43 @@ public class UnitTest_StaticInitializerOptimization
     }
 
     [TestMethod]
+    public void StaticFieldsReferencedViaImplicitCtorInstanceInitializerInStaticConstructorAreInitialized()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class SeedProvider
+            {
+                public static readonly int BaseValue = 37;
+            }
+
+            public class Holder
+            {
+                public int Value = SeedProvider.BaseValue + 5;
+            }
+
+            public class Contract : SmartContract
+            {
+                static Contract()
+                {
+                    var holder = new Holder();
+                    Storage.Put(Storage.CurrentContext, "boot", holder.Value);
+                }
+
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "boot");
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(42), contract.Get());
+    }
+
+    [TestMethod]
     public void MultiContractCompilationIsolatesUnreferencedStaticInitializersPerContract()
     {
         string tempFile = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");

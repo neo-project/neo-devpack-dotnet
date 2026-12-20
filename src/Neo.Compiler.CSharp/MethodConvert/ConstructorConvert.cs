@@ -148,7 +148,7 @@ internal partial class MethodConvert
 
             if (Symbol.MethodKind == MethodKind.StaticConstructor)
             {
-                InitializeTypesReferencedByStaticConstructor(Symbol);
+                ScanMember(Symbol, new HashSet<ISymbol>(SymbolEqualityComparer.Default), recordReadFields: false);
             }
         }
         while (initializedAny);
@@ -208,7 +208,7 @@ internal partial class MethodConvert
             }
         }
 
-        void ScanDependencies(SyntaxNode syntax, IAssemblySymbol assembly, HashSet<ISymbol> visitedMembers)
+        void ScanDependencies(SyntaxNode syntax, IAssemblySymbol assembly, HashSet<ISymbol> visitedMembers, bool recordReadFields = true)
         {
             if (assembly is not ISourceAssemblySymbol sourceAssembly) return;
             SemanticModel semanticModel = sourceAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
@@ -217,29 +217,34 @@ internal partial class MethodConvert
                 switch (semanticModel.GetSymbolInfo(node).Symbol)
                 {
                     case IFieldSymbol { IsStatic: true, IsConst: false } field:
-                        fieldsReadDuringInitialization.Add(field);
+                        if (recordReadFields)
+                            fieldsReadDuringInitialization.Add(field);
                         InitializeClass(field.ContainingType);
                         break;
                     case IPropertySymbol property:
                         if (property.IsStatic)
                         {
-                            foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
-                                if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
-                                    fieldsReadDuringInitialization.Add(backingField);
+                            if (recordReadFields)
+                            {
+                                foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
+                                    if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
+                                        fieldsReadDuringInitialization.Add(backingField);
+                            }
                             InitializeClass(property.ContainingType);
                         }
-                        ScanMember(property.GetMethod, visitedMembers);
+                        ScanMember(property.GetMethod, visitedMembers, recordReadFields);
+                        ScanMember(property.SetMethod, visitedMembers, recordReadFields);
                         break;
                     case IMethodSymbol method:
                         if (method.IsStatic)
                             InitializeClass(method.ContainingType);
-                        ScanMember(method, visitedMembers);
+                        ScanMember(method, visitedMembers, recordReadFields);
                         break;
                 }
             }
         }
 
-        void ScanFieldInitializer(IFieldSymbol field, HashSet<ISymbol> visitedMembers)
+        void ScanFieldInitializer(IFieldSymbol field, HashSet<ISymbol> visitedMembers, bool recordReadFields = true)
         {
             if (!visitedMembers.Add(field)) return;
             SyntaxNode? declaration = (field.AssociatedSymbol ?? field).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
@@ -250,10 +255,10 @@ internal partial class MethodConvert
                 _ => null
             };
             if (initializer is not null)
-                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers);
+                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers, recordReadFields);
         }
 
-        void ScanMember(IMethodSymbol? method, HashSet<ISymbol> visitedMembers)
+        void ScanMember(IMethodSymbol? method, HashSet<ISymbol> visitedMembers, bool recordReadFields = true)
         {
             if (method is null || !visitedMembers.Add(method)) return;
             bool isConstructor = method.MethodKind == MethodKind.Constructor;
@@ -267,13 +272,13 @@ internal partial class MethodConvert
                     if (typeDeclaration.BaseList is { } baseList)
                     {
                         hasExplicitInitializer = baseList.Types.Any(p => p is PrimaryConstructorBaseTypeSyntax);
-                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers);
+                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, recordReadFields);
                     }
                 }
                 else
                 {
                     hasExplicitInitializer |= declaration is ConstructorDeclarationSyntax { Initializer: not null };
-                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers);
+                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, recordReadFields);
                 }
             }
 
@@ -283,10 +288,10 @@ internal partial class MethodConvert
             // constructor body. They can also read a static field before it is initialized.
             foreach (IFieldSymbol field in method.ContainingType.GetAllMembers().OfType<IFieldSymbol>())
                 if (!field.IsStatic)
-                    ScanFieldInitializer(field, visitedMembers);
+                    ScanFieldInitializer(field, visitedMembers, recordReadFields);
 
             if (!hasExplicitInitializer && !method.ContainingType.IsValueType)
-                ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers);
+                ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers, recordReadFields);
         }
 
         IEnumerable<INamedTypeSymbol> GetTypesWithNonConstantStaticInitializers()
@@ -318,47 +323,6 @@ internal partial class MethodConvert
 
             SemanticModel initModel = sourceAssembly.Compilation.GetSemanticModel(initializer.SyntaxTree);
             return !initModel.GetConstantValue(initializer.Value).HasValue;
-        }
-
-        void InitializeTypesReferencedByStaticConstructor(IMethodSymbol staticConstructor)
-        {
-            HashSet<ISymbol> visited = new(SymbolEqualityComparer.Default);
-            Queue<IMethodSymbol> pending = new();
-            pending.Enqueue(staticConstructor);
-            while (pending.Count > 0)
-            {
-                IMethodSymbol current = pending.Dequeue();
-                if (!visited.Add(current)) continue;
-                if (current.ContainingAssembly is not ISourceAssemblySymbol currentAssembly) continue;
-
-                foreach (SyntaxReference reference in current.DeclaringSyntaxReferences)
-                {
-                    SyntaxNode syntax = reference.GetSyntax();
-                    SemanticModel semanticModel = currentAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
-                    foreach (SyntaxNode node in syntax.DescendantNodesAndSelf())
-                    {
-                        switch (semanticModel.GetSymbolInfo(node).Symbol)
-                        {
-                            case IFieldSymbol { IsStatic: true, IsConst: false } field:
-                                InitializeClass(field.ContainingType);
-                                break;
-                            case IPropertySymbol property:
-                                if (property.IsStatic)
-                                    InitializeClass(property.ContainingType);
-                                if (property.GetMethod is not null)
-                                    pending.Enqueue(property.GetMethod);
-                                if (property.SetMethod is not null)
-                                    pending.Enqueue(property.SetMethod);
-                                break;
-                            case IMethodSymbol method:
-                                if (method.IsStatic)
-                                    InitializeClass(method.ContainingType);
-                                pending.Enqueue(method);
-                                break;
-                        }
-                    }
-                }
-            }
         }
     }
 }
