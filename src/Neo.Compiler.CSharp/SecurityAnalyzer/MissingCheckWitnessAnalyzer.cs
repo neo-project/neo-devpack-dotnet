@@ -19,12 +19,14 @@ using Neo.VM;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 
 namespace Neo.Compiler.SecurityAnalyzer
 {
     /// <summary>
-    /// Detects public methods that perform state changes on a path not dominated by a CheckWitness
-    /// call in the method or its static helper calls. Two classes of privileged sink are tracked:
+    /// Detects public methods that perform state changes on a path not guarded by a verified
+    /// CheckWitness outcome in the method or its static helper calls. Two classes of privileged
+    /// sink are tracked:
     /// <list type="bullet">
     /// <item>Persistent storage writes (<c>Storage.Put</c> / <c>Storage.Delete</c>).</item>
     /// <item>Contract-lifecycle calls (<c>ContractManagement.Update</c> / <c>Destroy</c>), which
@@ -39,7 +41,7 @@ namespace Neo.Compiler.SecurityAnalyzer
 
             /// <summary>
             /// Public methods that reach <c>ContractManagement.Update</c> or <c>Destroy</c> without
-            /// a CheckWitness call. These let any caller replace or remove the deployed contract.
+            /// a CheckWitness guard. These let any caller replace or remove the deployed contract.
             /// </summary>
             public readonly IReadOnlyList<string> unauthenticatedLifecycleMethodNames;
             public readonly JToken? debugInfo;
@@ -72,8 +74,31 @@ namespace Neo.Compiler.SecurityAnalyzer
         }
 
         /// <summary>
-        /// Analyzes the contract for public methods that write to storage
-        /// without calling CheckWitness.
+        /// Abstract lattice tracking how an evaluation-stack or local-slot value relates to a
+        /// <c>Runtime.CheckWitness</c> verification along unguarded paths:
+        /// <list type="bullet">
+        /// <item><see cref="ConstantFalse"/>: Provably false/zero (<c>ASSERT</c> always faults).</item>
+        /// <item><see cref="ConstantTrue"/>: Provably true/non-zero without requiring a witness.</item>
+        /// <item><see cref="Positive"/>: True only when a witness check succeeded.</item>
+        /// <item><see cref="Negative"/>: False only when a witness check succeeded.</item>
+        /// <item><see cref="Unknown"/>: Arbitrary value that can be true or false without a witness.</item>
+        /// </list>
+        /// </summary>
+        private enum WitnessValue : byte
+        {
+            Unset = 0,
+            ConstantFalse = 1,
+            ConstantTrue = 2,
+            Positive = 3,
+            Negative = 4,
+            Unknown = 5,
+        }
+
+        private const int MaxTrackedStackDepth = 8;
+
+        /// <summary>
+        /// Analyzes the contract for public methods that write to storage or invoke contract
+        /// lifecycle operations on a path where <c>CheckWitness</c> is absent, ignored, or inverted.
         /// </summary>
         /// <param name="nef">Nef file</param>
         /// <param name="manifest">Manifest</param>
@@ -138,11 +163,12 @@ namespace Neo.Compiler.SecurityAnalyzer
                 .Where(offset => contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(offset, out BasicBlock? block)
                     && block.branchType == BranchType.OK)
                 .ToHashSet();
-            HashSet<int> witnessGuaranteedMethods = FindWitnessGuaranteedMethods(
-                sortedOffsets,
-                contractInBasicBlocks,
-                normallyReturningMethods,
-                checkWitnessAddresses);
+            (HashSet<int> witnessGuaranteedMethods, Dictionary<int, WitnessValue> witnessPredicateMethods) =
+                FindWitnessHelperSummaries(
+                    sortedOffsets,
+                    contractInBasicBlocks,
+                    normallyReturningMethods,
+                    checkWitnessAddresses);
             Dictionary<int, MethodAnalysisResult> methodResults =
                 methodStartOffsets.ToDictionary(offset => offset, _ => default(MethodAnalysisResult));
 
@@ -160,6 +186,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                         contractInBasicBlocks,
                         methodResults,
                         witnessGuaranteedMethods,
+                        witnessPredicateMethods,
                         storageWriteAddresses,
                         lifecycleCallAddresses,
                         checkWitnessAddresses);
@@ -197,26 +224,29 @@ namespace Neo.Compiler.SecurityAnalyzer
             return new MissingCheckWitnessVulnerability(vulnerableMethods, unauthenticatedLifecycleMethods, debugInfo);
         }
 
-        private static HashSet<int> FindWitnessGuaranteedMethods(
+        private static (HashSet<int> GuaranteedMethods, Dictionary<int, WitnessValue> PredicateMethods) FindWitnessHelperSummaries(
             int[] sortedOffsets,
             ContractInBasicBlocks contractInBasicBlocks,
             HashSet<int> normallyReturningMethods,
             HashSet<int> checkWitnessAddresses)
         {
             HashSet<int> witnessGuaranteedMethods = new();
+            Dictionary<int, WitnessValue> witnessPredicateMethods = new();
             Dictionary<int, MethodAnalysisResult> noMethodResults = new();
             HashSet<int> noSinkAddresses = new();
 
-            // Start with no trusted helpers. A method becomes trusted only after every normal
-            // return path is proven to cross a direct or already-proven witness check.
+            // Start with no trusted helpers. In each iteration:
+            // 1. A method becomes witness-guaranteed if every normal return path is dominated by an
+            //    enforced witness check (ASSERT or a guarding branch).
+            // 2. A non-guaranteed method becomes a witness predicate if every unguarded normal return
+            //    leaves a Positive or Negative witness boolean on top of the evaluation stack.
             bool changed;
             do
             {
                 changed = false;
                 foreach (int methodStart in sortedOffsets)
                 {
-                    if (!normallyReturningMethods.Contains(methodStart)
-                        || witnessGuaranteedMethods.Contains(methodStart))
+                    if (!normallyReturningMethods.Contains(methodStart))
                         continue;
 
                     MethodAnalysisResult result = AnalyzeMethod(
@@ -225,19 +255,39 @@ namespace Neo.Compiler.SecurityAnalyzer
                         contractInBasicBlocks,
                         noMethodResults,
                         witnessGuaranteedMethods,
+                        witnessPredicateMethods,
                         noSinkAddresses,
                         noSinkAddresses,
                         checkWitnessAddresses);
+
                     if (!result.ReturnsWithoutWitness)
                     {
-                        witnessGuaranteedMethods.Add(methodStart);
+                        if (witnessGuaranteedMethods.Add(methodStart))
+                        {
+                            witnessPredicateMethods.Remove(methodStart);
+                            changed = true;
+                        }
+                        continue;
+                    }
+
+                    if (result.ReturnedWitnessValue is WitnessValue.Positive or WitnessValue.Negative)
+                    {
+                        if (!witnessPredicateMethods.TryGetValue(methodStart, out WitnessValue existing)
+                            || existing != result.ReturnedWitnessValue)
+                        {
+                            witnessPredicateMethods[methodStart] = result.ReturnedWitnessValue;
+                            changed = true;
+                        }
+                    }
+                    else if (witnessPredicateMethods.Remove(methodStart))
+                    {
                         changed = true;
                     }
                 }
             }
             while (changed);
 
-            return witnessGuaranteedMethods;
+            return (witnessGuaranteedMethods, witnessPredicateMethods);
         }
 
         private static MethodAnalysisResult AnalyzeMethod(
@@ -246,6 +296,7 @@ namespace Neo.Compiler.SecurityAnalyzer
             ContractInBasicBlocks contractInBasicBlocks,
             IReadOnlyDictionary<int, MethodAnalysisResult> methodResults,
             HashSet<int> witnessGuaranteedMethods,
+            IReadOnlyDictionary<int, WitnessValue> witnessPredicateMethods,
             HashSet<int> storageWriteAddresses,
             HashSet<int> lifecycleCallAddresses,
             HashSet<int> checkWitnessAddresses)
@@ -256,16 +307,29 @@ namespace Neo.Compiler.SecurityAnalyzer
             bool hasUnguardedStorageWrite = false;
             bool hasUnguardedLifecycleCall = false;
             bool returnsWithoutWitness = false;
-            HashSet<BasicBlock> reachableWithoutWitness = new() { entryBlock };
-            Queue<BasicBlock> pendingBlocks = new(reachableWithoutWitness);
+            WitnessValue returnedWitnessValue = WitnessValue.Unset;
+
+            Dictionary<BasicBlock, BlockEntryState> blockStates = new();
+            Queue<BasicBlock> pendingBlocks = new();
+            EnqueueBlock(entryBlock, BlockEntryState.Initial, methodStart, methodEnd, blockStates, pendingBlocks);
 
             while (pendingBlocks.Count > 0)
             {
                 BasicBlock block = pendingBlocks.Dequeue();
-                bool remainsUnguarded = true;
+                BlockEntryState entryState = blockStates[block];
+                List<WitnessValue> stack = entryState.CloneStack();
+                Dictionary<byte, WitnessValue> locals = entryState.CloneLocals();
+                List<int> activeCatchTargets = entryState.CloneCatchTargets();
+
+                bool terminatedOrGuarded = false;
+                bool handledTerminator = false;
                 int addr = block.startAddr;
-                foreach (VM.Instruction instruction in block.instructions)
+
+                for (int idx = 0; idx < block.instructions.Count; idx++)
                 {
+                    VM.Instruction instruction = block.instructions[idx];
+                    OpCode opCode = instruction.OpCode;
+
                     if (storageWriteAddresses.Contains(addr))
                         hasUnguardedStorageWrite = true;
                     if (lifecycleCallAddresses.Contains(addr))
@@ -273,11 +337,13 @@ namespace Neo.Compiler.SecurityAnalyzer
 
                     if (checkWitnessAddresses.Contains(addr))
                     {
-                        remainsUnguarded = false;
-                        break;
+                        PopValue(stack); // scriptHash / ECPoint operand
+                        PushValue(stack, WitnessValue.Positive);
+                        addr += instruction.Size;
+                        continue;
                     }
 
-                    if (instruction.OpCode == OpCode.CALL || instruction.OpCode == OpCode.CALL_L)
+                    if (opCode is OpCode.CALL or OpCode.CALL_L)
                     {
                         int target = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
                         if (methodResults.TryGetValue(target, out MethodAnalysisResult calledMethodResult))
@@ -288,35 +354,601 @@ namespace Neo.Compiler.SecurityAnalyzer
 
                         if (witnessGuaranteedMethods.Contains(target))
                         {
-                            remainsUnguarded = false;
+                            terminatedOrGuarded = true;
                             break;
                         }
+
+                        stack.Clear();
+                        if (witnessPredicateMethods.TryGetValue(target, out WitnessValue predicateValue))
+                            PushValue(stack, predicateValue);
+                        else
+                            PushValue(stack, WitnessValue.Unknown);
+
+                        addr += instruction.Size;
+                        continue;
                     }
 
-                    if (instruction.OpCode == OpCode.RET)
-                        returnsWithoutWitness = true;
+                    switch (opCode)
+                    {
+                        case OpCode.NOP:
+                            break;
+
+                        case OpCode.INITSLOT:
+                        case OpCode.INITSSLOT:
+                            break;
+
+                        case OpCode.ASSERT:
+                            {
+                                WitnessValue condition = PopValue(stack);
+                                if (IsGuaranteedFalseWithoutWitness(condition))
+                                {
+                                    terminatedOrGuarded = true;
+                                }
+                                break;
+                            }
+
+                        case OpCode.ASSERTMSG:
+                            {
+                                PopValue(stack); // message
+                                WitnessValue condition = PopValue(stack);
+                                if (IsGuaranteedFalseWithoutWitness(condition))
+                                {
+                                    terminatedOrGuarded = true;
+                                }
+                                break;
+                            }
+
+                        case OpCode.ABORT:
+                        case OpCode.ABORTMSG:
+                            terminatedOrGuarded = true;
+                            break;
+
+                        case OpCode.THROW:
+                            {
+                                if (activeCatchTargets.Count > 0)
+                                {
+                                    int catchAddr = activeCatchTargets[^1];
+                                    if (contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(catchAddr, out BasicBlock? catchBlock))
+                                    {
+                                        List<int> outerCatches = activeCatchTargets.GetRange(0, activeCatchTargets.Count - 1);
+                                        EnqueueBlock(
+                                            catchBlock,
+                                            BlockEntryState.CreateConservative(outerCatches),
+                                            methodStart,
+                                            methodEnd,
+                                            blockStates,
+                                            pendingBlocks);
+                                    }
+                                }
+                                terminatedOrGuarded = true;
+                                break;
+                            }
+
+                        case OpCode.TRY:
+                        case OpCode.TRY_L:
+                            {
+                                (int catchAddr, _) = Neo.Compiler.ControlFlow.JumpTarget.ComputeTryTarget(addr, instruction);
+                                if (catchAddr >= methodStart && catchAddr < methodEnd)
+                                    activeCatchTargets.Add(catchAddr);
+                                break;
+                            }
+
+                        case OpCode.ENDTRY:
+                        case OpCode.ENDTRY_L:
+                            {
+                                if (activeCatchTargets.Count > 0)
+                                    activeCatchTargets.RemoveAt(activeCatchTargets.Count - 1);
+                                break;
+                            }
+
+                        case OpCode.RET:
+                            {
+                                returnsWithoutWitness = true;
+                                WitnessValue retVal = stack.Count > 0 ? stack[^1] : WitnessValue.Unknown;
+                                returnedWitnessValue = JoinWitnessValue(returnedWitnessValue, retVal);
+                                terminatedOrGuarded = true;
+                                break;
+                            }
+
+                        case OpCode.JMP:
+                        case OpCode.JMP_L:
+                            {
+                                handledTerminator = true;
+                                int targetAddr = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
+                                if (contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(targetAddr, out BasicBlock? targetBlock))
+                                {
+                                    EnqueueBlock(
+                                        targetBlock,
+                                        new BlockEntryState(stack, locals, activeCatchTargets),
+                                        methodStart,
+                                        methodEnd,
+                                        blockStates,
+                                        pendingBlocks);
+                                }
+                                break;
+                            }
+
+                        case OpCode.JMPIF:
+                        case OpCode.JMPIF_L:
+                        case OpCode.JMPIFNOT:
+                        case OpCode.JMPIFNOT_L:
+                            {
+                                handledTerminator = true;
+                                bool jumpOnTrue = opCode is OpCode.JMPIF or OpCode.JMPIF_L;
+                                WitnessValue condition = PopValue(stack);
+                                BlockEntryState nextState = new(stack, locals, activeCatchTargets);
+
+                                bool jumpEdgeUnguarded = jumpOnTrue
+                                    ? !IsGuaranteedFalseWithoutWitness(condition)
+                                    : !IsGuaranteedTrueWithoutWitness(condition);
+                                bool fallthroughUnguarded = jumpOnTrue
+                                    ? !IsGuaranteedTrueWithoutWitness(condition)
+                                    : !IsGuaranteedFalseWithoutWitness(condition);
+
+                                if (jumpEdgeUnguarded)
+                                {
+                                    int targetAddr = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
+                                    if (contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(targetAddr, out BasicBlock? targetBlock))
+                                        EnqueueBlock(targetBlock, nextState, methodStart, methodEnd, blockStates, pendingBlocks);
+                                }
+
+                                if (fallthroughUnguarded && block.nextBlock != null)
+                                    EnqueueBlock(block.nextBlock, nextState, methodStart, methodEnd, blockStates, pendingBlocks);
+                                break;
+                            }
+
+                        case OpCode.JMPEQ:
+                        case OpCode.JMPEQ_L:
+                        case OpCode.JMPNE:
+                        case OpCode.JMPNE_L:
+                            {
+                                handledTerminator = true;
+                                WitnessValue right = PopValue(stack);
+                                WitnessValue left = PopValue(stack);
+                                WitnessValue? comparedCondition = null;
+                                if (right == WitnessValue.ConstantFalse)
+                                    comparedCondition = left;
+                                else if (left == WitnessValue.ConstantFalse)
+                                    comparedCondition = right;
+
+                                BlockEntryState nextState = new(stack, locals, activeCatchTargets);
+                                bool jumpOnEqualZero = opCode is OpCode.JMPEQ or OpCode.JMPEQ_L;
+
+                                bool jumpEdgeUnguarded = true;
+                                bool fallthroughUnguarded = true;
+                                if (comparedCondition is WitnessValue cond)
+                                {
+                                    // Equal to 0 means cond is false; not equal to 0 means cond is true.
+                                    jumpEdgeUnguarded = jumpOnEqualZero
+                                        ? !IsGuaranteedTrueWithoutWitness(cond)
+                                        : !IsGuaranteedFalseWithoutWitness(cond);
+                                    fallthroughUnguarded = jumpOnEqualZero
+                                        ? !IsGuaranteedFalseWithoutWitness(cond)
+                                        : !IsGuaranteedTrueWithoutWitness(cond);
+                                }
+
+                                if (jumpEdgeUnguarded)
+                                {
+                                    int targetAddr = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
+                                    if (contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(targetAddr, out BasicBlock? targetBlock))
+                                        EnqueueBlock(targetBlock, nextState, methodStart, methodEnd, blockStates, pendingBlocks);
+                                }
+
+                                if (fallthroughUnguarded && block.nextBlock != null)
+                                    EnqueueBlock(block.nextBlock, nextState, methodStart, methodEnd, blockStates, pendingBlocks);
+                                break;
+                            }
+
+                        case OpCode.DUP:
+                            {
+                                WitnessValue top = PeekValue(stack);
+                                PushValue(stack, top);
+                                break;
+                            }
+
+                        case OpCode.DROP:
+                            PopValue(stack);
+                            break;
+
+                        case OpCode.NIP:
+                            {
+                                WitnessValue top = PopValue(stack);
+                                PopValue(stack);
+                                PushValue(stack, top);
+                                break;
+                            }
+
+                        case OpCode.SWAP:
+                            {
+                                WitnessValue first = PopValue(stack);
+                                WitnessValue second = PopValue(stack);
+                                PushValue(stack, first);
+                                PushValue(stack, second);
+                                break;
+                            }
+
+                        case OpCode.OVER:
+                            {
+                                WitnessValue first = PopValue(stack);
+                                WitnessValue second = PeekValue(stack);
+                                PushValue(stack, first);
+                                PushValue(stack, second);
+                                break;
+                            }
+
+                        case OpCode.TUCK:
+                            {
+                                WitnessValue first = PopValue(stack);
+                                WitnessValue second = PopValue(stack);
+                                PushValue(stack, first);
+                                PushValue(stack, second);
+                                PushValue(stack, first);
+                                break;
+                            }
+
+                        case OpCode.NOT:
+                            PushValue(stack, InvertWitnessValue(PopValue(stack)));
+                            break;
+
+                        case OpCode.NZ:
+                            PushValue(stack, PopValue(stack));
+                            break;
+
+                        case OpCode.CONVERT:
+                            {
+                                WitnessValue operand = PopValue(stack);
+                                PushValue(stack, instruction.TokenU8 == (byte)VM.Types.StackItemType.Boolean
+                                    ? operand
+                                    : WitnessValue.Unknown);
+                                break;
+                            }
+
+                        case OpCode.EQUAL:
+                        case OpCode.NUMEQUAL:
+                            {
+                                WitnessValue right = PopValue(stack);
+                                WitnessValue left = PopValue(stack);
+                                PushValue(stack, EvaluateEquality(left, right, invert: false));
+                                break;
+                            }
+
+                        case OpCode.NOTEQUAL:
+                        case OpCode.NUMNOTEQUAL:
+                            {
+                                WitnessValue right = PopValue(stack);
+                                WitnessValue left = PopValue(stack);
+                                PushValue(stack, EvaluateEquality(left, right, invert: true));
+                                break;
+                            }
+
+                        case OpCode.BOOLAND:
+                            {
+                                WitnessValue right = PopValue(stack);
+                                WitnessValue left = PopValue(stack);
+                                PushValue(stack, EvaluateBoolAnd(left, right));
+                                break;
+                            }
+
+                        case OpCode.BOOLOR:
+                            {
+                                WitnessValue right = PopValue(stack);
+                                WitnessValue left = PopValue(stack);
+                                PushValue(stack, EvaluateBoolOr(left, right));
+                                break;
+                            }
+
+                        default:
+                            if (TryGetLocalStoreSlot(instruction, out byte storeSlot))
+                            {
+                                locals[storeSlot] = PopValue(stack);
+                            }
+                            else if (TryGetLocalLoadSlot(instruction, out byte loadSlot))
+                            {
+                                PushValue(stack, locals.TryGetValue(loadSlot, out WitnessValue val) ? val : WitnessValue.Unknown);
+                            }
+                            else if (TryGetConstantTruthValue(instruction, out bool truth))
+                            {
+                                PushValue(stack, truth ? WitnessValue.ConstantTrue : WitnessValue.ConstantFalse);
+                            }
+                            else if (IsSingleNonConstantPush(opCode))
+                            {
+                                PushValue(stack, WitnessValue.Unknown);
+                            }
+                            else
+                            {
+                                // Conservative fallback for complex stack/heap/syscall opcodes:
+                                // local slots stay intact while transient evaluation-stack items become Unknown.
+                                stack.Clear();
+                            }
+                            break;
+                    }
+
+                    if (terminatedOrGuarded || handledTerminator)
+                        break;
 
                     addr += instruction.Size;
                 }
 
-                if (!remainsUnguarded)
+                if (terminatedOrGuarded || handledTerminator)
                     continue;
 
-                if (block.nextBlock != null
-                    && IsInMethod(block.nextBlock, methodStart, methodEnd)
-                    && reachableWithoutWitness.Add(block.nextBlock))
-                    pendingBlocks.Enqueue(block.nextBlock);
+                BlockEntryState outgoingState = new(stack, locals, activeCatchTargets);
+                if (block.nextBlock != null)
+                    EnqueueBlock(block.nextBlock, outgoingState, methodStart, methodEnd, blockStates, pendingBlocks);
 
                 foreach (BasicBlock targetBlock in block.jumpTargetBlocks)
-                    if (IsInMethod(targetBlock, methodStart, methodEnd)
-                        && reachableWithoutWitness.Add(targetBlock))
-                        pendingBlocks.Enqueue(targetBlock);
+                    EnqueueBlock(targetBlock, outgoingState, methodStart, methodEnd, blockStates, pendingBlocks);
             }
 
             return new MethodAnalysisResult(
                 hasUnguardedStorageWrite,
                 hasUnguardedLifecycleCall,
-                returnsWithoutWitness);
+                returnsWithoutWitness,
+                returnedWitnessValue);
+        }
+
+        private static void EnqueueBlock(
+            BasicBlock block,
+            BlockEntryState incomingState,
+            int methodStart,
+            int methodEnd,
+            Dictionary<BasicBlock, BlockEntryState> blockStates,
+            Queue<BasicBlock> pendingBlocks)
+        {
+            if (!IsInMethod(block, methodStart, methodEnd))
+                return;
+
+            if (!blockStates.TryGetValue(block, out BlockEntryState? existing))
+            {
+                blockStates[block] = incomingState;
+                pendingBlocks.Enqueue(block);
+                return;
+            }
+
+            if (existing.MergeWith(incomingState))
+                pendingBlocks.Enqueue(block);
+        }
+
+        private static bool IsGuaranteedFalseWithoutWitness(WitnessValue value)
+            => value is WitnessValue.Positive or WitnessValue.ConstantFalse;
+
+        private static bool IsGuaranteedTrueWithoutWitness(WitnessValue value)
+            => value is WitnessValue.Negative or WitnessValue.ConstantTrue;
+
+        private static WitnessValue InvertWitnessValue(WitnessValue value) => value switch
+        {
+            WitnessValue.ConstantFalse => WitnessValue.ConstantTrue,
+            WitnessValue.ConstantTrue => WitnessValue.ConstantFalse,
+            WitnessValue.Positive => WitnessValue.Negative,
+            WitnessValue.Negative => WitnessValue.Positive,
+            _ => WitnessValue.Unknown,
+        };
+
+        private static WitnessValue EvaluateEquality(WitnessValue left, WitnessValue right, bool invert)
+        {
+            WitnessValue result;
+            if (right == WitnessValue.ConstantFalse)
+                result = InvertWitnessValue(left);
+            else if (left == WitnessValue.ConstantFalse)
+                result = InvertWitnessValue(right);
+            else if (right == WitnessValue.ConstantTrue && (left is WitnessValue.Positive or WitnessValue.Negative))
+                result = left;
+            else if (left == WitnessValue.ConstantTrue && (right is WitnessValue.Positive or WitnessValue.Negative))
+                result = right;
+            else
+                return WitnessValue.Unknown;
+
+            return invert ? InvertWitnessValue(result) : result;
+        }
+
+        private static WitnessValue EvaluateBoolAnd(WitnessValue left, WitnessValue right)
+        {
+            if (left == WitnessValue.ConstantFalse || right == WitnessValue.ConstantFalse)
+                return WitnessValue.ConstantFalse;
+            if (left == WitnessValue.Positive || right == WitnessValue.Positive)
+                return WitnessValue.Positive;
+            if (left == WitnessValue.Negative && right == WitnessValue.Negative)
+                return WitnessValue.Negative;
+            if (left == WitnessValue.ConstantTrue)
+                return right;
+            if (right == WitnessValue.ConstantTrue)
+                return left;
+            return WitnessValue.Unknown;
+        }
+
+        private static WitnessValue EvaluateBoolOr(WitnessValue left, WitnessValue right)
+        {
+            if (left == WitnessValue.ConstantTrue || right == WitnessValue.ConstantTrue)
+                return WitnessValue.ConstantTrue;
+            if (left == WitnessValue.Negative || right == WitnessValue.Negative)
+                return WitnessValue.Negative;
+            if (left == WitnessValue.Positive && right == WitnessValue.Positive)
+                return WitnessValue.Positive;
+            if (left == WitnessValue.ConstantFalse)
+                return right;
+            if (right == WitnessValue.ConstantFalse)
+                return left;
+            return WitnessValue.Unknown;
+        }
+
+        private static WitnessValue JoinWitnessValue(WitnessValue a, WitnessValue b)
+        {
+            if (a == WitnessValue.Unset)
+                return b;
+            if (b == WitnessValue.Unset || a == b)
+                return a;
+            if ((a == WitnessValue.ConstantFalse && b == WitnessValue.Positive)
+                || (a == WitnessValue.Positive && b == WitnessValue.ConstantFalse))
+                return WitnessValue.Positive;
+            if ((a == WitnessValue.ConstantTrue && b == WitnessValue.Negative)
+                || (a == WitnessValue.Negative && b == WitnessValue.ConstantTrue))
+                return WitnessValue.Negative;
+            return WitnessValue.Unknown;
+        }
+
+        private static void PushValue(List<WitnessValue> stack, WitnessValue value)
+        {
+            if (stack.Count >= MaxTrackedStackDepth)
+                stack.RemoveAt(0);
+            stack.Add(value == WitnessValue.Unset ? WitnessValue.Unknown : value);
+        }
+
+        private static WitnessValue PopValue(List<WitnessValue> stack)
+        {
+            if (stack.Count == 0)
+                return WitnessValue.Unknown;
+            WitnessValue top = stack[^1];
+            stack.RemoveAt(stack.Count - 1);
+            return top;
+        }
+
+        private static WitnessValue PeekValue(List<WitnessValue> stack)
+            => stack.Count > 0 ? stack[^1] : WitnessValue.Unknown;
+
+        private static bool TryGetConstantTruthValue(VM.Instruction instruction, out bool truth)
+        {
+            OpCode opCode = instruction.OpCode;
+            if (opCode is OpCode.PUSHF or OpCode.PUSH0 or OpCode.PUSHNULL)
+            {
+                truth = false;
+                return true;
+            }
+            if (opCode == OpCode.PUSHT || (opCode >= OpCode.PUSH1 && opCode <= OpCode.PUSH16) || opCode == OpCode.PUSHM1)
+            {
+                truth = true;
+                return true;
+            }
+            switch (opCode)
+            {
+                case OpCode.PUSHINT8:
+                case OpCode.PUSHINT16:
+                case OpCode.PUSHINT32:
+                case OpCode.PUSHINT64:
+                case OpCode.PUSHINT128:
+                case OpCode.PUSHINT256:
+                    truth = !new BigInteger(instruction.Operand.Span).IsZero;
+                    return true;
+                default:
+                    truth = false;
+                    return false;
+            }
+        }
+
+        private static bool IsSingleNonConstantPush(OpCode opCode) => opCode switch
+        {
+            OpCode.PUSHA or OpCode.PUSHDATA1 or OpCode.PUSHDATA2 or OpCode.PUSHDATA4 => true,
+            >= OpCode.LDARG0 and <= OpCode.LDARG6 => true,
+            OpCode.LDARG => true,
+            >= OpCode.LDSFLD0 and <= OpCode.LDSFLD6 => true,
+            OpCode.LDSFLD => true,
+            OpCode.NEWMAP or OpCode.NEWARRAY0 or OpCode.NEWSTRUCT0 or OpCode.DEPTH => true,
+            _ => false,
+        };
+
+        private static bool TryGetLocalStoreSlot(VM.Instruction instruction, out byte slot)
+        {
+            switch (instruction.OpCode)
+            {
+                case >= OpCode.STLOC0 and <= OpCode.STLOC6:
+                    slot = (byte)(instruction.OpCode - OpCode.STLOC0);
+                    return true;
+                case OpCode.STLOC:
+                    slot = instruction.TokenU8;
+                    return true;
+                default:
+                    slot = 0;
+                    return false;
+            }
+        }
+
+        private static bool TryGetLocalLoadSlot(VM.Instruction instruction, out byte slot)
+        {
+            switch (instruction.OpCode)
+            {
+                case >= OpCode.LDLOC0 and <= OpCode.LDLOC6:
+                    slot = (byte)(instruction.OpCode - OpCode.LDLOC0);
+                    return true;
+                case OpCode.LDLOC:
+                    slot = instruction.TokenU8;
+                    return true;
+                default:
+                    slot = 0;
+                    return false;
+            }
+        }
+
+        private sealed class BlockEntryState
+        {
+            public static BlockEntryState Initial => new(new List<WitnessValue>(), new Dictionary<byte, WitnessValue>(), new List<int>());
+
+            private List<WitnessValue> _stack;
+            private readonly Dictionary<byte, WitnessValue> _locals;
+            private readonly List<int> _catchTargets;
+
+            public BlockEntryState(
+                List<WitnessValue> stack,
+                Dictionary<byte, WitnessValue> locals,
+                List<int> catchTargets)
+            {
+                _stack = new List<WitnessValue>(stack);
+                _locals = new Dictionary<byte, WitnessValue>(locals);
+                _catchTargets = new List<int>(catchTargets);
+            }
+
+            public static BlockEntryState CreateConservative(List<int> catchTargets)
+                => new(new List<WitnessValue>(), new Dictionary<byte, WitnessValue>(), catchTargets);
+
+            public List<WitnessValue> CloneStack() => new(_stack);
+            public Dictionary<byte, WitnessValue> CloneLocals() => new(_locals);
+            public List<int> CloneCatchTargets() => new(_catchTargets);
+
+            public bool MergeWith(BlockEntryState other)
+            {
+                bool changed = false;
+
+                // Align evaluation-stack suffixes (from top of stack down).
+                int minDepth = Math.Min(_stack.Count, other._stack.Count);
+                if (_stack.Count != minDepth)
+                {
+                    _stack = _stack.GetRange(_stack.Count - minDepth, minDepth);
+                    changed = true;
+                }
+                for (int i = 0; i < minDepth; i++)
+                {
+                    WitnessValue otherVal = other._stack[other._stack.Count - minDepth + i];
+                    WitnessValue joined = JoinWitnessValue(_stack[i], otherVal);
+                    if (joined != _stack[i])
+                    {
+                        _stack[i] = joined;
+                        changed = true;
+                    }
+                }
+
+                foreach (byte slot in _locals.Keys.ToArray())
+                {
+                    WitnessValue otherVal = other._locals.TryGetValue(slot, out WitnessValue v) ? v : WitnessValue.Unknown;
+                    WitnessValue joined = JoinWitnessValue(_locals[slot], otherVal);
+                    if (joined != _locals[slot])
+                    {
+                        if (joined == WitnessValue.Unknown)
+                            _locals.Remove(slot);
+                        else
+                            _locals[slot] = joined;
+                        changed = true;
+                    }
+                }
+
+                foreach (int catchTarget in other._catchTargets)
+                {
+                    if (!_catchTargets.Contains(catchTarget))
+                    {
+                        _catchTargets.Add(catchTarget);
+                        changed = true;
+                    }
+                }
+
+                return changed;
+            }
         }
 
         private static bool IsInMethod(BasicBlock block, int methodStart, int methodEnd)
@@ -327,27 +959,32 @@ namespace Neo.Compiler.SecurityAnalyzer
             public bool HasUnguardedStorageWrite { get; }
             public bool HasUnguardedLifecycleCall { get; }
             public bool ReturnsWithoutWitness { get; }
+            public WitnessValue ReturnedWitnessValue { get; }
 
             public MethodAnalysisResult(
                 bool hasUnguardedStorageWrite,
                 bool hasUnguardedLifecycleCall,
-                bool returnsWithoutWitness)
+                bool returnsWithoutWitness,
+                WitnessValue returnedWitnessValue)
             {
                 HasUnguardedStorageWrite = hasUnguardedStorageWrite;
                 HasUnguardedLifecycleCall = hasUnguardedLifecycleCall;
                 ReturnsWithoutWitness = returnsWithoutWitness;
+                ReturnedWitnessValue = returnedWitnessValue;
             }
 
             public MethodAnalysisResult Union(MethodAnalysisResult other)
                 => new(
                     HasUnguardedStorageWrite || other.HasUnguardedStorageWrite,
                     HasUnguardedLifecycleCall || other.HasUnguardedLifecycleCall,
-                    ReturnsWithoutWitness || other.ReturnsWithoutWitness);
+                    ReturnsWithoutWitness || other.ReturnsWithoutWitness,
+                    JoinWitnessValue(ReturnedWitnessValue, other.ReturnedWitnessValue));
 
             public bool Equals(MethodAnalysisResult other)
                 => HasUnguardedStorageWrite == other.HasUnguardedStorageWrite
                     && HasUnguardedLifecycleCall == other.HasUnguardedLifecycleCall
-                    && ReturnsWithoutWitness == other.ReturnsWithoutWitness;
+                    && ReturnsWithoutWitness == other.ReturnsWithoutWitness
+                    && ReturnedWitnessValue == other.ReturnedWitnessValue;
         }
 
         private static readonly byte[] s_updateMethodBytes = System.Text.Encoding.UTF8.GetBytes("update");

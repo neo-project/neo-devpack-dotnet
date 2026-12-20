@@ -388,10 +388,11 @@ public class Contract : SmartContract
         [TestMethod]
         public void Test_MissingCheckWitness_DoesNotFlag_ContractManagementUpdate_WhenWitnessPresent()
         {
-            // SYSCALL CheckWitness, then CALLT update, then RET.
+            // SYSCALL CheckWitness, ASSERT, then CALLT update, then RET.
             var script = new List<byte>();
             script.Add((byte)OpCode.SYSCALL);
             script.AddRange(BitConverter.GetBytes(ApplicationEngine.System_Runtime_CheckWitness.Hash));
+            script.Add((byte)OpCode.ASSERT);
             script.Add((byte)OpCode.CALLT);
             script.Add(0x00);
             script.Add(0x00);
@@ -593,6 +594,127 @@ public class Contract : SmartContract
             Assert.IsTrue(warning.Contains("[SECURITY]"));
             Assert.IsTrue(warning.Contains("ContractManagement.Update/Destroy"));
             Assert.IsTrue(warning.Contains("unsafeUpgrade"));
+        }
+
+        [TestMethod]
+        public void Test_MissingCheckWitness_Flags_InvertedAndUnenforcedWitnessChecks()
+        {
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+using System;
+
+public class Contract : SmartContract
+{
+    public static void InvertedBranchWrite(UInt160 owner)
+    {
+        if (!Runtime.CheckWitness(owner))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+    }
+
+    public static void EarlyReturnOnWitnessDestroy(UInt160 owner)
+    {
+        if (Runtime.CheckWitness(owner))
+            return;
+
+        ContractManagement.Destroy();
+    }
+
+    public static void UncheckedLocalWrite(UInt160 owner)
+    {
+        bool ok = Runtime.CheckWitness(owner);
+        if (ok || !ok)
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+    }
+
+    public static void SwallowedThrowWrite(UInt160 owner)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        catch
+        {
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+    }
+
+    public static void ProperlyGuardedIfThrow(UInt160 owner)
+    {
+        if (!Runtime.CheckWitness(owner))
+            throw new Exception();
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+    }
+
+    public static void ProperlyGuardedMultiOwner(UInt160 primary, UInt160 secondary)
+    {
+        if (Runtime.CheckWitness(primary) || Runtime.CheckWitness(secondary))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x05 }, 1);
+    }
+
+    public static void BypassableDisjunctionWrite(UInt160 owner, bool skip)
+    {
+        if (skip || Runtime.CheckWitness(owner))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x06 }, 1);
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "invertedBranchWrite");
+            CollectionAssert.Contains(result.unauthenticatedLifecycleMethodNames.ToArray(), "earlyReturnOnWitnessDestroy");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "uncheckedLocalWrite");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "swallowedThrowWrite");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "bypassableDisjunctionWrite");
+
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "properlyGuardedIfThrow");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "properlyGuardedMultiOwner");
+        }
+
+        [TestMethod]
+        public void Test_MissingCheckWitness_DistinguishesPredicateHelpersFromEnforcingHelpers()
+        {
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Services;
+
+public class Contract : SmartContract
+{
+    private static bool IsOwner(UInt160 owner) => Runtime.CheckWitness(owner);
+
+    public static void IgnoredPredicateHelper(UInt160 owner)
+    {
+        IsOwner(owner);
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+    }
+
+    public static void InvertedPredicateHelper(UInt160 owner)
+    {
+        if (!IsOwner(owner))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+    }
+
+    public static void AssertedPredicateHelper(UInt160 owner)
+    {
+        ExecutionEngine.Assert(IsOwner(owner));
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+    }
+
+    public static void BranchedPredicateHelper(UInt160 owner)
+    {
+        if (IsOwner(owner))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "ignoredPredicateHelper");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "invertedPredicateHelper");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "assertedPredicateHelper");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "branchedPredicateHelper");
         }
 
         private static MethodToken LifecycleToken(string method, CallFlags flags)
