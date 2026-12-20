@@ -42,6 +42,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
     public const string FunctionPointerRuleId = "NC4048";
     public const string GlobalUsingRuleId = "NC4049";
     public const string ListPatternRuleId = "NC4050";
+    [Obsolete("NC4051 is no longer reported. UTF-8 string literals are supported.")]
     public const string Utf8LiteralRuleId = "NC4051";
     public const string FileLocalTypeRuleId = "NC4053";
     public const string RefReadonlyParameterRuleId = "NC4054";
@@ -122,11 +123,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         "List pattern is not supported",
         "List patterns are supported only on single-dimensional arrays, and a slice pattern ('..') cannot match or capture the slice.");
 
-    private static readonly DiagnosticDescriptor Utf8LiteralRule = CreateDescriptor(
-        Utf8LiteralRuleId,
-        "UTF-8 string literals are not supported",
-        "String literals with the 'u8' suffix are not supported by the Neo compiler.");
-
     private static readonly DiagnosticDescriptor FileLocalTypeRule = CreateDescriptor(
         FileLocalTypeRuleId,
         "File-local types are not supported",
@@ -169,7 +165,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         FunctionPointerRule,
         GlobalUsingRule,
         ListPatternRule,
-        Utf8LiteralRule,
         FileLocalTypeRule,
         RefReadonlyParameterRule,
         UsingStatementRule)
@@ -198,7 +193,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeUsingStatement, SyntaxKind.UsingStatement);
         context.RegisterSyntaxNodeAction(AnalyzeUsingLocalDeclaration, SyntaxKind.LocalDeclarationStatement);
         context.RegisterSyntaxNodeAction(AnalyzeListPattern, SyntaxKind.ListPattern);
-        context.RegisterSyntaxNodeAction(AnalyzeUtf8Literal, SyntaxKind.Utf8StringLiteralExpression, SyntaxKind.StringLiteralExpression);
         context.RegisterSyntaxNodeAction(AnalyzeTypeDeclaration, SyntaxKind.ClassDeclaration, SyntaxKind.StructDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.RecordDeclaration, SyntaxKind.RecordStructDeclaration, SyntaxKind.EnumDeclaration);
         context.RegisterSyntaxNodeAction(AnalyzeParameter, SyntaxKind.Parameter);
     }
@@ -325,19 +319,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         if (!arrayInput || capturesSlice)
         {
             context.ReportDiagnostic(Diagnostic.Create(ListPatternRule, listPattern.GetLocation()));
-        }
-    }
-
-    private static void AnalyzeUtf8Literal(SyntaxNodeAnalysisContext context)
-    {
-        if (context.Node is not LiteralExpressionSyntax literal)
-            return;
-
-        var token = literal.Token;
-        if (literal.IsKind(SyntaxKind.Utf8StringLiteralExpression) ||
-            token.Text.EndsWith("u8", StringComparison.OrdinalIgnoreCase))
-        {
-            context.ReportDiagnostic(Diagnostic.Create(Utf8LiteralRule, literal.GetLocation()));
         }
     }
 

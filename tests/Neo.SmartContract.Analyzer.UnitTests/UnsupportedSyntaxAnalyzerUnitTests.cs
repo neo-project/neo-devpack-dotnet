@@ -486,19 +486,18 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task Utf8Literal_IsFlagged()
+    public async Task Utf8Literal_IsAllowed()
     {
         var test = """
                    using System;
 
                    class Test
                    {
-                       ReadOnlySpan<byte> Data => {|#0:"neo"u8|};
+                       ReadOnlySpan<byte> Data => "neo"u8;
                    }
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.Utf8LiteralRuleId).WithLocation(0);
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
     [TestMethod]

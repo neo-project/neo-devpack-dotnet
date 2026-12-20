@@ -111,6 +111,7 @@ namespace Neo.Compiler
                 case "Neo.SmartContract.Framework.UInt256": return ContractParameterType.Hash256;
                 case "System.Numerics.BigInteger": return ContractParameterType.Integer;
             }
+            if (type.IsReadOnlySpanOfByte()) return ContractParameterType.ByteArray;
             if (type.IsFrameworkType("Map", 2)) return ContractParameterType.Map;
             if (type.IsFrameworkType("List", 1)) return ContractParameterType.Array;
             if (type.TypeKind == TypeKind.Enum) return ContractParameterType.Integer;
@@ -119,6 +120,11 @@ namespace Neo.Compiler
             if (type.IsValueType) return ContractParameterType.Array;
             return ContractParameterType.Any;
         }
+
+        internal static bool IsReadOnlySpanOfByte(this ITypeSymbol? type) =>
+            type is INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1 } namedType
+            && namedType.ContainingNamespace.ToDisplayString() == "System"
+            && namedType.TypeArguments[0].SpecialType == SpecialType.System_Byte;
 
         public static bool IsFrameworkType(this ITypeSymbol type, string name, int arity)
         {

@@ -573,7 +573,7 @@ internal partial class MethodConvert
             else if (slots.TryGetValue(parameter, out byte slot))
                 AccessSlot(OpCode.LDLOC, slot);
             else
-                Push(parameter.ExplicitDefaultValue);
+                PushParameterDefaultValue(parameter);
         }
 
         foreach (byte slot in anonymousSlots)
@@ -657,7 +657,7 @@ internal partial class MethodConvert
                 else if (regularSlots.TryGetValue(parameter, out byte slot))
                     AccessSlot(OpCode.LDLOC, slot);
                 else
-                    Push(parameter.ExplicitDefaultValue);
+                    PushParameterDefaultValue(parameter);
                 continue;
             }
 
@@ -702,7 +702,7 @@ internal partial class MethodConvert
                 CopyStructValueBeforeStore(model, symbol.Parameters[i].Type, expression);
             }
             else
-                Push(symbol.Parameters[i].ExplicitDefaultValue);
+                PushParameterDefaultValue(symbol.Parameters[i]);
         }
 
         if (symbol.Parameters.Length > 1)
@@ -861,6 +861,14 @@ internal partial class MethodConvert
             ConvertExpression(model, expression);
             CopyStructValueBeforeStore(model, parameter.Type, expression);
         }
+        else
+            PushParameterDefaultValue(parameter);
+    }
+
+    private void PushParameterDefaultValue(IParameterSymbol parameter)
+    {
+        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsReadOnlySpanOfByte())
+            PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);
     }
