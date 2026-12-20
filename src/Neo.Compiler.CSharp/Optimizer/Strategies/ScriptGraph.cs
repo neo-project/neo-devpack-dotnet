@@ -870,6 +870,35 @@ namespace Neo.Optimizer
             }
         }
 
+        public void ReorderStackIndependentProducers()
+        {
+            Dictionary<Instruction, Instruction> replacements = [];
+            HashSet<Instruction> removed = [];
+            foreach (List<Instruction> block in BuildStructuralBlocks())
+                removed.UnionWith(StackPermutations.RewriteProducersBeforeSwap(block, replacements));
+            if (removed.Count == 0) return;
+
+            List<Instruction> next = [];
+            List<Instruction> pendingRemoved = [];
+            foreach (Instruction instruction in instructions)
+            {
+                if (removed.Contains(instruction))
+                {
+                    pendingRemoved.Add(instruction);
+                    continue;
+                }
+
+                Instruction live = replacements.GetValueOrDefault(instruction, instruction);
+                next.Add(live);
+                foreach (Instruction old in pendingRemoved)
+                    replacements[old] = live;
+                pendingRemoved.Clear();
+            }
+            foreach (Instruction old in pendingRemoved)
+                replacements[old] = next[^1];
+            Apply(new ReplacementPlan(next, replacements, [], []));
+        }
+
         private HashSet<int> GetReachableAddresses(InstructionCoverage coverage, int entry)
         {
             HashSet<int> result = [];

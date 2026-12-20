@@ -41,6 +41,6 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.TestForConditionFallbacks[\"KeepGoing(i, limit)\",403,100,100]#2": 279507,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.TestForConditionFallbacks[\"KeepGoing(i, limit)\",403,100,100]#3": 273205,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.TestForConditionFallbacks[\"KeepGoing(i, limit)\",403,100,100]#4": 273237,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint160ForeachTest#1": 272744,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint256ForeachTest#1": 272744
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint160ForeachTest#1": 272713,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint256ForeachTest#1": 272713
 }
