@@ -802,5 +802,163 @@ public static class SameFullyQualifiedNameSafeExternalContract
 
             Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
         }
+
+        [TestMethod]
+        public void SafeMethod_SharedInternalDelegateHelper_WithReadOnlyLambda_Compiles()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static int Run(System.Func<int, int> fn, int value) => fn(value);
+
+    public static int Mutate(int x)
+    {
+        return Run(v =>
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", v);
+            return v;
+        }, x);
+    }
+
+    [Safe]
+    public static int Compute(int x)
+    {
+        return Run(v => v + 1, x);
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_SharedInternalDelegateHelper_WithWritingLambda_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static void Run(System.Action action) => action();
+
+    [Safe]
+    public static void Get()
+    {
+        Run(() => Storage.Put(Storage.CurrentContext, ""k"", ""v""));
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_StaticFieldDelegateStorageWrite_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static readonly System.Action s_writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Get()
+    {
+        s_writer();
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_InlinedDelegateAndVirtualWrite_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public class BaseOp
+    {
+        public virtual void Run() { }
+    }
+
+    public class DerivedWriter : BaseOp
+    {
+        public override void Run() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static void InvokeInline(BaseOp op, System.Action noop)
+    {
+        noop();
+        op.Run();
+    }
+
+    [Safe]
+    public static void Get(bool write)
+    {
+        BaseOp op = write ? new DerivedWriter() : new BaseOp();
+        InvokeInline(op, () => { });
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ByRefAliasedVirtualOverrideWrite_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public class BaseOp
+    {
+        public virtual void Update(ref int a, ref int b)
+        {
+            a += 1;
+            b += 2;
+        }
+    }
+
+    public class DerivedWriter : BaseOp
+    {
+        public override void Update(ref int a, ref int b)
+        {
+            a += 1;
+            Storage.Put(Storage.CurrentContext, ""k"", b);
+        }
+    }
+
+    [Safe]
+    public static int Get(bool write)
+    {
+        int x = 1;
+        BaseOp op = write ? new DerivedWriter() : new BaseOp();
+        op.Update(ref x, ref x);
+        return x;
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_OpaqueDelegateParameter_FallsBackToAllContractDelegates()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public static void Mutate(int seed)
+    {
+        int captured = seed;
+        System.Action writer = () => Storage.Put(Storage.CurrentContext, ""k"", captured);
+        writer();
+    }
+
+    private static void Swap(ref int a, ref int b)
+    {
+        System.Action noop = () => { };
+        noop();
+        (a, b) = (b, a);
+    }
+
+    public static int TouchAlias()
+    {
+        int x = 1;
+        Swap(ref x, ref x);
+        return x;
+    }
+
+    [Safe]
+    public static void InvokeOpaque(object fn)
+    {
+        ((System.Action)fn)();
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
     }
 }

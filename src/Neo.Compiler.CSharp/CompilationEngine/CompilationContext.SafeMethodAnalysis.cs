@@ -119,7 +119,8 @@ namespace Neo.Compiler
             Queue<MethodConvert> pending = new();
             HashSet<MethodConvert> reachableDelegateTargets = new();
             bool hasDelegateInvocation = false;
-            bool hasExternalDelegateParameter = false;
+            bool hasExternalDelegateParameter = roots.Any(r => r.Symbol.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate));
+            bool enqueuedAllContractDelegates = false;
 
             void Enqueue(MethodConvert candidate)
             {
@@ -144,9 +145,6 @@ namespace Neo.Compiler
                         Enqueue(virtualTarget);
                 }
 
-                if (current.Symbol.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate))
-                    hasExternalDelegateParameter = true;
-
                 foreach (MethodConvert delegateTarget in current.DelegateTargets)
                 {
                     if (reachableDelegateTargets.Add(delegateTarget) && hasDelegateInvocation)
@@ -162,16 +160,12 @@ namespace Neo.Compiler
                             Enqueue(delegateTarget);
                     }
 
-                    if (hasExternalDelegateParameter || reachableDelegateTargets.Count == 0)
+                    if (!enqueuedAllContractDelegates && (hasExternalDelegateParameter || reachableDelegateTargets.Count == 0))
                     {
+                        enqueuedAllContractDelegates = true;
                         foreach (MethodConvert contractDelegateTarget in EnumerateAllDelegateTargets())
                             Enqueue(contractDelegateTarget);
                     }
-                }
-                else if (hasDelegateInvocation && hasExternalDelegateParameter)
-                {
-                    foreach (MethodConvert contractDelegateTarget in EnumerateAllDelegateTargets())
-                        Enqueue(contractDelegateTarget);
                 }
             }
 
