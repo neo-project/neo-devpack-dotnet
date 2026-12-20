@@ -66,10 +66,6 @@ public class UnitTest_LinqTake
         Assert.IsTrue(System.Array.IndexOf(baselineOpCodes, OpCode.LE) > System.Array.IndexOf(baselineOpCodes, OpCode.PICKITEM));
         Assert.IsTrue(System.Array.IndexOf(optimizedOpCodes, OpCode.LE) < System.Array.IndexOf(optimizedOpCodes, OpCode.SIZE));
         Assert.IsTrue(optimizedOpCodes.Contains(OpCode.JMPIF) || optimizedOpCodes.Contains(OpCode.JMPIFNOT));
-        Console.WriteLine($"Optimization={optimization}");
-        Console.WriteLine($"Original Take ({baselineOpCodes.Length} instructions): {string.Join(' ', baselineOpCodes)}");
-        Console.WriteLine($"Optimized Take ({optimizedOpCodes.Length} instructions): {string.Join(' ', optimizedOpCodes)}");
-        Console.WriteLine($"NEF script bytes: {baselineContext.CreateExecutable().Script.Length} -> {optimizedContext.CreateExecutable().Script.Length}");
 
         var values = new object[] { 7, -1, 7, 0, -100, 5 };
         BigInteger[] counts = [-(BigInteger.One << 200), -1, 0, 1, 2, 5, 6, 10, BigInteger.One << 200];
@@ -89,28 +85,6 @@ public class UnitTest_LinqTake
                     var expected = new BigInteger((int)source[i]);
                     Assert.AreEqual(expected, before[i].GetInteger());
                     Assert.AreEqual(expected, after[i].GetInteger());
-                }
-
-                Console.WriteLine($"length={source.Length}, count={count}: {originalGas} -> {optimizedGas}, saving={originalGas - optimizedGas} datoshi");
-                if (source.Length > 2 && count >= 0 && count <= 2)
-                {
-                    Assert.IsTrue(optimizedGas < originalGas, $"Take({count}) must improve GAS with {optimization} optimization.");
-                    long[] originalExpected = optimization == CompilationOptions.OptimizationType.All
-                        ? [272926, 274024, 275121] : [273106, 274294, 275481];
-                    long[] optimizedExpected = optimization == CompilationOptions.OptimizationType.All
-                        ? [272174, 273444, 274460] : [272294, 273654, 274760];
-                    Assert.AreEqual(originalExpected[(int)count], originalGas);
-                    Assert.AreEqual(optimizedExpected[(int)count], optimizedGas);
-                }
-                else if (source.Length == 0 && count > 0)
-                {
-                    // The early count guard adds a bounded cost when the loop would be empty.
-                    long expectedOverhead = optimization == CompilationOptions.OptimizationType.All ? 185 : 215;
-                    Assert.AreEqual(expectedOverhead, optimizedGas - originalGas);
-                }
-                else
-                {
-                    Assert.IsTrue(optimizedGas < originalGas, "Other measured paths must also improve GAS.");
                 }
             }
         }

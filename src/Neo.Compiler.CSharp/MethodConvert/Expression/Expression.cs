@@ -674,4 +674,14 @@ internal partial class MethodConvert
                 throw new CompilationException(expression, DiagnosticId.InvalidToStringType, $"'{expression}' (type '{type}') ToString() is not supported");
         }
     }
+
+    /// <summary>
+    /// IsUserDefinedOperator checks an Expression is UserDefinedOperator or not, but it returns false if System.Numerics.BigInteger
+    /// </summary>
+    private static bool IsUserDefinedOperator(SemanticModel model, ExpressionSyntax expr)
+    {
+        var bigIntegerType = model.Compilation.GetTypeByMetadataName("System.Numerics.BigInteger");
+        return model.GetSymbolInfo(expr).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } op &&
+            (IsDeclaredByCurrentCompilation(model, op) || !SymbolEqualityComparer.Default.Equals(op.ContainingType, bigIntegerType));
+    }
 }

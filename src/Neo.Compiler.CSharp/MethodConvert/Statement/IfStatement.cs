@@ -93,8 +93,7 @@ namespace Neo.Compiler
             if (!IsPreEvaluatedInstanceExpression(condition, out var _) &&
                 condition is BinaryExpressionSyntax expr && expr.Kind() == syntaxKind)
             {
-                if (model.GetSymbolInfo(expr).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
-                    return false;
+                if (IsUserDefinedOperator(model, expr)) return false;
 
                 var leftIs0 = TryGetIntegerConstant(model, expr.Left, out var left) && left.IsZero;
                 var rightIs0 = TryGetIntegerConstant(model, expr.Right, out var right) && right.IsZero;
