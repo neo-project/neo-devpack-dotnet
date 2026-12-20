@@ -507,6 +507,7 @@ internal partial class MethodConvert
             SyntaxKind.OrAssignmentExpression or
             SyntaxKind.LeftShiftAssignmentExpression or
             SyntaxKind.RightShiftAssignmentExpression or
+            SyntaxKind.UnsignedRightShiftAssignmentExpression or
             SyntaxKind.CoalesceAssignmentExpression => true,
             _ => false
         };
