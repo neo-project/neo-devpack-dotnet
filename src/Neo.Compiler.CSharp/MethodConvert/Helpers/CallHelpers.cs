@@ -1001,8 +1001,16 @@ internal partial class MethodConvert
     // Helper method to emit inline instructions
     private void EmitInlineInstructions(MethodConvert target)
     {
+        foreach (MethodConvert delegateTarget in target._delegateTargets)
+            _delegateTargets.Add(delegateTarget);
+        _virtualCalls.AddRange(target._virtualCalls);
         for (int i = 0; i < target._instructions.Count - 1; i++)
-            AddInstruction(target._instructions[i].Clone());
+        {
+            Instruction source = target._instructions[i];
+            Instruction cloned = AddInstruction(source.Clone());
+            if (target._virtualCallInstructions.Contains(source))
+                _virtualCallInstructions.Add(cloned);
+        }
     }
 
     private static bool HasByRefAliasVariants(IMethodSymbol symbol)
@@ -1040,16 +1048,17 @@ internal partial class MethodConvert
             AddInstruction(OpCode.SWAP);
             AddInstruction(OpCode.DROP);
         }
-        AddInstruction(OpCode.CALLA);
+        _virtualCalls.Add((symbol.ContainingType, index, symbol));
+        _virtualCallInstructions.Add(AddInstruction(OpCode.CALLA));
     }
 
-    private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null)
+    private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
     {
         var convert = _context.ConvertMethod(model, method);
-        InvokeMethod(convert, delegateType);
+        InvokeMethod(convert, delegateType, isVTableEntry);
     }
 
-    private void InvokeMethod(MethodConvert convert, ITypeSymbol? delegateType = null)
+    private void InvokeMethod(MethodConvert convert, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
     {
         if (delegateType is INamedTypeSymbol { TypeKind: TypeKind.Delegate } type)
         {
@@ -1070,6 +1079,8 @@ internal partial class MethodConvert
             if (aliases.Count > 0)
                 convert = _context.AddByRefAliasMethod(convert, aliases);
         }
+        if (!isVTableEntry)
+            _delegateTargets.Add(convert);
         Jump(OpCode.PUSHA, convert._startTarget);
     }
 }

@@ -678,5 +678,129 @@ public static class SameFullyQualifiedNameSafeExternalContract
                 context.Diagnostics.Any(d => d.Id == SafeWriteCapableCallDiagnosticId),
                 "A non-Safe method making a write-capable call must not produce an NC3012 diagnostic.");
         }
+
+        [TestMethod]
+        public void SafeMethod_LambdaStorageWrite_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    [Safe]
+    public static void Get()
+    {
+        System.Action writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        writer();
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_MethodGroupDelegateWriteCapableCall_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    [Safe]
+    public static void Get(UInt160 h)
+    {
+        System.Action<UInt160> caller = CallExternal;
+        caller(h);
+    }
+
+    private static void CallExternal(UInt160 h)
+    {
+        Neo.SmartContract.Framework.Services.Contract.Call(h, ""m"", CallFlags.All, new object[] { 1 });
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeWriteCapableCallDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ReadOnlyLambda_WithUnreachableWritingLambdaInNonSafeMethod_Compiles()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public static void Mutate()
+    {
+        System.Action writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        writer();
+    }
+
+    [Safe]
+    public static int Compute(int x)
+    {
+        System.Func<int, int> reader = v => v + 1;
+        return reader(x);
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_VirtualOverrideStorageWrite_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public class BaseOp
+    {
+        public virtual int Run() => 1;
+    }
+
+    public class DerivedWriter : BaseOp
+    {
+        public override int Run()
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+            return 2;
+        }
+    }
+
+    [Safe]
+    public static int Get(bool write)
+    {
+        BaseOp op = write ? new DerivedWriter() : new BaseOp();
+        return op.Run();
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ReadOnlyVirtualHierarchy_WithUnrelatedWritingHierarchy_Compiles()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public class BaseReader
+    {
+        public virtual int Read() => 10;
+    }
+
+    public class DerivedReader : BaseReader
+    {
+        public override int Read() => 20;
+    }
+
+    public class BaseWriter
+    {
+        public virtual void Write() { }
+    }
+
+    public class DerivedWriter : BaseWriter
+    {
+        public override void Write() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    }
+
+    public static void Mutate()
+    {
+        BaseWriter writer = new DerivedWriter();
+        writer.Write();
+    }
+
+    [Safe]
+    public static int Get(bool derived)
+    {
+        BaseReader reader = derived ? new DerivedReader() : new BaseReader();
+        return reader.Read();
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
     }
 }

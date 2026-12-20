@@ -58,6 +58,9 @@ namespace Neo.Compiler
         private readonly Stack<List<ILocalSymbol>> _blockSymbols = new();
         private readonly List<Instruction> _instructions = new();
         private readonly HashSet<MethodConvert> _callees = new();
+        private readonly HashSet<MethodConvert> _delegateTargets = new();
+        private readonly List<(INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCalls = new();
+        private readonly HashSet<Instruction> _virtualCallInstructions = new();
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
         private readonly JumpTarget _startTarget = new();
         private readonly Dictionary<ILabelSymbol, JumpTarget> _labels = new(SymbolEqualityComparer.Default);
@@ -87,11 +90,24 @@ namespace Neo.Compiler
 
         /// <summary>
         /// The set of in-contract methods this method directly calls through a statically
-        /// resolvable CALL (or inline expansion). Used to follow the intra-contract call graph
-        /// when verifying the <c>[Safe]</c> ABI flag. Virtual/dynamic (CALLA) dispatch and
-        /// cross-contract (CALLT) calls are not represented here.
+        /// resolvable CALL (or inline expansion).
         /// </summary>
         public IReadOnlyCollection<MethodConvert> Callees => _callees;
+
+        /// <summary>
+        /// Delegate or method-group targets materialized via PUSHA outside vtable construction.
+        /// </summary>
+        public IReadOnlyCollection<MethodConvert> DelegateTargets => _delegateTargets;
+
+        /// <summary>
+        /// Virtual method slots invoked via CALLA in this method.
+        /// </summary>
+        public IReadOnlyList<(INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCalls => _virtualCalls;
+
+        /// <summary>
+        /// True when this method emits at least one CALLA instruction outside virtual dispatch.
+        /// </summary>
+        public bool HasNonVirtualCallA => _instructions.Any(i => i.OpCode == OpCode.CALLA && !_virtualCallInstructions.Contains(i));
 
         public IReadOnlyList<(ILocalSymbol Symbol, byte SlotIndex)> Variables => _variableSymbols;
         public bool IsEmpty => _instructions.Count == 0
@@ -265,6 +281,8 @@ namespace Neo.Compiler
                 };
                 RebindCapturedStaticField(copy, aliases);
                 clone._instructions.Add(copy);
+                if (_virtualCallInstructions.Contains(instruction))
+                    clone._virtualCallInstructions.Add(copy);
                 instructions.Add(instruction, copy);
             }
 
@@ -276,6 +294,9 @@ namespace Neo.Compiler
 
             foreach (MethodConvert callee in _callees)
                 clone._callees.Add(callee);
+            foreach (MethodConvert delegateTarget in _delegateTargets)
+                clone._delegateTargets.Add(delegateTarget);
+            clone._virtualCalls.AddRange(_virtualCalls);
             clone._variableSymbols.AddRange(_variableSymbols);
             clone.CapturedLocalSymbols.UnionWith(CapturedLocalSymbols);
             if (clone._instructions.Count > 0)
@@ -286,9 +307,16 @@ namespace Neo.Compiler
         internal void CopyAliasFrom(MethodConvert source)
         {
             foreach (Instruction instruction in source._instructions)
+            {
                 _instructions.Add(instruction);
+                if (source._virtualCallInstructions.Contains(instruction))
+                    _virtualCallInstructions.Add(instruction);
+            }
             foreach (MethodConvert callee in source._callees)
                 _callees.Add(callee);
+            foreach (MethodConvert delegateTarget in source._delegateTargets)
+                _delegateTargets.Add(delegateTarget);
+            _virtualCalls.AddRange(source._virtualCalls);
             _variableSymbols.AddRange(source._variableSymbols);
             CapturedLocalSymbols.UnionWith(source.CapturedLocalSymbols);
             if (_instructions.Count > 0)

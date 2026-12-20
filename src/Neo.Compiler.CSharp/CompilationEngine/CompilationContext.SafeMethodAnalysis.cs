@@ -9,11 +9,13 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Microsoft.CodeAnalysis;
 using Neo.Compiler.ABI;
 using Neo.SmartContract;
 using Neo.VM;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace Neo.Compiler
@@ -40,10 +42,10 @@ namespace Neo.Compiler
         /// </summary>
         /// <remarks>
         /// A violation is reported when a Safe method, or any method transitively reachable from it
-        /// through direct calls, emits a storage-write syscall or an external call that is not
-        /// provably read-only. Writes reachable only through virtual dispatch or dynamic (CALLA)
-        /// invocations remain out of scope. <c>Runtime.Notify</c> is intentionally not treated as a
-        /// mutation: emitting an event does not change contract state.
+        /// through direct calls, virtual dispatch, or dynamic delegate (CALLA) invocations, emits a
+        /// storage-write syscall or an external call that is not provably read-only.
+        /// <c>Runtime.Notify</c> is intentionally not treated as a mutation: emitting an event does
+        /// not change contract state.
         /// </remarks>
         private IEnumerable<CompilationException> GetSafeMethodViolations()
         {
@@ -67,9 +69,13 @@ namespace Neo.Compiler
                 if (!_methodsConverted.TryGetValue(method.Symbol, out MethodConvert? entry)) continue;
                 _methodsForward.TryGetValue(method.Symbol, out MethodConvert? forwardEntry);
 
-                if (TryFindReachableStorageWrite(entry!, out MethodConvert? writer) ||
-                    (forwardEntry is not null && TryFindReachableStorageWrite(forwardEntry, out writer)) ||
-                    (initializeEntry is not null && TryFindReachableStorageWrite(initializeEntry, out writer)))
+                List<MethodConvert> roots = new(3) { entry! };
+                if (forwardEntry is not null)
+                    roots.Add(forwardEntry);
+                if (initializeEntry is not null)
+                    roots.Add(initializeEntry);
+
+                if (TryFindReachableViolation(roots, WritesStorageDirectly, out MethodConvert? writer))
                 {
                     string detail = ReferenceEquals(writer, entry)
                         ? "writes to contract storage"
@@ -81,9 +87,7 @@ namespace Neo.Compiler
                         "A Safe method must not modify contract state; remove the [Safe] attribute or the state mutation.");
                 }
 
-                if (TryFindReachableWriteCapableCall(entry!, out MethodConvert? caller) ||
-                    (forwardEntry is not null && TryFindReachableWriteCapableCall(forwardEntry, out caller)) ||
-                    (initializeEntry is not null && TryFindReachableWriteCapableCall(initializeEntry, out caller)))
+                if (TryFindReachableViolation(roots, MakesWriteCapableExternalCall, out MethodConvert? caller))
                 {
                     string detail = ReferenceEquals(caller, entry)
                         ? "calls another contract without provably read-only call flags"
@@ -100,29 +104,162 @@ namespace Neo.Compiler
         }
 
         /// <summary>
-        /// Performs a depth-first walk of the intra-contract call graph starting at
-        /// <paramref name="entry"/> and reports the first method found that directly emits a
-        /// storage-write syscall (the entry method itself is checked first).
+        /// Walks the intra-contract call graph from <paramref name="roots"/> (preserving root check
+        /// order) across direct <c>CALL</c>/inline edges, virtual vtable dispatch, and delegate
+        /// <c>CALLA</c> invocations, reporting the first reachable method satisfying
+        /// <paramref name="predicate"/>.
         /// </summary>
-        private static bool TryFindReachableStorageWrite(MethodConvert entry, out MethodConvert? writer)
+        private bool TryFindReachableViolation(
+            IReadOnlyList<MethodConvert> roots,
+            Func<MethodConvert, bool> predicate,
+            out MethodConvert? violatingMethod)
         {
-            HashSet<MethodConvert> visited = new() { entry };
-            Stack<MethodConvert> pending = new();
-            pending.Push(entry);
+            List<MethodConvert> visitOrder = new();
+            HashSet<MethodConvert> visited = new();
+            Queue<MethodConvert> pending = new();
+            HashSet<MethodConvert> reachableDelegateTargets = new();
+            bool hasDelegateInvocation = false;
+            bool hasExternalDelegateParameter = false;
+
+            void Enqueue(MethodConvert candidate)
+            {
+                if (visited.Add(candidate))
+                    pending.Enqueue(candidate);
+            }
+
+            foreach (MethodConvert root in roots)
+                Enqueue(root);
+
             while (pending.Count > 0)
             {
-                MethodConvert current = pending.Pop();
-                if (WritesStorageDirectly(current))
+                MethodConvert current = pending.Dequeue();
+                visitOrder.Add(current);
+
+                foreach (MethodConvert callee in current.Callees)
+                    Enqueue(callee);
+
+                foreach (var (receiverType, slotIndex, targetSymbol) in current.VirtualCalls)
                 {
-                    writer = current;
+                    foreach (MethodConvert virtualTarget in ResolveVirtualCallTargets(receiverType, slotIndex, targetSymbol))
+                        Enqueue(virtualTarget);
+                }
+
+                if (current.Symbol.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate))
+                    hasExternalDelegateParameter = true;
+
+                foreach (MethodConvert delegateTarget in current.DelegateTargets)
+                {
+                    if (reachableDelegateTargets.Add(delegateTarget) && hasDelegateInvocation)
+                        Enqueue(delegateTarget);
+                }
+
+                if (current.HasNonVirtualCallA)
+                {
+                    if (!hasDelegateInvocation)
+                    {
+                        hasDelegateInvocation = true;
+                        foreach (MethodConvert delegateTarget in reachableDelegateTargets)
+                            Enqueue(delegateTarget);
+                    }
+
+                    if (hasExternalDelegateParameter || reachableDelegateTargets.Count == 0)
+                    {
+                        foreach (MethodConvert contractDelegateTarget in EnumerateAllDelegateTargets())
+                            Enqueue(contractDelegateTarget);
+                    }
+                }
+                else if (hasDelegateInvocation && hasExternalDelegateParameter)
+                {
+                    foreach (MethodConvert contractDelegateTarget in EnumerateAllDelegateTargets())
+                        Enqueue(contractDelegateTarget);
+                }
+            }
+
+            foreach (MethodConvert candidate in visitOrder)
+            {
+                if (predicate(candidate))
+                {
+                    violatingMethod = candidate;
                     return true;
                 }
-                foreach (MethodConvert callee in current.Callees)
-                    if (visited.Add(callee))
-                        pending.Push(callee);
             }
-            writer = null;
+
+            violatingMethod = null;
             return false;
+        }
+
+        private IEnumerable<MethodConvert> ResolveVirtualCallTargets(
+            INamedTypeSymbol receiverType,
+            int slotIndex,
+            IMethodSymbol targetSymbol)
+        {
+            HashSet<MethodConvert> targets = new();
+
+            foreach (ITypeSymbol vtableType in _vtables.Keys)
+            {
+                if (vtableType is not INamedTypeSymbol namedType)
+                    continue;
+                if (!SymbolEqualityComparer.Default.Equals(namedType, receiverType)
+                    && !Helper.InheritsFrom(namedType, receiverType))
+                    continue;
+
+                IMethodSymbol[] virtualMethods = namedType.GetAllMembers()
+                    .Where(p => !p.IsStatic)
+                    .OfType<IMethodSymbol>()
+                    .Where(p => p.IsVirtualMethod())
+                    .ToArray();
+                if ((uint)slotIndex >= (uint)virtualMethods.Length)
+                    continue;
+
+                IMethodSymbol resolvedSymbol = virtualMethods[slotIndex];
+                if (!resolvedSymbol.IsAbstract && _methodsConverted.TryGetValue(resolvedSymbol, out MethodConvert? resolvedConvert))
+                    AddWithByRefAliases(resolvedConvert, targets);
+            }
+
+            foreach (MethodConvert converted in _methodsConverted)
+            {
+                if (OverridesOrEquals(converted.Symbol, targetSymbol))
+                    AddWithByRefAliases(converted, targets);
+            }
+
+            return targets;
+        }
+
+        private void AddWithByRefAliases(MethodConvert convert, HashSet<MethodConvert> targets)
+        {
+            if (!targets.Add(convert))
+                return;
+
+            foreach (var ((method, _), alias) in _byRefAliasMethods)
+            {
+                if (ReferenceEquals(method, convert))
+                    targets.Add(alias);
+            }
+        }
+
+        private static bool OverridesOrEquals(IMethodSymbol candidate, IMethodSymbol target)
+        {
+            for (IMethodSymbol? current = candidate; current is not null; current = current.OverriddenMethod)
+            {
+                if (SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, target.OriginalDefinition))
+                    return true;
+            }
+            return false;
+        }
+
+        private IEnumerable<MethodConvert> EnumerateAllDelegateTargets()
+        {
+            foreach (MethodConvert method in _methodsConverted)
+                foreach (MethodConvert target in method.DelegateTargets)
+                    yield return target;
+
+            foreach (MethodConvert lambda in _contextualLambdas)
+                foreach (MethodConvert target in lambda.DelegateTargets)
+                    yield return target;
+
+            foreach (MethodConvert alias in _methodsByRefAliases)
+                foreach (MethodConvert target in alias.DelegateTargets)
+                    yield return target;
         }
 
         /// <summary>
@@ -139,33 +276,6 @@ namespace Neo.Compiler
                 if (Array.IndexOf(StorageWriteSyscalls, token) >= 0)
                     return true;
             }
-            return false;
-        }
-
-        /// <summary>
-        /// Mirrors <see cref="TryFindReachableStorageWrite"/> but looks for write-capable external
-        /// calls. A method marked <c>[Safe]</c> must not be able to mutate state through another
-        /// contract, so CALLT tokens and <c>System.Contract.Call</c> invocations that may carry
-        /// <see cref="CallFlags.WriteStates"/> are treated as state mutations.
-        /// </summary>
-        private bool TryFindReachableWriteCapableCall(MethodConvert entry, out MethodConvert? caller)
-        {
-            HashSet<MethodConvert> visited = new() { entry };
-            Stack<MethodConvert> pending = new();
-            pending.Push(entry);
-            while (pending.Count > 0)
-            {
-                MethodConvert current = pending.Pop();
-                if (MakesWriteCapableExternalCall(current))
-                {
-                    caller = current;
-                    return true;
-                }
-                foreach (MethodConvert callee in current.Callees)
-                    if (visited.Add(callee))
-                        pending.Push(callee);
-            }
-            caller = null;
             return false;
         }
 
