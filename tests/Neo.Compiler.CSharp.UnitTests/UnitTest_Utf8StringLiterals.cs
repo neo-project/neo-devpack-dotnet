@@ -35,6 +35,8 @@ public class UnitTest_Utf8StringLiterals
             {
                 private static int PrivateHelper(ReadOnlySpan<byte> data, int fromEnd)
                     => data.Length * 1000 + data[^fromEnd];
+                private static int OptionalSpan(ReadOnlySpan<byte> data = default)
+                    => data.Length * 10 + (data.IsEmpty ? 1 : 0);
 
                 [DisplayName("Ascii")]
                 public static byte[] Ascii() => "neo"u8.ToArray();
@@ -66,6 +68,8 @@ public class UnitTest_Utf8StringLiterals
                 [DisplayName("DefaultAndEmptySpan")]
                 public static int DefaultAndEmptySpan(int kind)
                 {
+                    if (kind == 4)
+                        return OptionalSpan();
                     ReadOnlySpan<byte> span = kind switch
                     {
                         0 => default,
@@ -123,6 +127,7 @@ public class UnitTest_Utf8StringLiterals
         Assert.AreEqual(1, (int)contract.DefaultAndEmptySpan(1)!);
         Assert.AreEqual(1, (int)contract.DefaultAndEmptySpan(2)!);
         Assert.AreEqual(30, (int)contract.DefaultAndEmptySpan(3)!);
+        Assert.AreEqual(1, (int)contract.DefaultAndEmptySpan(4)!);
         Assert.AreEqual('A' + 'B' + 'C', (int)contract.SumBytes()!);
         CollectionAssert.AreEqual("Neo"u8.ToArray(), contract.CopyIsMutable());
         Assert.AreEqual('n', (int)contract.OriginalUnchanged()!);
@@ -162,6 +167,32 @@ public class UnitTest_Utf8StringLiterals
         StringAssert.Contains(
             string.Join(Environment.NewLine, paramContext.Diagnostics.Select(p => p.ToString())),
             "exported contract ABI parameter type");
+
+        var unsupportedMemberSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int BadSlice() => "neo"u8.Slice(1).Length;
+            }
+            """;
+
+        var unsupportedMemberContext = TestHelper.CompileSingleContract(unsupportedMemberSource);
+        Assert.IsFalse(unsupportedMemberContext.Success);
+
+        var unsupportedStaticSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static bool BadEquals() => ReadOnlySpan<byte>.Equals("a"u8, "a"u8);
+            }
+            """;
+
+        var unsupportedStaticContext = TestHelper.CompileSingleContract(unsupportedStaticSource);
+        Assert.IsFalse(unsupportedStaticContext.Success);
     }
 
     public abstract class Utf8Contract(SmartContractInitialize initialize)

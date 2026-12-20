@@ -480,34 +480,33 @@ internal partial class MethodConvert
 
         if (symbol.IsStatic)
         {
-            if (symbol.Name == "get_Empty" && symbol.Parameters.Length == 0)
-            {
-                Push(System.Array.Empty<byte>());
-                return true;
-            }
-            return false;
+            if (symbol.Name != "get_Empty" || symbol.Parameters.Length != 0)
+                return false;
+
+            Push(System.Array.Empty<byte>());
+            return true;
         }
+
+        if (instanceExpression is null)
+            return false;
 
         switch (symbol.Name)
         {
             case "get_Length" when symbol.Parameters.Length == 0:
-                if (instanceExpression is not null)
-                    ConvertExpression(model, instanceExpression);
+                ConvertExpression(model, instanceExpression);
                 Size();
                 return true;
             case "get_IsEmpty" when symbol.Parameters.Length == 0:
-                if (instanceExpression is not null)
-                    ConvertExpression(model, instanceExpression);
+                ConvertExpression(model, instanceExpression);
                 Size();
                 Push(0);
                 AddInstruction(OpCode.NUMEQUAL);
                 return true;
             case "ToArray" when symbol.Parameters.Length == 0:
-                if (instanceExpression is not null)
-                    ConvertExpression(model, instanceExpression);
+                ConvertExpression(model, instanceExpression);
                 ChangeType(VM.Types.StackItemType.Buffer);
                 return true;
-            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg] && instanceExpression is not null:
+            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg]:
                 ConvertExpression(model, instanceExpression);
                 ConvertExpression(model, ExtractExpression(indexArg));
                 PickItem();

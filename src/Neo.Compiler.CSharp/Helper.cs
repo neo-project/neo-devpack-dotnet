@@ -174,9 +174,6 @@ namespace Neo.Compiler
 
         public static StackItemType GetStackItemType(this ITypeSymbol type)
         {
-            if (type.IsReadOnlySpanOfByte())
-                return StackItemType.ByteString;
-
             return type.SpecialType switch
             {
                 SpecialType.System_Boolean => StackItemType.Boolean,
