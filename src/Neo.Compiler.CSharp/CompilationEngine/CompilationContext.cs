@@ -94,11 +94,23 @@ namespace Neo.Compiler
         public string? ContractName => _displayName ?? (_allowBaseName ? Options.BaseName : null) ?? _className;
         private string? Source { get; set; }
 
+        internal IEnumerable<MethodConvert> ConvertedMethods => _methodsConverted;
+        internal IEnumerable<MethodConvert> ContextualLambdas => _contextualLambdas;
+        internal IEnumerable<MethodConvert> ByRefAliasMethods => _methodsByRefAliases;
+        internal IEnumerable<MethodConvert> ForwardMethods => _methodsForward;
+        internal IReadOnlyList<AbiMethod> ExportedMethods => _methodsExported;
+        internal IReadOnlyDictionary<IFieldSymbol, byte> StaticFieldSlots => _staticFields;
+        internal IReadOnlyList<MethodToken> MethodTokens => _methodTokens;
         internal IEnumerable<IFieldSymbol> StaticFieldSymbols => _staticFields.OrderBy(p => p.Value).Select(p => p.Key);
         internal IEnumerable<(byte, ITypeSymbol)> VTables => _vtables.OrderBy(p => p.Value).Select(p => (p.Value, p.Key));
         internal IReadOnlyList<IReadOnlyDictionary<byte, byte>> ByRefAliasSignatures => _byRefAliasSignatures;
         internal int StaticFieldCount => _staticFields.Count + _anonymousStaticFields.Count + _vtables.Count;
         private byte[] Script => _script ??= GetInstructions().Select(p => p.ToArray()).SelectMany(p => p).ToArray();
+
+        /// <summary>
+        /// Constructs a typed NeoIR module (<see cref="IR.IrModule"/>) directly from this compiled contract context.
+        /// </summary>
+        public IR.IrModule CreateIrModule() => IR.IrBuilder.Build(this);
 
         /// <summary>
         /// Specify the contract to be compiled.

@@ -1040,7 +1040,9 @@ internal partial class MethodConvert
             AddInstruction(OpCode.SWAP);
             AddInstruction(OpCode.DROP);
         }
-        AddInstruction(OpCode.CALLA);
+        Instruction callInstruction = AddInstruction(OpCode.CALLA);
+        int argumentCount = symbol.Parameters.Length + (NeedInstanceConstructor(symbol) ? 1 : 0);
+        callInstruction.IndirectCallSignature = new IR.IrCallSignature(argumentCount, !symbol.ReturnsVoid);
     }
 
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null)
