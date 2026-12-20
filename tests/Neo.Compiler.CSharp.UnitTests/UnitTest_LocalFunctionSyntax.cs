@@ -37,6 +37,16 @@ public class UnitTest_LocalFunctionSyntax
             {
                 private int _unusedInstanceField = 7;
 
+                private static void IncrementValue(ref int value)
+                {
+                    value++;
+                }
+
+                private static void AssignValue(int source, out int target)
+                {
+                    target = source * 3;
+                }
+
                 [DisplayName("BasicAndStatic")]
                 public static int BasicAndStatic(int x, int y)
                 {
@@ -129,6 +139,34 @@ public class UnitTest_LocalFunctionSyntax
                     Func<int, int> outerAdder = delta => value + delta;
                     return Apply(value) + ExprApply(value) + outerAdder(1);
                 }
+
+                [DisplayName("ConditionalRefInLocalFunction")]
+                public static int ConditionalRefInLocalFunction(int value, bool change)
+                {
+                    static int Helper(int x, bool update)
+                    {
+                        if (update) IncrementValue(ref x);
+                        return x;
+                    }
+                    return Helper(value, change);
+                }
+
+                [DisplayName("ConditionalLocalRefAndOutInLocalFunction")]
+                public static int ConditionalLocalRefAndOutInLocalFunction(int value, bool change)
+                {
+                    int Helper(int seed, bool update)
+                    {
+                        int local = seed;
+                        int assigned = seed + 10;
+                        if (update)
+                        {
+                            IncrementValue(ref local);
+                            AssignValue(seed, out assigned);
+                        }
+                        return local * 100 + assigned;
+                    }
+                    return Helper(value, change);
+                }
             }
             """;
 
@@ -158,6 +196,10 @@ public class UnitTest_LocalFunctionSyntax
         Assert.AreEqual(new BigInteger(11), contract.CheckedOverflow(5, 6));
         Assert.AreEqual(new BigInteger(12), contract.ForwardCallAndRefOut(5));
         Assert.AreEqual(new BigInteger(27), contract.NestedLambdaCapturingLocalFunctionParam(7));
+        Assert.AreEqual(new BigInteger(5), contract.ConditionalRefInLocalFunction(5, false));
+        Assert.AreEqual(new BigInteger(6), contract.ConditionalRefInLocalFunction(5, true));
+        Assert.AreEqual(new BigInteger(515), contract.ConditionalLocalRefAndOutInLocalFunction(5, false));
+        Assert.AreEqual(new BigInteger(615), contract.ConditionalLocalRefAndOutInLocalFunction(5, true));
     }
 
     [TestMethod]
@@ -297,5 +339,7 @@ public class UnitTest_LocalFunctionSyntax
         public abstract BigInteger? CheckedOverflow(BigInteger? a, BigInteger? b);
         public abstract BigInteger? ForwardCallAndRefOut(BigInteger? value);
         public abstract BigInteger? NestedLambdaCapturingLocalFunctionParam(BigInteger? value);
+        public abstract BigInteger? ConditionalRefInLocalFunction(BigInteger? value, bool? change);
+        public abstract BigInteger? ConditionalLocalRefAndOutInLocalFunction(BigInteger? value, bool? change);
     }
 }

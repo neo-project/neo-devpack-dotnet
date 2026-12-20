@@ -75,7 +75,8 @@ internal partial class MethodConvert
             return;
 
         IEnumerable<ArgumentSyntax> arguments = SyntaxNode
-            .DescendantNodesAndSelf(descendIntoChildren: static node =>
+            .DescendantNodesAndSelf(descendIntoChildren: node =>
+                node == SyntaxNode ||
                 node is not LambdaExpressionSyntax and
                     not AnonymousMethodExpressionSyntax and
                     not LocalFunctionStatementSyntax)
