@@ -192,11 +192,13 @@ namespace Neo.Compiler
             if (syntax.Modifiers.Any(SyntaxKind.AsyncKeyword))
                 throw CompilationException.UnsupportedSyntax(syntax, "Async local functions are not supported.");
 
+            if (syntax.Modifiers.Any(SyntaxKind.ExternKeyword))
+                throw CompilationException.UnsupportedSyntax(syntax, "Extern local functions are not supported.");
+
             if (syntax.TypeParameterList is not null)
                 throw CompilationException.UnsupportedSyntax(syntax, "Generic local functions are not supported. Move the method to a class-level generic method.");
 
-            if (model.GetDeclaredSymbol(syntax) is not IMethodSymbol methodSymbol)
-                return;
+            IMethodSymbol methodSymbol = model.GetDeclaredSymbol(syntax)!;
 
             if (IsInGenericContext(methodSymbol))
                 throw CompilationException.UnsupportedSyntax(syntax, "Local functions inside generic types or methods are not supported. Move the function to a non-generic class-level method.");
@@ -207,10 +209,7 @@ namespace Neo.Compiler
             if (syntax.Modifiers.Any(SyntaxKind.StaticKeyword))
                 return;
 
-            SyntaxNode? body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody?.Expression;
-            if (body is null)
-                return;
-
+            SyntaxNode body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody!.Expression;
             DataFlowAnalysis dataFlow = model.AnalyzeDataFlow(body);
             if (!dataFlow.Succeeded || CapturesEnclosingState(dataFlow, methodSymbol))
             {
@@ -245,15 +244,12 @@ namespace Neo.Compiler
             if (symbol is IParameterSymbol { IsThis: true })
                 return false;
 
-            if (symbol is not ILocalSymbol and not IParameterSymbol)
-                return true;
-
-            for (ISymbol? current = symbol.ContainingSymbol; current is not null; current = current.ContainingSymbol)
+            for (ISymbol? current = symbol.ContainingSymbol;
+                 current is IMethodSymbol { MethodKind: MethodKind.LocalFunction or MethodKind.AnonymousFunction };
+                 current = current.ContainingSymbol)
             {
                 if (SymbolEqualityComparer.Default.Equals(current, localFunctionSymbol))
                     return true;
-                if (current is IMethodSymbol { MethodKind: not MethodKind.LocalFunction and not MethodKind.AnonymousFunction })
-                    return false;
             }
 
             return false;

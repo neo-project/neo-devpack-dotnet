@@ -399,6 +399,45 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
+    public async Task ExternLocalFunction_IsFlagged()
+    {
+        var test = """
+                   using System.Runtime.InteropServices;
+
+                   class Test
+                   {
+                       int Outer()
+                       {
+                           {|#0:[DllImport("native")]
+                           static extern int NativeCall();|}
+                           return NativeCall();
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task RefReadonlyLocalFunction_IsFlagged()
+    {
+        var test = """
+                   class Test
+                   {
+                       int Outer(int x)
+                       {
+                           {|#0:ref readonly int Select(ref int value) => ref value;|}
+                           return Select(ref x);
+                       }
+                   }
+                   """;
+
+        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.LocalFunctionRuleId).WithLocation(0);
+        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
     public async Task AwaitUsing_IsFlagged()
     {
         var test = """

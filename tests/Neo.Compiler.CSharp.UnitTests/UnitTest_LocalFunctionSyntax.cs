@@ -11,6 +11,7 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler.CSharp.UnitTests;
+using Neo.Json;
 using Neo.SmartContract.Testing;
 using System;
 using System.Linq;
@@ -139,6 +140,16 @@ public class UnitTest_LocalFunctionSyntax
         var engine = new TestEngine(true);
         var contract = engine.Deploy<LocalFunctionContract>(context.CreateExecutable(), context.CreateManifest());
 
+        var debugMethods = (JArray)context.CreateDebugInformation()["methods"]!;
+        var addDebug = debugMethods.OfType<JObject>().Single(m => m["name"]!.AsString() == "Contract,Add");
+        CollectionAssert.AreEqual(
+            new[] { "a,Integer,0", "b,Integer,1" },
+            ((JArray)addDebug["params"]!).Select(p => p!.AsString()).ToArray());
+        var tripleDebug = debugMethods.OfType<JObject>().Single(m => m["name"]!.AsString() == "Contract,Triple");
+        CollectionAssert.AreEqual(
+            new[] { "n,Integer,0" },
+            ((JArray)tripleDebug["params"]!).Select(p => p!.AsString()).ToArray());
+
         Assert.AreEqual(new BigInteger(14), contract.BasicAndStatic(3, 4));
         Assert.AreEqual(new BigInteger(120), contract.Recursive(5));
         Assert.AreEqual(new BigInteger(15), contract.VoidAndNested(10));
@@ -224,6 +235,24 @@ public class UnitTest_LocalFunctionSyntax
                 return alias;
             }
             """, "returning by reference are not supported");
+
+        AssertRejectedByBoth("""
+            public static int RefReadonlyReturn(int x)
+            {
+                ref readonly int Select(ref int value) => ref value;
+                ref readonly int alias = ref Select(ref x);
+                return alias;
+            }
+            """, "returning by reference are not supported");
+
+        AssertRejectedByBoth("""
+            public static int ExternLocal()
+            {
+                [System.Runtime.InteropServices.DllImport("native")]
+                static extern int NativeCall();
+                return NativeCall();
+            }
+            """, "Extern local functions are not supported");
 
         AssertRejectedByBoth("""
             public static int AsyncLocal()

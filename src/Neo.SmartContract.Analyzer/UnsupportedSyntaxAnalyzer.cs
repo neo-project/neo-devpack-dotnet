@@ -90,7 +90,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
     private static readonly DiagnosticDescriptor LocalFunctionRule = CreateDescriptor(
         LocalFunctionRuleId,
         "Local function is not supported",
-        "Only non-capturing, non-async, non-generic, non-ref-returning local functions are supported by the Neo compiler.");
+        "Only non-capturing, non-async, non-extern, non-generic, non-ref-returning local functions are supported by the Neo compiler.");
 
     private static readonly DiagnosticDescriptor AwaitForEachRule = CreateDescriptor(
         AwaitForEachRuleId,
@@ -239,6 +239,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
             return;
 
         if (localFunction.Modifiers.Any(SyntaxKind.AsyncKeyword) ||
+            localFunction.Modifiers.Any(SyntaxKind.ExternKeyword) ||
             localFunction.TypeParameterList is not null)
         {
             context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
@@ -297,15 +298,12 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         if (symbol is IParameterSymbol { IsThis: true })
             return false;
 
-        if (symbol is not ILocalSymbol and not IParameterSymbol)
-            return true;
-
-        for (ISymbol? current = symbol.ContainingSymbol; current is not null; current = current.ContainingSymbol)
+        for (ISymbol? current = symbol.ContainingSymbol;
+             current is IMethodSymbol { MethodKind: MethodKind.LocalFunction or MethodKind.AnonymousFunction };
+             current = current.ContainingSymbol)
         {
             if (SymbolEqualityComparer.Default.Equals(current, localFunctionSymbol))
                 return true;
-            if (current is IMethodSymbol { MethodKind: not MethodKind.LocalFunction and not MethodKind.AnonymousFunction })
-                return false;
         }
 
         return false;
