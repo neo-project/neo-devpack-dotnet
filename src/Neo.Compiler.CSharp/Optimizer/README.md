@@ -118,6 +118,7 @@ handler targets and continuations after a possible finally start without facts.
 
 **Key Optimizations**:
 - **Method-token rewriting** (`RemoveMethodToken`): drops unused method tokens and renumbers `CALLT` operands accordingly
+- **Producer-before-SWAP canonicalization**: before final layout, reorders adjacent stack-independent constant/slot loads followed by `SWAP` (for example `LDARG0 LDARG1 SWAP -> LDARG1 LDARG0`); running after the instruction-generating passes also covers patterns exposed by scalar inlining, constant folding and control-flow rewrites
 
 (NOP removal is part of the in-codegen cleanup, not a strategy pass.)
 

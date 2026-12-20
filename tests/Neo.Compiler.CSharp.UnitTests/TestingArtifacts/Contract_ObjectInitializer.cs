@@ -13,12 +13,12 @@ public abstract class Contract_ObjectInitializer(Neo.SmartContract.Testing.Smart
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_ObjectInitializer"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""indexInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""fromEndIndexInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":234,""safe"":false},{""name"":""propertyInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":369,""safe"":false},{""name"":""fieldInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":386,""safe"":false},{""name"":""_initialize"",""parameters"":[],""returntype"":""Void"",""offset"":399,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_ObjectInitializer"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""indexInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""fromEndIndexInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":234,""safe"":false},{""name"":""propertyInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":369,""safe"":false},{""name"":""fieldInitializer"",""parameters"":[{""name"":""a"",""type"":""Integer""}],""returntype"":""Integer"",""offset"":386,""safe"":false},{""name"":""_initialize"",""parameters"":[],""returntype"":""Void"",""offset"":398,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
 
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP2UAVcBARjEIRHAShF4UzR8ShJ4nErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn1M0VHARaDWoAAAAGqBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ8SaDR+nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAMUNAl4EM55etBAVwABWBqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeJ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9gQFcAAngQznnOQFcBARBgGMQhEcBKNFtLNGBQn3g0aVM0iHAXaDTcARAnoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn1ieSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQBE1RP///xFAVwABEjU5////eBDOykBXAAETNSv///94QFcBARAQEsB4SxBR0HBoEM5AVwEBEHhQEsBwaBHOQFYBEGBA7iVD4g==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP2TAVcBARjEIRHAShF4UzR8ShJ4nErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn1M0VHARaDWoAAAAGqBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ8SaDR+nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BXAAMUNAl4EM55etBAVwABWBqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfeJ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9gQFcAAngQznnOQFcBARBgGMQhEcBKNFtLNGBQn3g0aVM0iHAXaDTcARAnoErKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn1ieSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQBE1RP///xFAVwABEjU5////eBDOykBXAAETNSv///94QFcBARAQEsB4SxBR0HBoEM5AVwEBeBASwHBoEc5AVgEQYECw2W+W").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,11 +28,10 @@ public abstract class Contract_ObjectInitializer(Neo.SmartContract.Testing.Smart
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEBEHhQEsBwaBHOQA==
+    /// Script: VwEBeBASwHBoEc5A
     /// INITSLOT 0101 [64 datoshi]
-    /// PUSH0 [1 datoshi]
     /// LDARG0 [2 datoshi]
-    /// SWAP [2 datoshi]
+    /// PUSH0 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PACK [2048 datoshi]
     /// STLOC0 [2 datoshi]

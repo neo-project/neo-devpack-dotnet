@@ -1,5 +1,5 @@
 {
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_ObjectInitializer.Test_FieldInitializer#1": 271332,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_ObjectInitializer.Test_FieldInitializer#1": 271301,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_ObjectInitializer.Test_FromEndIndexInitializer#1": 278521,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_ObjectInitializer.Test_IndexInitializer#1": 276913,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_ObjectInitializer.Test_PartialObjectInitializer_PreservesDeclaredInitializers[All]#1": 1000100610,

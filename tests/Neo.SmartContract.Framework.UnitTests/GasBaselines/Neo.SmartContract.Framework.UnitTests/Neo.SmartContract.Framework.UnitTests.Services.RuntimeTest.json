@@ -19,7 +19,7 @@
   "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_GetTransactionValidUntilBlock#1": 271773,
   "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_GetTransactionVersion#1": 271773,
   "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_InvocationCounter#1": 541478,
-  "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_LoadScript#1": 292568,
+  "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_LoadScript#1": 292536,
   "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_Log#1": 271574,
   "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_Platform#1": 270650,
   "Neo.SmartContract.Framework.UnitTests.Services.RuntimeTest.Test_Random#1": 270859,

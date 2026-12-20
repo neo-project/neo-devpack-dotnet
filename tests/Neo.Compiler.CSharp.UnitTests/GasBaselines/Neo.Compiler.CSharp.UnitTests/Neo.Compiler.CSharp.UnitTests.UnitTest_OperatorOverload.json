@@ -1,15 +1,15 @@
 {
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ArithmeticUsesOperatorBody#1": 283587,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ArithmeticUsesOperatorBody#1": 283525,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ChainedOperators#1": 282867,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignment#1": 280638,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignmentAppliesOutConversion#1": 276415,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignment#1": 280607,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignmentAppliesOutConversion#1": 276384,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_CompoundAssignmentOnElement#1": 280353,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_EqualityUsesOperatorBody#1": 282190,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_EqualityUsesOperatorBody#1": 282128,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ExplicitConversionCallsOperator#1": 273628,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_ImplicitConversionCallsOperator#1": 274514,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_IncrementDecrement#1": 282117,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_InequalityUsesOperatorBody#1": 274957,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_InequalityUsesOperatorBody#1": 274895,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_NullableCompoundAssignmentAppliesOutConversion#1": 277793,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_NullableCompoundAssignmentAppliesOutConversion#2": 271397,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_RelationalUsesOperatorBody#1": 273810
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_OperatorOverload.Test_RelationalUsesOperatorBody#1": 273779
 }

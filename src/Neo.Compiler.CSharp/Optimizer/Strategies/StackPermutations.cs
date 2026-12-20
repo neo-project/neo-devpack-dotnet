@@ -12,6 +12,7 @@
 using Neo.SmartContract;
 using Neo.VM;
 using System.Collections.Generic;
+using System.Linq;
 using static Neo.Compiler.ControlFlow.OpCodeTypes;
 
 namespace Neo.Optimizer;
@@ -116,5 +117,32 @@ internal static class StackPermutations
                     replacements.Add(old, ScriptGraph.CreateInstruction(replacement));
             }
         }
+    }
+
+    public static HashSet<Instruction> RewriteProducersBeforeSwap(
+        List<Instruction> block, Dictionary<Instruction, Instruction> replacements)
+    {
+        HashSet<Instruction> removed = [];
+        for (int index = 0; index + 2 < block.Count; index++)
+        {
+            Instruction first = block[index];
+            Instruction second = block[index + 1];
+            Instruction swap = block[index + 2];
+            if (!IsStackIndependentProducer(first.OpCode)
+                || !IsStackIndependentProducer(second.OpCode)
+                || swap.OpCode != OpCode.SWAP)
+                continue;
+
+            replacements.Add(first, Clone(second));
+            replacements.Add(second, Clone(first));
+            removed.Add(swap);
+            index += 2;
+        }
+        return removed;
+    }
+
+    private static Instruction Clone(Instruction instruction)
+    {
+        return ScriptGraph.CreateInstruction(instruction.OpCode, instruction.Operand.ToArray());
     }
 }

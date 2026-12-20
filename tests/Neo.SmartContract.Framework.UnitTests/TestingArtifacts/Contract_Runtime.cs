@@ -18,7 +18,7 @@ public abstract class Contract_Runtime(Neo.SmartContract.Testing.SmartContractIn
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP3jAUGEJxFDQEG3w4gDQEFr3qkoQEEUiNjOQEGyefz2QEHF+6DgQEFMSZLcQEHpfTigQFcAAXhBz+dHlkBXAAF4Qfgn7IxAVwEBeEEnQzXxcGjKQFcEABBwC0EnQzXxcRByImhpas5zaGsSzhLOStkhJApK2SgkAzrbIUrKFDIDOp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9wakqcSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfckVqacowl2hAVwMBEHB4QSdDNfFxEHIiZmhpas4SzhLOStkhJApK2SgkAzrbIUrKFDIDOp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9wakqcSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfckVqacowmWhAVwEAQS1RCDBwaBDOQFcBAEEtUQgwcGgRzkBXAQBBLVEIMHBoEs5AVwEAQS1RCDBwaBPOQFcBAEEtUQgwcGhAVwEAQS1RCDBwaBTOQFcBAEEtUQgwcGgVzkBXAQBBLVEIMHBoFs5AVwEAQS1RCDBwaBfOQFcBAgwBnnB4eVASwB9oQbMMgI9K2SEkCkrZKCQDOtshSsoUMgM6QJ7VSGc=").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP3iAUGEJxFDQEG3w4gDQEFr3qkoQEEUiNjOQEGyefz2QEHF+6DgQEFMSZLcQEHpfTigQFcAAXhBz+dHlkBXAAF4Qfgn7IxAVwEBeEEnQzXxcGjKQFcEABBwC0EnQzXxcRByImhpas5zaGsSzhLOStkhJApK2SgkAzrbIUrKFDIDOp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9wakqcSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfckVqacowl2hAVwMBEHB4QSdDNfFxEHIiZmhpas4SzhLOStkhJApK2SgkAzrbIUrKFDIDOp5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9wakqcSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfckVqacowmWhAVwEAQS1RCDBwaBDOQFcBAEEtUQgwcGgRzkBXAQBBLVEIMHBoEs5AVwEAQS1RCDBwaBPOQFcBAEEtUQgwcGhAVwEAQS1RCDBwaBTOQFcBAEEtUQgwcGgVzkBXAQBBLVEIMHBoFs5AVwEAQS1RCDBwaBfOQFcBAgwBnnB5eBLAH2hBswyAj0rZISQKStkoJAM62yFKyhQyAzpA4THqyA==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -41,13 +41,12 @@ public abstract class Contract_Runtime(Neo.SmartContract.Testing.SmartContractIn
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwECDAGecHh5UBLAH2hBswyAj0rZISQKStkoJAM62yFKyhQyAzpA
+    /// Script: VwECDAGecHl4EsAfaEGzDICPStkhJApK2SgkAzrbIUrKFDIDOkA=
     /// INITSLOT 0102 [64 datoshi]
     /// PUSHDATA1 9E '?' [8 datoshi]
     /// STLOC0 [2 datoshi]
-    /// LDARG0 [2 datoshi]
     /// LDARG1 [2 datoshi]
-    /// SWAP [2 datoshi]
+    /// LDARG0 [2 datoshi]
     /// PUSH2 [1 datoshi]
     /// PACK [2048 datoshi]
     /// PUSH15 [1 datoshi]
