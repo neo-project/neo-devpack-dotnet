@@ -28,13 +28,33 @@ public class UnitTest_CapturedAggregateEscape
     [DataRow("private static List<Func<int>> list = new(); private static void Store(int n) { list.Add(() => n); } public static int Probe() { Store(3); return list[0](); }")]
     [DataRow("private static List<Func<int>> Make(int n) { var list = new List<Func<int>>(); list.Add(() => n); var alias = list; return alias; } public static int Probe() => Make(3)[0]();")]
     [DataRow("private static Func<int> Make(int n) { var list = new List<Func<int>>(); list.Add(() => n); return list[0]; } public static int Probe() => Make(3)();")]
+    [DataRow("private static (Func<int>, int) Make(int n) => ValueTuple.Create(() => n, 0); public static int Probe() => Make(3).Item1();")]
+    [DataRow("private class Box { public Func<int> Callback; public Box(Func<int> callback) { Callback = callback; } } private static Box Make(int n) => new Box(() => n); public static int Probe() => Make(3).Callback();")]
+    [DataRow("private class Box { public Func<int> Callback; public Box(Func<int> callback) { Callback = callback; } } private static Box Make(int n) => new(() => n); public static int Probe() => Make(3).Callback();")]
     public void AggregateCaptureCannotEscape(string members)
+    {
+        AssertCaptureRejected(Wrap(members));
+    }
+
+    [TestMethod]
+    [DataRow("Add", "int unused", "Add(0)")]
+    [DataRow("Clear", "int unused", "Clear(0)")]
+    [DataRow("RemoveAt", "bool unused", "RemoveAt(true)")]
+    [DataRow("Count", "", "Count()")]
+    public void ListExtensionCannotEscape(string name, string parameter, string call)
+    {
+        var source = Wrap($"private static List<Func<int>> Make(int n) {{ var list = new List<Func<int>>(); list.Add(() => n); return list.{call}; }} public static int Probe() => Make(3)[0]();") +
+            $" public static class Extensions {{ public static List<Func<int>> {name}(this List<Func<int>> list{(parameter.Length == 0 ? "" : ", " + parameter)}) => list; }}";
+        AssertCaptureRejected(source);
+    }
+
+    private static void AssertCaptureRejected(string source)
     {
         foreach (var optimization in new[] { CompilationOptions.OptimizationType.None, CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
         {
             var options = TestHelper.CreateDefaultOptions();
             options.Optimize = optimization;
-            var context = TestHelper.CompileSingleContract(Wrap(members), options);
+            var context = TestHelper.CompileSingleContract(source, options);
             Assert.IsFalse(context.Success, optimization.ToString());
             Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
                 $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
@@ -47,6 +67,8 @@ public class UnitTest_CapturedAggregateEscape
     [DataRow("private static (Func<int>, int) Make() => (() => 3, 0); public static int Probe() => Make().Item1();")]
     [DataRow("private static void Store(List<Func<int>> list) { list.Add(() => 3); } public static int Probe() { var list = new List<Func<int>>(); Store(list); return list[0](); }")]
     [DataRow("private static int Invoke(Func<int> f) => f(); public static int Probe(int n) => Invoke(() => n);")]
+    [DataRow("public static int Probe(int n) { var list = new List<Func<int>>(); list.Add(() => n); list.RemoveAt(0); list.Clear(); list.Add(() => n); return list.Count + list[0](); }")]
+    [DataRow("private class Box { public Func<int> Callback; public Box(Func<int> callback) { Callback = callback; } } private static Box Make() => new Box(() => 3); public static int Probe() => Make().Callback();")]
     public void LocalAndNonCapturingDelegatesRemainSupported(string members)
     {
         var context = TestHelper.CompileSingleContract(Wrap(members));
