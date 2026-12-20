@@ -225,6 +225,95 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         [TestMethod]
         [DataRow(OpCode.NOP, BranchType.THROW)]
         [DataRow(OpCode.ABORT, BranchType.ABORT)]
+        public void ThrowInsideNestedFinallyWithinCatchCoversOuterFinally(OpCode outerFinallyOp, BranchType expected)
+        {
+            // Outer TRY (catch=6, finally=16):
+            //   0: TRY +6, +16
+            //   3: PUSH0
+            //   4: THROW
+            //   5: NOP
+            //   6: DROP          (outer catch)
+            //   7: TRY 0, +5     (inner try-finally inside outer catch, finally=12)
+            //  10: ENDTRY +4     (to 14)
+            //  12: PUSH1         (inner finally throws)
+            //  13: THROW
+            //  14: ENDTRY +4     (to 18)
+            //  16: <outerFinallyOp>
+            //  17: ENDFINALLY
+            //  18: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x06, 0x10,
+                (byte)OpCode.PUSH0, (byte)OpCode.THROW, (byte)OpCode.NOP,
+                (byte)OpCode.DROP,
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x04,
+                (byte)OpCode.PUSH1, (byte)OpCode.THROW,
+                (byte)OpCode.ENDTRY, 0x04,
+                (byte)outerFinallyOp, (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+            Assert.AreEqual(expected, coverage.coveredMap[0]);
+
+            var handlers = new TryCatchFinallyCoverage(nef, manifest);
+            var outerTry = handlers.allTry[handlers.contractInBasicBlocks.basicBlocksByStartAddr[3]];
+            Assert.IsNotNull(outerTry.finallyBlock);
+            Assert.IsTrue(outerTry.finallyBlocks.Contains(outerTry.finallyBlock!),
+                "Outer finally block must be covered when THROW unwinds out of a nested finally inside catch.");
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(new Script(script));
+            Assert.AreEqual(VMState.FAULT, engine.Execute());
+        }
+
+        [TestMethod]
+        public void UncaughtThrowThroughInnerFinallyReachesEnclosingCatch()
+        {
+            //   0: TRY +13, 0        (catch = 13)
+            //   3: TRY 0, +5         (inner try-finally, finally = 8)
+            //   6: PUSH0
+            //   7: THROW
+            //   8: NOP               (inner finally)
+            //   9: ENDFINALLY
+            //  10: ENDTRY +7         (to 17)
+            //  12: NOP
+            //  13: DROP              (outer catch)
+            //  14: PUSH1
+            //  15: ENDTRY +2         (to 17)
+            //  17: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x0D, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.PUSH0, (byte)OpCode.THROW,
+                (byte)OpCode.NOP, (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ENDTRY, 0x07,
+                (byte)OpCode.NOP,
+                (byte)OpCode.DROP, (byte)OpCode.PUSH1, (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var handlers = new TryCatchFinallyCoverage(nef, manifest);
+            var outerTry = handlers.allTry[handlers.contractInBasicBlocks.basicBlocksByStartAddr[3]];
+            Assert.IsNotNull(outerTry.catchBlock);
+            Assert.IsTrue(outerTry.catchBlocks.Contains(outerTry.catchBlock!),
+                "Outer catch block must be covered when an inner try-finally propagates an uncaught exception.");
+            Assert.IsTrue(outerTry.endingBlocks.Contains(handlers.contractInBasicBlocks.basicBlocksByStartAddr[17]));
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(new Script(script));
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+            Assert.AreEqual(1, engine.ResultStack.Count);
+            Assert.AreEqual(System.Numerics.BigInteger.One, engine.ResultStack.Pop().GetInteger());
+        }
+
+        [TestMethod]
+        [DataRow(OpCode.NOP, BranchType.THROW)]
+        [DataRow(OpCode.ABORT, BranchType.ABORT)]
         public void UncaughtThrowRunsFinallyWithoutReachingContinuation(OpCode finallyExit, BranchType expected)
         {
             byte[] script =
