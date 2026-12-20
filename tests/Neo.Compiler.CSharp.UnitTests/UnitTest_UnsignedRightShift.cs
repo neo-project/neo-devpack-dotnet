@@ -37,6 +37,13 @@ public class UnitTest_UnsignedRightShift
             public static Bits operator >>>(Bits value, int count) => new Bits(value.Raw >>> count);
         }
 
+        public struct ImplicitInt
+        {
+            public int Value;
+            public ImplicitInt(int value) { Value = value; }
+            public static implicit operator int(ImplicitInt value) => value.Value;
+        }
+
         public class Contract : SmartContract
         {
             public static int IntShift(int x, int count) => x >>> count;
@@ -72,6 +79,12 @@ public class UnitTest_UnsignedRightShift
                 Bits bits = new(raw);
                 bits >>>= count;
                 return bits.Raw;
+            }
+
+            public static int ImplicitConvertedShift(int raw, int count)
+            {
+                ImplicitInt wrapped = new(raw);
+                return wrapped >>> count;
             }
         }
         """;
@@ -145,6 +158,8 @@ public class UnitTest_UnsignedRightShift
         Assert.AreEqual((BigInteger)int.MaxValue, contract.NullConditionalCompound(true, -1, 1));
         Assert.IsNull(contract.NullConditionalCompound(false, -1, 1));
         Assert.AreEqual((BigInteger)int.MaxValue, contract.UserDefinedShift(-1, 1));
+        Assert.AreEqual((BigInteger)int.MaxValue, contract.ImplicitConvertedShift(-1, 1));
+        Assert.AreEqual((BigInteger)(-1), contract.ImplicitConvertedShift(-1, 0));
     }
 
     [TestMethod]
@@ -185,5 +200,6 @@ public class UnitTest_UnsignedRightShift
         [DisplayName("liftedShortCompoundChecked")] public abstract BigInteger? LiftedShortCompoundChecked(BigInteger? x, BigInteger? count);
         [DisplayName("nullConditionalCompound")] public abstract BigInteger? NullConditionalCompound(bool present, BigInteger initial, BigInteger count);
         [DisplayName("userDefinedShift")] public abstract BigInteger? UserDefinedShift(BigInteger raw, BigInteger count);
+        [DisplayName("implicitConvertedShift")] public abstract BigInteger? ImplicitConvertedShift(BigInteger raw, BigInteger count);
     }
 }

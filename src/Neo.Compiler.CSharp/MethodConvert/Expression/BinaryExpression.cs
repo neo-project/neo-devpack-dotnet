@@ -498,6 +498,23 @@ internal partial class MethodConvert
         return true;
     }
 
+    private static bool IsSupportedFixedWidthUnsignedShiftType(ITypeSymbol? type)
+    {
+        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType)
+            type = nullableType.TypeArguments[0];
+
+        return type?.SpecialType is
+            SpecialType.System_Byte or
+            SpecialType.System_UInt16 or
+            SpecialType.System_Char or
+            SpecialType.System_UInt32 or
+            SpecialType.System_UInt64 or
+            SpecialType.System_SByte or
+            SpecialType.System_Int16 or
+            SpecialType.System_Int32 or
+            SpecialType.System_Int64;
+    }
+
     /// <summary>
     /// Masks signed fixed-width operands to their unsigned two's-complement width and masks the shift count for <c>&gt;&gt;&gt;</c> / <c>&gt;&gt;&gt;=</c>.
     /// Returns <see langword="true"/> when the shifted result may exceed the signed result range (for example when the masked shift count can be zero).
@@ -509,6 +526,9 @@ internal partial class MethodConvert
         ExpressionSyntax rightExpr,
         SyntaxToken operatorToken)
     {
+        if (!IsSupportedFixedWidthUnsignedShiftType(leftType) && leftExpr is not null)
+            leftType = model.GetTypeInfo(leftExpr).ConvertedType ?? leftType;
+
         if (leftType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType)
             leftType = nullableType.TypeArguments[0];
 
