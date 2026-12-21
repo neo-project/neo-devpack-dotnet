@@ -99,7 +99,47 @@ public sealed class IrCallGraph
             indirectCallsByFunction[fn] = [];
         }
 
-        foreach (IrFunction fn in module.Functions)
+        List<IrFunction> roots = module.Functions
+            .Where(static f => f.IsExported || f.Kind == IrFunctionKind.StaticInitializer)
+            .ToList();
+
+        // When explicit roots exist, discover reachable functions first so dead functions
+        // containing PUSHA or direct calls never pollute IsAddressTaken, CallersOf, or CALLA cycles.
+        HashSet<IrFunction> visited = new(ReferenceEqualityComparer.Instance);
+        if (roots.Count > 0)
+        {
+            Queue<IrFunction> reachQueue = new();
+            foreach (IrFunction root in roots)
+            {
+                if (visited.Add(root))
+                    reachQueue.Enqueue(root);
+            }
+
+            while (reachQueue.TryDequeue(out IrFunction? fn))
+            {
+                foreach (IrBasicBlock block in fn.BasicBlocks)
+                {
+                    foreach (IrInstruction instruction in block.Instructions)
+                    {
+                        if (instruction.OpCode == OpCode.CALLA ||
+                            instruction.TargetFunction is not { } target ||
+                            !outgoingMap.ContainsKey(target))
+                        {
+                            continue;
+                        }
+
+                        if (visited.Add(target))
+                            reachQueue.Enqueue(target);
+                    }
+                }
+            }
+        }
+
+        IReadOnlyList<IrFunction> graphFunctions = roots.Count > 0
+            ? module.Functions.Where(visited.Contains).ToList()
+            : module.Functions;
+
+        foreach (IrFunction fn in graphFunctions)
         {
             List<IrFunction> direct = directMap[fn];
             List<IrFunction> addr = addressMap[fn];
@@ -140,32 +180,12 @@ public sealed class IrCallGraph
             }
         }
 
-        List<IrFunction> roots = module.Functions
-            .Where(static f => f.IsExported || f.Kind == IrFunctionKind.StaticInitializer)
-            .ToList();
-
-        HashSet<IrFunction> visited = new(ReferenceEqualityComparer.Instance);
-        List<IrFunction> postOrder = [];
-
-        void VisitPostOrder(IrFunction current)
-        {
-            if (!visited.Add(current))
-                return;
-
-            foreach (IrFunction callee in outgoingMap[current])
-            {
-                VisitPostOrder(callee);
-            }
-            postOrder.Add(current);
-        }
-
-        foreach (IrFunction root in roots)
-        {
-            VisitPostOrder(root);
-        }
-
-        List<IrFunction> reachable = module.Functions.Where(visited.Contains).ToList();
-        List<IrFunction> unreachable = module.Functions.Where(f => !visited.Contains(f)).ToList();
+        List<IrFunction> reachable = roots.Count > 0
+            ? module.Functions.Where(visited.Contains).ToList()
+            : [];
+        List<IrFunction> unreachable = roots.Count > 0
+            ? module.Functions.Where(f => !visited.Contains(f)).ToList()
+            : module.Functions.ToList();
 
         // Conservatively account for CALLA indirect call sites targeting signature-compatible
         // address-taken functions when computing recursion and caller relationships.
@@ -204,6 +224,34 @@ public sealed class IrCallGraph
                 }
             }
             effectiveCallMap[fn] = edges;
+        }
+
+        // Compute iterative post-order over effectiveCallMap (handles both rooted and unrooted modules).
+        List<IrFunction> postOrder = [];
+        HashSet<IrFunction> poVisited = new(ReferenceEqualityComparer.Instance);
+        IReadOnlyList<IrFunction> poSeeds = roots.Count > 0 ? roots : module.Functions;
+        Stack<(IrFunction Function, int NextEdgeIndex)> poStack = new();
+        foreach (IrFunction seed in poSeeds)
+        {
+            if (!poVisited.Add(seed))
+                continue;
+            poStack.Push((seed, 0));
+            while (poStack.Count > 0)
+            {
+                var (current, nextIdx) = poStack.Pop();
+                List<IrFunction> callees = effectiveCallMap[current];
+                if (nextIdx < callees.Count)
+                {
+                    poStack.Push((current, nextIdx + 1));
+                    IrFunction next = callees[nextIdx];
+                    if (poVisited.Add(next))
+                        poStack.Push((next, 0));
+                }
+                else
+                {
+                    postOrder.Add(current);
+                }
+            }
         }
 
         HashSet<IrFunction> recursive = new(ReferenceEqualityComparer.Instance);
@@ -271,6 +319,12 @@ public sealed class IrCallGraph
             {
                 if (ins.OpCode == OpCode.RET)
                     return true;
+
+                if (ins.OpCode is OpCode.THROW or OpCode.ABORT or OpCode.ABORTMSG)
+                {
+                    terminatedByNoReturnCall = true;
+                    break;
+                }
 
                 if (IrOpStackEffect.IsUnconditionalBranch(ins.OpCode) && ins.TargetFunction is { } tailTarget)
                 {

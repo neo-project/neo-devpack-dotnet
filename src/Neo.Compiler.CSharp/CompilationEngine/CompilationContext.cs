@@ -543,26 +543,31 @@ namespace Neo.Compiler
             {
                 if (Options.IsNeoIrOptimizationEnabled)
                 {
-                    OptimizeIr();
-                }
-                if (Options.IsNeoIrVerificationEnabled)
-                {
-                    DiagnosticDescriptor irRule = new(
-                        DiagnosticId.IrVerificationFailed,
-                        "NeoIR verification failed",
-                        "{0}",
-                        DiagnosticCategory.Default,
-                        DiagnosticSeverity.Error,
-                        isEnabledByDefault: true,
-                        helpLinkUri: CompilationException.GetHelpLinkUri(DiagnosticId.IrVerificationFailed));
-                    Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
-                    foreach (IR.IrVerificationDiagnostic irDiag in CreateIrModule().VerifyStack())
+                    if (Options.IsNeoIrVerificationEnabled)
                     {
-                        Location diagLoc = irDiag.SourceLocation?.Source?.Location is { IsInSource: true } exactLoc
-                            ? exactLoc
-                            : fallbackLoc;
-                        _diagnostics.Add(Diagnostic.Create(irRule, diagLoc, irDiag.ToString()));
+                        var preIrDiags = CreateIrModule().VerifyStack();
+                        if (preIrDiags.Count > 0)
+                        {
+                            ReportIrVerificationDiagnostics(preIrDiags);
+                        }
+                        else
+                        {
+                            IR.IrOptimizationReport optReport = OptimizeIr();
+                            if (optReport.RolledBackOnVerificationFailure)
+                            {
+                                ReportIrVerificationMessage("NeoIR optimization rolled back due to post-optimization stack verification failure.");
+                            }
+                            ReportIrVerificationDiagnostics(CreateIrModule().VerifyStack());
+                        }
                     }
+                    else
+                    {
+                        OptimizeIr();
+                    }
+                }
+                else if (Options.IsNeoIrVerificationEnabled)
+                {
+                    ReportIrVerificationDiagnostics(CreateIrModule().VerifyStack());
                 }
             }
             if (Success && _supportedStandards.Count > 0)
@@ -640,16 +645,50 @@ namespace Neo.Compiler
             }
 
             // Define the optimization type inside the manifest
-
-            if (Options.Optimize != CompilationOptions.OptimizationType.None)
+            CompilationOptions.OptimizationType effectiveOptimize = Options.IsNeoIrOptimizationEnabled
+                ? (Options.Optimize | CompilationOptions.OptimizationType.NeoIr)
+                : Options.Optimize;
+            if (effectiveOptimize != CompilationOptions.OptimizationType.None)
             {
                 manifest.Extra ??= new JObject();
                 manifest.Extra["nef"] = new JObject();
-                manifest.Extra["nef"]!["optimization"] = Options.Optimize.ToString();
+                manifest.Extra["nef"]!["optimization"] = effectiveOptimize.ToString();
             }
 
             return (nef, manifest, debugInfo!);
         }
+
+        private void ReportIrVerificationDiagnostics(IReadOnlyList<IR.IrVerificationDiagnostic> irDiagnostics)
+        {
+            if (irDiagnostics.Count == 0)
+                return;
+
+            DiagnosticDescriptor irRule = CreateIrVerificationDescriptor();
+            Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
+            foreach (IR.IrVerificationDiagnostic irDiag in irDiagnostics)
+            {
+                Location diagLoc = irDiag.SourceLocation?.Source?.Location is { IsInSource: true } exactLoc
+                    ? exactLoc
+                    : fallbackLoc;
+                _diagnostics.Add(Diagnostic.Create(irRule, diagLoc, irDiag.ToString()));
+            }
+        }
+
+        private void ReportIrVerificationMessage(string message)
+        {
+            DiagnosticDescriptor irRule = CreateIrVerificationDescriptor();
+            Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
+            _diagnostics.Add(Diagnostic.Create(irRule, fallbackLoc, message));
+        }
+
+        private static DiagnosticDescriptor CreateIrVerificationDescriptor() => new(
+            DiagnosticId.IrVerificationFailed,
+            "NeoIR verification failed",
+            "{0}",
+            DiagnosticCategory.Default,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true,
+            helpLinkUri: CompilationException.GetHelpLinkUri(DiagnosticId.IrVerificationFailed));
 
         public NefFile CreateExecutable()
         {
@@ -697,6 +736,14 @@ namespace Neo.Compiler
             {
                 builder.Append("// ");
                 builder.AppendLine($"{method.Symbol} in {method.TypeOfContext}");
+                builder.AppendLine();
+                WriteMethod(builder, method);
+            }
+            foreach (MethodConvert method in _methodsByRefAliases)
+            {
+                builder.Append("// ");
+                builder.Append(method.Symbol.ToString());
+                builder.AppendLine(" (ByRefAlias)");
                 builder.AppendLine();
                 WriteMethod(builder, method);
             }
@@ -849,6 +896,28 @@ namespace Neo.Compiler
                 }
 
                 methods.Add(jsonMethod);
+            }
+
+            foreach (SynthesizedIrMethod synth in _synthesizedIrMethods)
+            {
+                if (synth.Instructions.Count == 0)
+                    continue;
+
+                var synthJson = new JObject
+                {
+                    ["id"] = synth.Name,
+                    ["name"] = $"{ContractName ?? _targetContract.Name},{synth.Name}",
+                    ["range"] = $"{synth.Instructions[0].Offset}-{synth.Instructions[^1].Offset}",
+                    ["params"] = Array.Empty<JToken>(),
+                    ["return"] = synth.ReturnType.ToString(),
+                    ["variables"] = Array.Empty<JToken>(),
+                    ["sequence-points"] = Array.Empty<JToken>()
+                };
+
+                if (Options.Debug == CompilationOptions.DebugType.Extended)
+                    synthJson["sequence-points-v2"] = new JObject();
+
+                methods.Add(synthJson);
             }
 
             var ret = new JObject

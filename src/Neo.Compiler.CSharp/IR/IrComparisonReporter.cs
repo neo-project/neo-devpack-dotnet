@@ -120,8 +120,10 @@ public static class IrComparisonReporter
             (JObject?)basicDebug.Clone(),
             CompilationOptions.OptimizationType.All);
 
+        int preVerifyCount = freshBasic.CreateIrModule().VerifyStack().Count;
         IrOptimizationReport report = freshBasic.OptimizeIr();
-        int verifyCount = freshBasic.CreateIrModule().VerifyStack().Count;
+        int postVerifyCount = freshBasic.CreateIrModule().VerifyStack().Count + (report.RolledBackOnVerificationFailure ? 1 : 0);
+        int verifyCount = Math.Max(preVerifyCount, postVerifyCount);
 
         NefFile basicIrNef = freshBasic.CreateExecutable();
         ContractManifest basicIrManifest = freshBasic.CreateManifest();

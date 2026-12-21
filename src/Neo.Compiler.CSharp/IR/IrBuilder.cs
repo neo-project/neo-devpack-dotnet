@@ -80,7 +80,10 @@ internal static class IrBuilder
         foreach (CompilationContext.SynthesizedIrMethod synth in context.SynthesizedIrMethods)
         {
             if (synth.Instructions.Count > 0)
+            {
+                nameCounts[synth.Name] = nameCounts.GetValueOrDefault(synth.Name) + 1;
                 functions.Add(BuildSynthesizedFunction(context, synth));
+            }
         }
 
         IrSlotDescriptor[] staticFields = context.StaticFieldSlots

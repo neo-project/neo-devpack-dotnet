@@ -74,6 +74,8 @@ public static class IrPrinter
         sb.Append(", entry=0x").Append(function.EntryOffset.ToString("X4"));
         sb.Append(", locals=").Append(function.LocalSlotCount);
         sb.Append(", params=").Append(function.ParameterSlotCount);
+        if (!function.HasInitSlot && function.EntryStackDepth > 0)
+            sb.Append(", entryDepth=").Append(function.EntryStackDepth);
         sb.Append("] {\n");
 
         foreach (IrBasicBlock block in function.BasicBlocks)

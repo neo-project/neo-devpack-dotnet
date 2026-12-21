@@ -9,22 +9,43 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.Compiler.ControlFlow;
 using Neo.VM;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Neo.Compiler.IR;
 
 /// <summary>
-/// LLVM <c>BranchFolder</c>-style identical-block deduplication and cross-jumping tail merger over an
-/// <see cref="IrFunction"/> CFG. Merges duplicate non-entry blocks that execute identical instructions
-/// and transfer to the exact same successors (e.g. duplicate throw/abort/return arms in switches),
-/// and factors shared multi-byte terminating suffixes into canonical tail blocks.
+/// LLVM <c>BranchFolder</c>-style identical-block deduplication and O(C * L) suffix-trie cross-jumping
+/// tail merger over an <see cref="IrFunction"/> CFG. Merges duplicate non-entry blocks with matching
+/// exact evaluation-stack depth and canonicalized PC-relative operands (ignoring stale pre-lowering
+/// branch/call displacements), and factors shared multi-byte terminating suffixes into canonical tail blocks.
 /// </summary>
 internal static class IrTailMerger
 {
+    private const int MinSuffixMergeBytes = 5;
+
+    private sealed class SuffixTrieNode
+    {
+        public readonly Dictionary<SuffixKey, SuffixTrieNode> Children = [];
+        public readonly List<int> CandidateIndices = [];
+        public int SuffixLength;
+        public int SuffixBytes;
+    }
+
+    private readonly record struct SuffixKey(
+        OpCode NormalizedOp,
+        int PreDepth,
+        string OperandKey,
+        IrFunction? TargetFunction,
+        int NonTargetBranchOffset,
+        string? InteropMethodName,
+        IrCallSignature? CallSignature);
+
     public static (IrFunction Function, IrOptimizationReport Report) Merge(IrFunction function, IrFunctionDataFlow flow)
     {
         if (function.BasicBlocks.Count < 3)
@@ -44,7 +65,7 @@ internal static class IrTailMerger
         List<IrOptimizer.MutableBlock> blocks = IrOptimizer.ToMutableBlocks(function);
         int branchesSimplified = 0;
         int instructionsEliminated = 0;
-        bool changed = false;
+        bool pass1Changed = false;
 
         // Pass 1: Identical-block deduplication (only blocks with matching exact entry evaluation-stack depth).
         Dictionary<string, int> canonicalByKey = new(StringComparer.Ordinal);
@@ -60,8 +81,6 @@ internal static class IrTailMerger
             if (flow.GetBlockEntryStackDepth(b.Id) is not int entryDepth)
                 continue;
 
-            // Only deduplicate blocks whose byte size exceeds a branch (or that end in RET/THROW/ABORT/JMP)
-            // so redirecting existing jump targets never introduces extra jumps.
             int bytes = CountBlockBytes(b.Instructions);
             if (bytes < 2 && b.Instructions[^1].OpCode is not (OpCode.RET or OpCode.ABORT or OpCode.THROW))
                 continue;
@@ -79,9 +98,6 @@ internal static class IrTailMerger
 
         if (blockRedirect.Count > 0)
         {
-            // Only redirect explicit jump edges (ConditionalTrue / UnconditionalBranch) OR fallthrough
-            // edges where the predecessor can turn into an unconditional jump ONLY if it saves bytes;
-            // specifically, redirecting explicit jump targets costs 0 extra bytes!
             HashSet<int> fallthroughTargets = [];
             foreach (IrOptimizer.MutableBlock b in blocks)
             {
@@ -95,19 +111,16 @@ internal static class IrTailMerger
                 {
                     b.PrimaryTargetBlockId = pCanon;
                     branchesSimplified++;
-                    changed = true;
+                    pass1Changed = true;
                 }
                 if (b.SecondaryTargetBlockId is int s && blockRedirect.TryGetValue(s, out int sCanon))
                 {
                     b.SecondaryTargetBlockId = sCanon;
                     branchesSimplified++;
-                    changed = true;
+                    pass1Changed = true;
                 }
             }
 
-            // If a duplicate block had NO fallthrough predecessor (all its predecessors were explicit branches
-            // just redirected above), it is now unreachable and will be pruned below. If it had a fallthrough
-            // predecessor and >= 4 bytes, turn that duplicate block into a 2-byte JMP to canonical!
             foreach (var (dupId, canonId) in blockRedirect)
             {
                 if (!fallthroughTargets.Contains(dupId))
@@ -131,40 +144,53 @@ internal static class IrTailMerger
                     dupBlock.FallThroughBlockId = null;
                     instructionsEliminated += removedIns;
                     branchesSimplified++;
-                    changed = true;
+                    pass1Changed = true;
                 }
             }
         }
 
-        // Pass 2: Suffix tail merging (cross-jumping) for blocks ending in identical terminating sequences
-        // (RET / THROW / ABORT / ABORTMSG) sharing a >= 5-byte common suffix at identical cut-point stack depth.
-        if (!changed)
+        bool pass2Changed = false;
+        if (pass1Changed)
         {
-            changed = TryMergeCommonTerminatingSuffixes(blocks, flow, ref branchesSimplified, ref instructionsEliminated);
+            blocks = PruneUnreachableBlocks(blocks, out int prunedBeforePass2);
+            IrFunction intermediate = IrOptimizer.RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals);
+            IrFunctionDataFlow refreshedFlow = intermediate.AnalyzeDataFlow();
+            blocks = IrOptimizer.ToMutableBlocks(intermediate);
+            pass2Changed = TryMergeCommonTerminatingSuffixes(blocks, refreshedFlow, ref branchesSimplified, ref instructionsEliminated);
+            if (!pass2Changed)
+            {
+                IrOptimizationReport p1Report = new(
+                    UnreachableFunctionsRemoved: 0,
+                    UnreachableBlocksRemoved: prunedBeforePass2,
+                    BlocksCoalesced: 0,
+                    BranchesSimplified: branchesSimplified,
+                    InstructionsEliminated: instructionsEliminated,
+                    RedundantConversionsRemoved: 0,
+                    DeadLocalStoresRemoved: 0,
+                    LocalSlotsCompacted: 0,
+                    InitSlotsEliminated: 0);
+                return (intermediate, p1Report);
+            }
+
+            blocks = PruneUnreachableBlocks(blocks, out int prunedAfterPass2);
+            IrOptimizationReport bothReport = new(
+                UnreachableFunctionsRemoved: 0,
+                UnreachableBlocksRemoved: prunedBeforePass2 + prunedAfterPass2,
+                BlocksCoalesced: 0,
+                BranchesSimplified: branchesSimplified,
+                InstructionsEliminated: instructionsEliminated,
+                RedundantConversionsRemoved: 0,
+                DeadLocalStoresRemoved: 0,
+                LocalSlotsCompacted: 0,
+                InitSlotsEliminated: 0);
+            return (IrOptimizer.RebuildFunction(intermediate, blocks, intermediate.HasInitSlot, intermediate.LocalSlotCount, intermediate.Locals), bothReport);
         }
 
-        if (!changed)
+        pass2Changed = TryMergeCommonTerminatingSuffixes(blocks, flow, ref branchesSimplified, ref instructionsEliminated);
+        if (!pass2Changed)
             return (function, default);
 
-        // Prune any newly unreachable blocks before rebuilding.
-        Dictionary<int, IrOptimizer.MutableBlock> byId = blocks.ToDictionary(static b => b.Id);
-        HashSet<int> reachable = [blocks[0].Id];
-        Queue<int> queue = new();
-        queue.Enqueue(blocks[0].Id);
-        while (queue.TryDequeue(out int bid))
-        {
-            if (!byId.TryGetValue(bid, out var b))
-                continue;
-            void Enq(int? t) { if (t is int tid && byId.ContainsKey(tid) && reachable.Add(tid)) queue.Enqueue(tid); }
-            Enq(b.PrimaryTargetBlockId);
-            Enq(b.SecondaryTargetBlockId);
-            Enq(b.FallThroughBlockId);
-        }
-
-        int unreachableRemoved = blocks.Count - reachable.Count;
-        if (unreachableRemoved > 0)
-            blocks = blocks.Where(b => reachable.Contains(b.Id)).ToList();
-
+        blocks = PruneUnreachableBlocks(blocks, out int unreachableRemoved);
         IrOptimizationReport report = new(
             UnreachableFunctionsRemoved: 0,
             UnreachableBlocksRemoved: unreachableRemoved,
@@ -179,14 +205,34 @@ internal static class IrTailMerger
         return (IrOptimizer.RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
     }
 
+    private static List<IrOptimizer.MutableBlock> PruneUnreachableBlocks(List<IrOptimizer.MutableBlock> blocks, out int unreachableRemoved)
+    {
+        Dictionary<int, IrOptimizer.MutableBlock> byId = blocks.ToDictionary(static b => b.Id);
+        HashSet<int> reachable = [blocks[0].Id];
+        Queue<int> queue = new();
+        queue.Enqueue(blocks[0].Id);
+        while (queue.TryDequeue(out int bid))
+        {
+            if (!byId.TryGetValue(bid, out var b))
+                continue;
+            void Enq(int? t) { if (t is int tid && byId.ContainsKey(tid) && reachable.Add(tid)) queue.Enqueue(tid); }
+            Enq(b.PrimaryTargetBlockId);
+            Enq(b.SecondaryTargetBlockId);
+            Enq(b.FallThroughBlockId);
+        }
+
+        unreachableRemoved = blocks.Count - reachable.Count;
+        return unreachableRemoved > 0 ? blocks.Where(b => reachable.Contains(b.Id)).ToList() : blocks;
+    }
+
     private static bool TryMergeCommonTerminatingSuffixes(
         List<IrOptimizer.MutableBlock> blocks,
         IrFunctionDataFlow flow,
         ref int branchesSimplified,
         ref int instructionsEliminated)
     {
-        // Group terminating blocks (RET / THROW / ABORT / ABORTMSG) with known entry stack depth.
-        List<(IrOptimizer.MutableBlock Block, int EntryDepth)> candidates = [];
+        // Collect candidate terminating blocks with precomputed per-instruction stack depths in O(C * L).
+        List<(IrOptimizer.MutableBlock Block, int[] PreDepths)> candidates = [];
         for (int i = 1; i < blocks.Count; i++)
         {
             IrOptimizer.MutableBlock b = blocks[i];
@@ -199,129 +245,144 @@ internal static class IrTailMerger
                 continue;
             if (flow.GetBlockEntryStackDepth(b.Id) is not int entryDepth)
                 continue;
-            candidates.Add((b, entryDepth));
+            if (!TryComputePreDepths(b.Instructions, entryDepth, out int[]? preDepths))
+                continue;
+
+            candidates.Add((b, preDepths!));
         }
 
         if (candidates.Count < 2)
             return false;
 
-        // Find the best pair/group of terminating blocks sharing a common suffix >= 5 bytes
-        // with identical evaluation-stack depth at the suffix split point.
-        int bestSavings = 0;
-        List<IrOptimizer.MutableBlock>? bestGroup = null;
-        int bestSuffixLen = 0;
-
-        for (int i = 0; i < candidates.Count; i++)
+        // Build a reversed suffix trie keyed by (canonicalized instruction, pre-instruction stack depth).
+        // Stop at index 1 so every merged block retains at least 1 prefix instruction (Pass 1 handles full blocks).
+        SuffixTrieNode root = new();
+        List<SuffixTrieNode> allNodes = [];
+        for (int cIdx = 0; cIdx < candidates.Count; cIdx++)
         {
-            for (int j = i + 1; j < candidates.Count; j++)
+            var (block, preDepths) = candidates[cIdx];
+            var insList = block.Instructions;
+            SuffixTrieNode cur = root;
+            int suffixLen = 0;
+            int suffixBytes = 0;
+
+            for (int pos = insList.Count - 1; pos >= 1; pos--)
             {
-                int commonLen = CommonSuffixLength(candidates[i].Block.Instructions, candidates[j].Block.Instructions);
-                if (commonLen < 2)
-                    continue;
+                IrInstruction ins = insList[pos];
+                SuffixKey key = BuildSuffixKey(ins, preDepths[pos]);
+                suffixLen++;
+                suffixBytes += EstimateInstructionBytes(ins);
 
-                int suffixBytes = CountSuffixBytes(candidates[i].Block.Instructions, commonLen);
-                if (suffixBytes < 5)
-                    continue;
-
-                if (!TryComputeCutStackDepth(candidates[i].Block.Instructions, candidates[i].EntryDepth, candidates[i].Block.Instructions.Count - commonLen, out int cutDepthI) ||
-                    !TryComputeCutStackDepth(candidates[j].Block.Instructions, candidates[j].EntryDepth, candidates[j].Block.Instructions.Count - commonLen, out int cutDepthJ) ||
-                    cutDepthI != cutDepthJ)
+                if (!cur.Children.TryGetValue(key, out SuffixTrieNode? next))
                 {
-                    continue;
+                    next = new SuffixTrieNode { SuffixLength = suffixLen, SuffixBytes = suffixBytes };
+                    cur.Children[key] = next;
+                    allNodes.Add(next);
                 }
 
-                // Collect all candidates sharing this exact suffix of length `commonLen` at `cutDepthI`.
-                List<IrOptimizer.MutableBlock> group = [candidates[i].Block, candidates[j].Block];
-                for (int k = j + 1; k < candidates.Count; k++)
-                {
-                    if (CommonSuffixLength(candidates[i].Block.Instructions, candidates[k].Block.Instructions) >= commonLen &&
-                        TryComputeCutStackDepth(candidates[k].Block.Instructions, candidates[k].EntryDepth, candidates[k].Block.Instructions.Count - commonLen, out int cutDepthK) &&
-                        cutDepthK == cutDepthI)
-                    {
-                        group.Add(candidates[k].Block);
-                    }
-                }
-
-                // If one block in the group IS purely the suffix, reuse it directly (0 extra block needed);
-                // otherwise split a new tail block (costing 1 extra JMP of ~2 bytes for each of the N blocks).
-                bool hasExactTailBlock = group.Any(b => b.Instructions.Count == commonLen);
-                int jumpsAdded = hasExactTailBlock ? group.Count - 1 : group.Count;
-                int bytesRemoved = (group.Count - 1) * suffixBytes;
-                int netSavings = bytesRemoved - jumpsAdded * 2;
-                if (netSavings > bestSavings)
-                {
-                    bestSavings = netSavings;
-                    bestGroup = group;
-                    bestSuffixLen = commonLen;
-                }
+                next.CandidateIndices.Add(cIdx);
+                cur = next;
             }
         }
 
-        if (bestGroup is null || bestSavings < 3)
-            return false;
-
-        IrOptimizer.MutableBlock? tailBlock = bestGroup.FirstOrDefault(b => b.Instructions.Count == bestSuffixLen);
-        if (tailBlock is null)
+        // Rank profitable suffix groups by net byte savings and greedily merge member-disjoint groups.
+        List<(SuffixTrieNode Node, int Savings)> profitable = [];
+        foreach (SuffixTrieNode node in allNodes)
         {
-            int nextId = blocks.Max(static b => b.Id) + 1;
-            IrOptimizer.MutableBlock template = bestGroup[0];
-            List<IrInstruction> suffixIns = template.Instructions
-                .GetRange(template.Instructions.Count - bestSuffixLen, bestSuffixLen)
-                .Select(static ins => ins.CloneWith())
-                .ToList();
-            tailBlock = new IrOptimizer.MutableBlock
-            {
-                Id = nextId,
-                Instructions = suffixIns,
-            };
-            blocks.Add(tailBlock);
+            if (node.CandidateIndices.Count < 2 || node.SuffixBytes < MinSuffixMergeBytes)
+                continue;
+            int savings = (node.CandidateIndices.Count - 1) * node.SuffixBytes - 2 * node.CandidateIndices.Count;
+            if (savings > 0)
+                profitable.Add((node, savings));
         }
 
-        foreach (IrOptimizer.MutableBlock member in bestGroup)
+        if (profitable.Count == 0)
+            return false;
+
+        profitable.Sort(static (a, b) =>
         {
-            if (ReferenceEquals(member, tailBlock))
+            int c = b.Savings.CompareTo(a.Savings);
+            return c != 0 ? c : b.Node.SuffixLength.CompareTo(a.Node.SuffixLength);
+        });
+
+        HashSet<int> usedCandidates = [];
+        int nextBlockId = blocks.Max(static b => b.Id) + 1;
+        bool mergedAny = false;
+
+        foreach (var (node, _) in profitable)
+        {
+            List<int> activeMembers = [];
+            foreach (int cIdx in node.CandidateIndices)
+            {
+                if (!usedCandidates.Contains(cIdx))
+                    activeMembers.Add(cIdx);
+            }
+
+            if (activeMembers.Count < 2)
                 continue;
 
-            int cutStart = member.Instructions.Count - bestSuffixLen;
-            IrInstruction anchor = member.Instructions[cutStart];
-            member.Instructions.RemoveRange(cutStart, bestSuffixLen);
-            member.Instructions.Add(new IrInstruction(0, anchor.Offset, OpCode.JMP_L, branchTargetOffset: 0)
+            int actualSavings = (activeMembers.Count - 1) * node.SuffixBytes - 2 * activeMembers.Count;
+            if (actualSavings <= 0)
+                continue;
+
+            foreach (int cIdx in activeMembers)
+                usedCandidates.Add(cIdx);
+
+            int suffixLen = node.SuffixLength;
+            IrOptimizer.MutableBlock exemplar = candidates[activeMembers[0]].Block;
+            List<IrInstruction> suffixInstructions = exemplar.Instructions
+                .GetRange(exemplar.Instructions.Count - suffixLen, suffixLen)
+                .Select(static ins => ins.CloneWith())
+                .ToList();
+
+            IrOptimizer.MutableBlock tailBlock = new()
             {
-                SourceLocation = anchor.SourceLocation,
-            });
-            member.PrimaryTargetBlockId = tailBlock.Id;
-            member.SecondaryTargetBlockId = null;
-            member.FallThroughBlockId = null;
-            instructionsEliminated += bestSuffixLen - 1;
-            branchesSimplified++;
+                Id = nextBlockId++,
+                Instructions = suffixInstructions,
+            };
+            blocks.Add(tailBlock);
+
+            foreach (int cIdx in activeMembers)
+            {
+                IrOptimizer.MutableBlock member = candidates[cIdx].Block;
+                int cutIndex = member.Instructions.Count - suffixLen;
+                IrInstruction anchor = member.Instructions[cutIndex];
+                member.Instructions.RemoveRange(cutIndex, suffixLen);
+                member.Instructions.Add(new IrInstruction(0, anchor.Offset, OpCode.JMP_L, branchTargetOffset: 0)
+                {
+                    SourceLocation = anchor.SourceLocation,
+                });
+                member.PrimaryTargetBlockId = tailBlock.Id;
+                member.SecondaryTargetBlockId = null;
+                member.FallThroughBlockId = null;
+                instructionsEliminated += suffixLen - 1;
+                branchesSimplified++;
+            }
+
+            mergedAny = true;
         }
 
-        return true;
+        return mergedAny;
     }
 
-    private static int CommonSuffixLength(List<IrInstruction> a, List<IrInstruction> b)
+    private static SuffixKey BuildSuffixKey(IrInstruction ins, int preDepth)
     {
-        int max = Math.Min(a.Count, b.Count);
-        int matched = 0;
-        while (matched < max && InstructionsStructurallyEqual(a[a.Count - 1 - matched], b[b.Count - 1 - matched]))
-            matched++;
-        return matched;
+        OpCode normOp = NormalizeBranchOrCallOp(ins.OpCode);
+        bool pcRel = HasPcRelativeOperand(normOp);
+        string operandKey = !pcRel && !ins.Operand.IsEmpty ? Convert.ToHexString(ins.Operand.Span) : string.Empty;
+        int nonTargetOffset = pcRel && ins.TargetFunction is null && normOp == OpCode.CALL_L
+            ? (ins.BranchTargetOffset ?? -1)
+            : -1;
+        return new SuffixKey(normOp, preDepth, operandKey, ins.TargetFunction, nonTargetOffset, ins.InteropMethodName, ins.CallSignature);
     }
 
-    private static bool InstructionsStructurallyEqual(IrInstruction x, IrInstruction y)
-    {
-        if (x.OpCode != y.OpCode)
-            return false;
-        if (!x.Operand.Span.SequenceEqual(y.Operand.Span))
-            return false;
-        if (!ReferenceEquals(x.TargetFunction, y.TargetFunction))
-            return false;
-        if (!string.Equals(x.InteropMethodName, y.InteropMethodName, StringComparison.Ordinal))
-            return false;
-        if (x.CallSignature != y.CallSignature)
-            return false;
-        return true;
-    }
+    private static OpCode NormalizeBranchOrCallOp(OpCode op)
+        => OpCodeTypes.shortInstructions.Contains(op) ? OpCodeTypes.ToLongVersion(op) : op;
+
+    private static bool HasPcRelativeOperand(OpCode normalizedOp) => normalizedOp is
+        OpCode.PUSHA or OpCode.CALL_L or OpCode.JMP_L or
+        OpCode.ENDTRY_L or OpCode.TRY_L ||
+        OpCodeTypes.conditionalJump_L.Contains(normalizedOp);
 
     private static bool ContainsUnsafeMergeOp(List<IrInstruction> instructions)
     {
@@ -333,33 +394,43 @@ internal static class IrTailMerger
         return false;
     }
 
+    private static int EstimateInstructionBytes(IrInstruction ins)
+    {
+        OpCode normOp = NormalizeBranchOrCallOp(ins.OpCode);
+        if (normOp == OpCode.PUSHA)
+            return 5;
+        if (normOp == OpCode.CALL_L || normOp == OpCode.JMP_L || OpCodeTypes.conditionalJump_L.Contains(normOp))
+            return 2;
+        return 1 + ins.Operand.Length;
+    }
+
     private static int CountBlockBytes(List<IrInstruction> instructions)
     {
         int total = 0;
         foreach (IrInstruction ins in instructions)
-            total += 1 + ins.Operand.Length;
+            total += EstimateInstructionBytes(ins);
         return total;
     }
 
-    private static int CountSuffixBytes(List<IrInstruction> instructions, int count)
+    private static bool TryComputePreDepths(List<IrInstruction> instructions, int entryDepth, out int[]? preDepths)
     {
-        int total = 0;
-        for (int i = instructions.Count - count; i < instructions.Count; i++)
-            total += 1 + instructions[i].Operand.Length;
-        return total;
-    }
-
-    private static bool TryComputeCutStackDepth(List<IrInstruction> instructions, int entryDepth, int prefixLength, out int cutDepth)
-    {
+        preDepths = new int[instructions.Count];
         int depth = entryDepth;
-        for (int i = 0; i < prefixLength; i++)
+        for (int i = 0; i < instructions.Count; i++)
         {
+            if (depth < 0)
+            {
+                preDepths = null;
+                return false;
+            }
+            preDepths[i] = depth;
+
             IrInstruction ins = instructions[i];
             if (ins.OpCode is OpCode.CALL or OpCode.CALL_L or OpCode.CALLT or OpCode.SYSCALL or OpCode.CALLA)
             {
                 if (ins.CallSignature is not { } sig)
                 {
-                    cutDepth = 0;
+                    preDepths = null;
                     return false;
                 }
                 int pops = ins.OpCode == OpCode.CALLA ? 1 + sig.ArgumentCount : sig.ArgumentCount;
@@ -368,13 +439,12 @@ internal static class IrTailMerger
             }
             if (!IrOpStackEffect.TryGetStaticEffect(ins.OpCode, out IrStackEffect eff) || eff.IsDynamic || eff.ClearsStack)
             {
-                cutDepth = 0;
+                preDepths = null;
                 return false;
             }
             depth += eff.NetDelta;
         }
-        cutDepth = depth;
-        return depth >= 0;
+        return true;
     }
 
     private static string BuildBlockSignature(IrOptimizer.MutableBlock block, int entryDepth)
@@ -383,13 +453,19 @@ internal static class IrTailMerger
         sb.Append("D=").Append(entryDepth).Append('|');
         foreach (IrInstruction ins in block.Instructions)
         {
-            sb.Append((byte)ins.OpCode).Append(':');
-            if (!ins.Operand.IsEmpty)
+            OpCode normOp = NormalizeBranchOrCallOp(ins.OpCode);
+            bool pcRel = HasPcRelativeOperand(normOp);
+            sb.Append((byte)normOp).Append(':');
+            if (!pcRel && !ins.Operand.IsEmpty)
                 sb.Append(Convert.ToHexString(ins.Operand.Span));
             if (ins.TargetFunction is not null)
-                sb.Append('@').Append(ins.TargetFunction.EntryOffset);
+                sb.Append('@').Append(RuntimeHelpers.GetHashCode(ins.TargetFunction));
+            else if (pcRel && normOp == OpCode.CALL_L && ins.BranchTargetOffset is int off)
+                sb.Append('@').Append(off);
             if (ins.InteropMethodName is not null)
                 sb.Append('#').Append(ins.InteropMethodName);
+            if (ins.CallSignature is { } sig)
+                sb.Append('(').Append(sig.ArgumentCount).Append(',').Append(sig.ReturnsValue ? '1' : '0').Append(')');
             sb.Append(';');
         }
         sb.Append("|P=").Append(block.PrimaryTargetBlockId?.ToString() ?? "-");

@@ -125,7 +125,7 @@ internal static class IrInliner
 
                     int neededSlots = callee.ParameterSlotCount + callee.LocalSlotCount;
                     if (!callerHasInitSlot && neededSlots > 0 &&
-                        (workingFn.Kind == IrFunctionKind.AbiForwarder ||
+                        (workingFn.Kind is IrFunctionKind.AbiForwarder or IrFunctionKind.OutlinedHelper ||
                          workingFn.ParameterSlotCount > 0 ||
                          workingFn.EntryBlock.PredecessorBlockIds.Count > 0 ||
                          HasInterFunctionTailJump(workingFn)))
@@ -398,6 +398,8 @@ internal static class IrInliner
         int totalInstrs = 0;
         foreach (IrBasicBlock b in callee.BasicBlocks)
         {
+            if (b.IsCatchHandlerEntry || b.IsFinallyHandlerEntry)
+                return false;
             totalInstrs += b.Instructions.Count;
             if (totalInstrs > MaxMultiBlockSingleCallerInstructions)
                 return false;
@@ -419,8 +421,8 @@ internal static class IrInliner
 
         if (callee.LocalSlotCount > 0)
         {
-            // Compute conservative backward liveness at callee entry so any local that might rely on
-            // INITSLOT's Null default is explicitly initialized with PUSHNULL when inlined into loops.
+            // Eligible callees contain no TRY/ENDTRY/catch/finally handlers, so backward liveness
+            // is strictly frame-private (hasExceptionHandling: false).
             int slotCount = callee.LocalSlotCount;
             ulong allMask = (1UL << slotCount) - 1UL;
             IrFunctionDataFlow flow = callee.AnalyzeDataFlow();
@@ -433,13 +435,14 @@ internal static class IrInliner
                     wl.Enqueue(b.Id);
             }
             int budget = Math.Max(64, callee.BasicBlocks.Count * 16);
-            while (wl.TryDequeue(out int bid) && budget-- > 0)
+            while (budget > 0 && wl.TryDequeue(out int bid))
             {
+                budget--;
                 queued.Remove(bid);
                 IrBasicBlock block = callee.BlocksById[bid];
-                ulong live = IrOptimizer.ComputeBlockLiveOut(block, liveIn, allMask);
+                ulong live = IrDeadStoreEliminator.ComputeBlockLiveOut(block, liveIn, allMask, hasExceptionHandling: false);
                 for (int i = block.Instructions.Count - 1; i >= 0; i--)
-                    live = IrOptimizer.TransferLivenessBackward(block.Instructions[i], live, slotCount, allMask, flow);
+                    live = IrDeadStoreEliminator.TransferLivenessBackward(block.Instructions[i], live, slotCount, allMask, flow, hasExceptionHandling: false);
                 if (live != liveIn[bid])
                 {
                     liveIn[bid] = live;

@@ -373,6 +373,12 @@ namespace Neo.Compiler
                 string extension = Path.GetExtension(path).ToLowerInvariant();
                 if (extension == ".nef")
                 {
+                    if (options.UseNeoIr || options.EmitIr || options.VerifyIr || options.OptimizeIr || options.CompareIr ||
+                        options.Optimize.HasFlag(CompilationOptions.OptimizationType.NeoIr))
+                    {
+                        Console.Error.WriteLine("NeoIR options (--neoir, --ir, --verify-ir, --optimize-ir, --compare-ir, --optimize=NeoIr) require C# source or project input and cannot be used with a precompiled .nef file.");
+                        return 1;
+                    }
                     if (options.Optimize != CompilationOptions.OptimizationType.Experimental)
                     {
                         Console.Error.WriteLine($"Required {nameof(options.Optimize).ToLower()}={options.Optimize}, " +
@@ -620,6 +626,7 @@ namespace Neo.Compiler
                 }
                 catch (Exception ex)
                 {
+                    result = 1;
                     Console.Error.WriteLine($"NeoIR comparison error: {ex.Message}");
                 }
             }

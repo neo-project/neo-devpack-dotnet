@@ -29,7 +29,28 @@ internal static class IrSlotAllocator
         IrFunctionDataFlow flow,
         IrLoopInfo loopInfo)
     {
-        if (!function.HasInitSlot || function.LocalSlotCount <= 0)
+        if (!function.HasInitSlot)
+            return (function, default);
+
+        if (function.LocalSlotCount == 0 && function.ParameterSlotCount == 0)
+        {
+            List<IrOptimizer.MutableBlock> stripBlocks = IrOptimizer.ToMutableBlocks(function);
+            int removed = 0;
+            foreach (IrOptimizer.MutableBlock b in stripBlocks)
+            {
+                int prevCount = b.Instructions.Count;
+                b.Instructions.RemoveAll(static ins => ins.OpCode == OpCode.INITSLOT);
+                removed += prevCount - b.Instructions.Count;
+                if (b.Instructions.Count == 0)
+                    b.Instructions.Add(new IrInstruction(0, function.EntryOffset, OpCode.NOP));
+            }
+            if (removed == 0)
+                return (function, default);
+            IrOptimizationReport stripReport = new(0, 0, 0, 0, removed, 0, 0, 0, removed);
+            return (IrOptimizer.RebuildFunction(function, stripBlocks, hasInitSlot: false, localSlotCount: 0, locals: []), stripReport);
+        }
+
+        if (function.LocalSlotCount <= 0)
             return (function, default);
 
         int slotCount = function.LocalSlotCount;
@@ -216,7 +237,8 @@ internal static class IrSlotAllocator
             RedundantConversionsRemoved: 0,
             DeadLocalStoresRemoved: deadStores,
             LocalSlotsCompacted: slotsCompacted,
-            InitSlotsEliminated: initSlotsEliminated);
+            InitSlotsEliminated: initSlotsEliminated,
+            InstructionsRewritten: mappingChanged && deadStores == 0 && slotsCompacted == 0 && instructionsEliminated == 0 && initSlotsEliminated == 0 ? 1 : 0);
 
         return (rebuilt, report);
     }
@@ -233,7 +255,7 @@ internal static class IrSlotAllocator
         movePairs = [];
 
         ulong allLocalsMask = slotCount == 64 ? ulong.MaxValue : ((1UL << slotCount) - 1UL);
-        bool hasExceptionHandling = IrOptimizer.HasExceptionHandling(function);
+        bool hasExceptionHandling = IrDeadStoreEliminator.HasExceptionHandling(function);
         Dictionary<int, ulong> liveIn = function.BasicBlocks.ToDictionary(static b => b.Id, static _ => 0UL);
         Queue<int> worklist = new();
         HashSet<int> queued = [];
@@ -245,16 +267,17 @@ internal static class IrSlotAllocator
         }
 
         int budget = Math.Max(128, function.BasicBlocks.Count * 32);
-        while (worklist.TryDequeue(out int blockId) && budget-- > 0)
+        while (budget > 0 && worklist.TryDequeue(out int blockId))
         {
+            budget--;
             queued.Remove(blockId);
             if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
                 continue;
 
-            ulong live = IrOptimizer.ComputeBlockLiveOut(block, liveIn, allLocalsMask, hasExceptionHandling);
+            ulong live = IrDeadStoreEliminator.ComputeBlockLiveOut(block, liveIn, allLocalsMask, hasExceptionHandling);
             for (int i = block.Instructions.Count - 1; i >= 0; i--)
             {
-                live = IrOptimizer.TransferLivenessBackward(block.Instructions[i], live, slotCount, allLocalsMask, flow, hasExceptionHandling);
+                live = IrDeadStoreEliminator.TransferLivenessBackward(block.Instructions[i], live, slotCount, allLocalsMask, flow, hasExceptionHandling);
             }
 
             if (live != liveIn[blockId])
@@ -280,7 +303,7 @@ internal static class IrSlotAllocator
             int depth = Math.Min(loopInfo.GetLoopDepth(block.Id), 3);
             long weight = depth switch { 0 => 1, 1 => 10, 2 => 100, _ => 1000 };
 
-            ulong live = IrOptimizer.ComputeBlockLiveOut(block, liveIn, allLocalsMask, hasExceptionHandling);
+            ulong live = IrDeadStoreEliminator.ComputeBlockLiveOut(block, liveIn, allLocalsMask, hasExceptionHandling);
             for (int i = block.Instructions.Count - 1; i >= 0; i--)
             {
                 IrInstruction ins = block.Instructions[i];
@@ -308,7 +331,7 @@ internal static class IrSlotAllocator
 
                 // Exception-boundary / non-local-preserving instructions conservatively observe live locals;
                 // transfer backward liveness identically to DSE.
-                live = IrOptimizer.TransferLivenessBackward(ins, live, slotCount, allLocalsMask, flow, hasExceptionHandling);
+                live = IrDeadStoreEliminator.TransferLivenessBackward(ins, live, slotCount, allLocalsMask, flow, hasExceptionHandling);
             }
         }
 

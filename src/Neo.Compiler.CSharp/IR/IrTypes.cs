@@ -96,15 +96,6 @@ public static class IrValueKindExtensions
     {
         ContractParameterType.Boolean => IrValueKind.Boolean,
         ContractParameterType.Integer => IrValueKind.Integer,
-        ContractParameterType.ByteArray or
-        ContractParameterType.String or
-        ContractParameterType.Hash160 or
-        ContractParameterType.Hash256 or
-        ContractParameterType.PublicKey or
-        ContractParameterType.Signature => IrValueKind.ByteString,
-        ContractParameterType.Array => IrValueKind.Array,
-        ContractParameterType.Map => IrValueKind.Map,
-        ContractParameterType.InteropInterface => IrValueKind.InteropInterface,
         _ => IrValueKind.Unknown,
     };
 
@@ -160,84 +151,6 @@ public static class IrValueKindExtensions
     }
 }
 
-/// <summary>
-/// Closed signed integer interval <c>[Min, Max]</c> within NeoVM's 32-byte signed integer domain.
-/// </summary>
-public readonly record struct IrIntRange(BigInteger Min, BigInteger Max)
-{
-    public static readonly BigInteger NeoVmMin = -(BigInteger.One << 255);
-    public static readonly BigInteger NeoVmMax = (BigInteger.One << 255) - BigInteger.One;
-    public static readonly IrIntRange Full = new(NeoVmMin, NeoVmMax);
-    public static readonly IrIntRange Int32 = new(int.MinValue, int.MaxValue);
-    public static readonly IrIntRange NonNegativeInt32 = new(BigInteger.Zero, int.MaxValue);
-
-    public bool IsConstant => Min == Max;
-
-    public static IrIntRange Exact(BigInteger value) => new(value, value);
-
-    public static IrIntRange? ClampToNeoVm(BigInteger min, BigInteger max)
-    {
-        BigInteger lo = BigInteger.Max(min, NeoVmMin);
-        BigInteger hi = BigInteger.Min(max, NeoVmMax);
-        return lo <= hi ? new IrIntRange(lo, hi) : null;
-    }
-
-    public IrIntRange Join(IrIntRange other)
-        => new(BigInteger.Min(Min, other.Min), BigInteger.Max(Max, other.Max));
-
-    public IrIntRange WidenJoin(IrIntRange incoming)
-    {
-        BigInteger nextMin = incoming.Min < Min ? WidenDown(incoming.Min) : Min;
-        BigInteger nextMax = incoming.Max > Max ? WidenUp(incoming.Max) : Max;
-        return new IrIntRange(nextMin, nextMax);
-    }
-
-    public IrIntRange? Intersect(IrIntRange other)
-    {
-        BigInteger lo = BigInteger.Max(Min, other.Min);
-        BigInteger hi = BigInteger.Min(Max, other.Max);
-        return lo <= hi ? new IrIntRange(lo, hi) : null;
-    }
-
-    public IrIntRange ToByteSizeRange()
-    {
-        int minBytes = IrOpStackEffect.GetSignedIntegerByteSize(Min);
-        int maxBytes = IrOpStackEffect.GetSignedIntegerByteSize(Max);
-        int lo = (Min <= BigInteger.Zero && Max >= BigInteger.Zero) ? 0 : Math.Min(minBytes, maxBytes);
-        int hi = Math.Max(minBytes, maxBytes);
-        return new IrIntRange(lo, hi);
-    }
-
-    public static IrIntRange? FromMaxByteSize(int maxBytes)
-    {
-        if (maxBytes < 0)
-            return null;
-        if (maxBytes == 0)
-            return new IrIntRange(BigInteger.Zero, BigInteger.Zero);
-        if (maxBytes >= 32)
-            return Full;
-        BigInteger limit = BigInteger.One << (maxBytes * 8 - 1);
-        return new IrIntRange(-limit, limit - BigInteger.One);
-    }
-
-    private static BigInteger WidenDown(BigInteger value)
-    {
-        if (value >= BigInteger.Zero) return BigInteger.Zero;
-        if (value >= int.MinValue) return int.MinValue;
-        if (value >= long.MinValue) return long.MinValue;
-        return NeoVmMin;
-    }
-
-    private static BigInteger WidenUp(BigInteger value)
-    {
-        if (value <= BigInteger.Zero) return BigInteger.Zero;
-        if (value <= int.MaxValue) return int.MaxValue;
-        if (value <= long.MaxValue) return long.MaxValue;
-        return NeoVmMax;
-    }
-
-    public override string ToString() => $"[{Min}..{Max}]";
-}
 
 internal readonly struct IrByteStringConstant : IEquatable<IrByteStringConstant>
 {
@@ -271,6 +184,8 @@ internal enum IrBranchPredicateKind
 {
     IsNull,
     IsNotNull,
+    IsType,
+    IsNotType,
     IntEqual,
     IntNotEqual,
     IntLessThan,
@@ -284,7 +199,8 @@ internal readonly record struct IrBranchPredicate(
     IrSlotRef? TargetSlot,
     int? TargetValueId,
     IrIntRange? CompareRange = null,
-    bool CompareToSize = false)
+    bool CompareToSize = false,
+    IrValueKind TargetKind = IrValueKind.Unknown)
 {
     public IrBranchPredicate Negate() => this with
     {
@@ -292,6 +208,8 @@ internal readonly record struct IrBranchPredicate(
         {
             IrBranchPredicateKind.IsNull => IrBranchPredicateKind.IsNotNull,
             IrBranchPredicateKind.IsNotNull => IrBranchPredicateKind.IsNull,
+            IrBranchPredicateKind.IsType => IrBranchPredicateKind.IsNotType,
+            IrBranchPredicateKind.IsNotType => IrBranchPredicateKind.IsType,
             IrBranchPredicateKind.IntEqual => IrBranchPredicateKind.IntNotEqual,
             IrBranchPredicateKind.IntNotEqual => IrBranchPredicateKind.IntEqual,
             IrBranchPredicateKind.IntLessThan => IrBranchPredicateKind.IntGreaterOrEqual,
@@ -381,7 +299,10 @@ public readonly record struct IrStackValue(
 /// <summary>
 /// Block-entry SSA stack parameter merging stack position <see cref="StackDepthIndex"/> across predecessors.
 /// </summary>
-public readonly record struct IrBlockStackPhi(int BlockId, int StackDepthIndex, IrStackValue Value);
+public readonly record struct IrBlockStackPhi(int BlockId, int StackDepthIndex, IrStackValue Value)
+{
+    public System.Collections.Generic.IReadOnlyList<int> IncomingValueIds { get; init; } = [];
+}
 
 /// <summary>
 /// Describes the evaluation-stack call contract of a direct, interop, token, or indirect call site.
@@ -409,127 +330,3 @@ public readonly record struct IrStackEffect(int PopCount, int PushCount, bool Is
 /// Directed control-flow edge from a basic block to <see cref="TargetBlockId"/> within the same <see cref="IrFunction"/>.
 /// </summary>
 public readonly record struct IrControlFlowEdge(int TargetBlockId, IrEdgeKind Kind);
-
-/// <summary>
-/// Diagnostic emitted by <see cref="IrStackVerifier"/> when an IR function violates stack or slot invariants.
-/// </summary>
-public readonly record struct IrVerificationDiagnostic(
-    string FunctionName,
-    int BlockId,
-    int InstructionOffset,
-    OpCode OpCode,
-    string Message)
-{
-    internal LocationInformation? SourceLocation { get; init; }
-
-    public override string ToString()
-        => $"{FunctionName} [bb{BlockId} @0x{InstructionOffset:X4} {OpCode}]: {Message}";
-}
-
-/// <summary>
-/// Summarizes structural, algebraic, conversion, inlining, slot, and script-size optimizations applied by <see cref="IrOptimizer"/>.
-/// </summary>
-public readonly record struct IrOptimizationReport(
-    int UnreachableFunctionsRemoved,
-    int UnreachableBlocksRemoved,
-    int BlocksCoalesced,
-    int BranchesSimplified,
-    int InstructionsEliminated,
-    int RedundantConversionsRemoved,
-    int DeadLocalStoresRemoved,
-    int LocalSlotsCompacted,
-    int InitSlotsEliminated,
-    int CallsInlined = 0,
-    int ScriptBytesBefore = 0,
-    int ScriptBytesAfter = 0,
-    int InstructionsBefore = 0,
-    int InstructionsAfter = 0,
-    int FunctionsBefore = 0,
-    int FunctionsAfter = 0,
-    int MethodTokensBefore = 0,
-    int MethodTokensAfter = 0)
-{
-    public bool HasChanges =>
-        UnreachableFunctionsRemoved > 0 ||
-        UnreachableBlocksRemoved > 0 ||
-        BlocksCoalesced > 0 ||
-        BranchesSimplified > 0 ||
-        InstructionsEliminated > 0 ||
-        RedundantConversionsRemoved > 0 ||
-        DeadLocalStoresRemoved > 0 ||
-        LocalSlotsCompacted > 0 ||
-        InitSlotsEliminated > 0 ||
-        CallsInlined > 0;
-
-    public int ScriptBytesSaved => ScriptBytesBefore - ScriptBytesAfter;
-
-    public int NetInstructionsSaved => InstructionsBefore - InstructionsAfter;
-
-    public double ScriptByteReductionPercent =>
-        ScriptBytesBefore > 0 ? 100.0 * ScriptBytesSaved / ScriptBytesBefore : 0.0;
-
-    public static IrOptimizationReport operator +(IrOptimizationReport a, IrOptimizationReport b) => new(
-        a.UnreachableFunctionsRemoved + b.UnreachableFunctionsRemoved,
-        a.UnreachableBlocksRemoved + b.UnreachableBlocksRemoved,
-        a.BlocksCoalesced + b.BlocksCoalesced,
-        a.BranchesSimplified + b.BranchesSimplified,
-        a.InstructionsEliminated + b.InstructionsEliminated,
-        a.RedundantConversionsRemoved + b.RedundantConversionsRemoved,
-        a.DeadLocalStoresRemoved + b.DeadLocalStoresRemoved,
-        a.LocalSlotsCompacted + b.LocalSlotsCompacted,
-        a.InitSlotsEliminated + b.InitSlotsEliminated,
-        a.CallsInlined + b.CallsInlined);
-
-    public string FormatSummary()
-    {
-        if (!HasChanges)
-            return "no changes";
-
-        System.Collections.Generic.List<string> parts = [];
-        if (UnreachableFunctionsRemoved > 0) parts.Add($"{UnreachableFunctionsRemoved} dead function(s)");
-        if (CallsInlined > 0) parts.Add($"{CallsInlined} call(s) inlined");
-        if (UnreachableBlocksRemoved > 0) parts.Add($"{UnreachableBlocksRemoved} dead block(s)");
-        if (BlocksCoalesced > 0) parts.Add($"{BlocksCoalesced} block(s) coalesced");
-        if (BranchesSimplified > 0) parts.Add($"{BranchesSimplified} branch(es) simplified");
-        if (InstructionsEliminated > 0) parts.Add($"{InstructionsEliminated} instruction(s) eliminated");
-        if (RedundantConversionsRemoved > 0) parts.Add($"{RedundantConversionsRemoved} conversion(s) removed");
-        if (DeadLocalStoresRemoved > 0) parts.Add($"{DeadLocalStoresRemoved} dead store(s)");
-        if (LocalSlotsCompacted > 0) parts.Add($"{LocalSlotsCompacted} local slot(s) compacted");
-        if (InitSlotsEliminated > 0) parts.Add($"{InitSlotsEliminated} INITSLOT(s) removed");
-        if (MethodTokensBefore > MethodTokensAfter) parts.Add($"{MethodTokensBefore - MethodTokensAfter} token(s) pruned");
-        return string.Join(", ", parts);
-    }
-
-    public string FormatMetricsSummary(bool verified = false)
-    {
-        string verifyTag = verified ? ", verified (0 NC5002)" : string.Empty;
-        if (ScriptBytesBefore > 0)
-        {
-            int delta = ScriptBytesAfter - ScriptBytesBefore;
-            double pct = 100.0 * delta / ScriptBytesBefore;
-            string instrPart = InstructionsBefore > 0
-                ? string.Format(
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    ", {0} -> {1} instrs ({2:+#;-#;0})",
-                    InstructionsBefore,
-                    InstructionsAfter,
-                    InstructionsAfter - InstructionsBefore)
-                : string.Empty;
-            string details = HasChanges ? $" | {FormatSummary()}" : string.Empty;
-            return string.Format(
-                System.Globalization.CultureInfo.InvariantCulture,
-                "{0} -> {1} bytes ({2:+#;-#;0} B, {3:+0.0;-0.0;0.0}%){4}{5}{6}",
-                ScriptBytesBefore,
-                ScriptBytesAfter,
-                delta,
-                pct,
-                instrPart,
-                verifyTag,
-                details);
-        }
-
-        return HasChanges
-            ? $"{FormatSummary()}{verifyTag}"
-            : $"no changes{verifyTag}";
-    }
-}
