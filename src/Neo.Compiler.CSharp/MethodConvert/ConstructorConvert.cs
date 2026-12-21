@@ -73,6 +73,8 @@ internal partial class MethodConvert
         HashSet<INamedTypeSymbol> initializedClasses = new(SymbolEqualityComparer.Default);
         HashSet<INamedTypeSymbol> initializingClasses = new(SymbolEqualityComparer.Default);
         HashSet<IFieldSymbol> fieldsReadDuringInitialization = new(SymbolEqualityComparer.Default);
+        HashSet<IFieldSymbol> defaultInitializedFields = new(SymbolEqualityComparer.Default);
+        List<Instruction> defaultInitializers = new();
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
         int staticFieldInitializationStart = _instructions.Count;
         bool initializedAny;
@@ -149,6 +151,7 @@ internal partial class MethodConvert
         int defaultsStart = _instructions.Count;
         foreach (IFieldSymbol field in _context.StaticFieldSymbols.Where(fieldsReadDuringInitialization.Contains).ToArray())
         {
+            if (defaultInitializedFields.Contains(field)) continue;
             if (!field.Type.IsStructArray() && field.Type.TypeKind != TypeKind.Enum
                 && field.Type.GetStackItemType() != VM.Types.StackItemType.Integer
                 && field.Type.GetStackItemType() != VM.Types.StackItemType.Boolean)
@@ -157,12 +160,11 @@ internal partial class MethodConvert
             PushDefault(field.Type);
             AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
         }
-        if (defaultsStart < _instructions.Count)
-        {
-            var defaults = _instructions[defaultsStart..];
-            _instructions.RemoveRange(defaultsStart, defaults.Count);
-            _instructions.InsertRange(0, defaults);
-        }
+        defaultInitializers.AddRange(_instructions[defaultsStart..]);
+        _instructions.RemoveRange(defaultsStart, _instructions.Count - defaultsStart);
+        // C# initializes all fields to their defaults before running explicit initializers.
+        // A later field without an initializer must not overwrite an earlier assignment.
+        _instructions.InsertRange(0, defaultInitializers);
 
         void InitializeClass(INamedTypeSymbol @class)
         {
@@ -185,11 +187,19 @@ internal partial class MethodConvert
                 foreach (IFieldSymbol field in @class.GetAllMembers().OfType<IFieldSymbol>())
                 {
                     if (field.IsConst || !field.IsStatic) continue;
+                    int start = _instructions.Count;
+                    bool defaultOnly = false;
                     ProcessFieldInitializer(model, field, null, () =>
                     {
                         byte index = _context.AddStaticField(field);
                         AccessSlot(OpCode.STSFLD, index);
-                    });
+                    }, () => defaultOnly = true);
+                    if (defaultOnly)
+                    {
+                        defaultInitializedFields.Add(field);
+                        defaultInitializers.AddRange(_instructions[start..]);
+                        _instructions.RemoveRange(start, _instructions.Count - start);
+                    }
                 }
             }
         }

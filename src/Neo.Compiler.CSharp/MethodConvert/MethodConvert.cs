@@ -355,7 +355,7 @@ namespace Neo.Compiler
             _startTarget.Instruction = _instructions[0];
         }
 
-        private void ProcessFieldInitializer(SemanticModel model, IFieldSymbol field, Action? preInitialize, Action? postInitialize)
+        private void ProcessFieldInitializer(SemanticModel model, IFieldSymbol field, Action? preInitialize, Action? postInitialize, Action? onDefaultInitialize = null)
         {
             AttributeData? initialValue = _context.GetInitialValueAttribute(field, out var derivedParameterType);
             if (initialValue is null)
@@ -392,7 +392,10 @@ namespace Neo.Compiler
                 {
                     preInitialize?.Invoke();
                     if (initializer is null)
+                    {
+                        onDefaultInitialize?.Invoke();
                         PushDefault(field.Type);
+                    }
                     else
                     {
                         var assembly = (ISourceAssemblySymbol)field.ContainingAssembly;
