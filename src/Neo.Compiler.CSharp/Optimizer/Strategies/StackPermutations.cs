@@ -122,21 +122,33 @@ internal static class StackPermutations
     public static HashSet<Instruction> RewriteProducersBeforeSwap(
         List<Instruction> block, Dictionary<Instruction, Instruction> replacements)
     {
+        // These permutations reverse their operands, so reversing the producers removes the permutation.
         HashSet<Instruction> removed = [];
-        for (int index = 0; index + 2 < block.Count; index++)
+        for (int index = 0; index < block.Count; index++)
         {
-            Instruction first = block[index];
-            Instruction second = block[index + 1];
-            Instruction swap = block[index + 2];
-            if (!IsStackIndependentProducer(first.OpCode)
-                || !IsStackIndependentProducer(second.OpCode)
-                || swap.OpCode != OpCode.SWAP)
-                continue;
+            int depth = block[index].OpCode switch
+            {
+                OpCode.SWAP => 2,
+                OpCode.REVERSE3 => 3,
+                OpCode.REVERSE4 => 4,
+                _ => 0
+            };
+            if (depth == 0 || index < depth) continue;
 
-            replacements.Add(first, Clone(second));
-            replacements.Add(second, Clone(first));
-            removed.Add(swap);
-            index += 2;
+            int start = index - depth;
+            bool hasOnlyProducers = true;
+            for (int i = start; i < index; i++)
+                hasOnlyProducers &= IsStackIndependentProducer(block[i].OpCode);
+            if (!hasOnlyProducers) continue;
+
+            for (int offset = 0; offset < depth / 2; offset++)
+            {
+                Instruction first = block[start + offset];
+                Instruction second = block[start + depth - 1 - offset];
+                replacements.Add(first, Clone(second));
+                replacements.Add(second, Clone(first));
+            }
+            removed.Add(block[index]);
         }
         return removed;
     }
