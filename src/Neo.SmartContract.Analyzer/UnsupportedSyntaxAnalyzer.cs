@@ -90,8 +90,8 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
 
     private static readonly DiagnosticDescriptor LocalFunctionRule = CreateDescriptor(
         LocalFunctionRuleId,
-        "Local functions are not supported",
-        "Local function declarations are not supported by the Neo compiler.");
+        "Local function is not supported",
+        "Only non-capturing, non-async, non-extern, non-generic, non-ref-returning local functions are supported by the Neo compiler.");
 
     private static readonly DiagnosticDescriptor AwaitForEachRule = CreateDescriptor(
         AwaitForEachRuleId,
@@ -184,7 +184,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeMethodDeclaration, SyntaxKind.MethodDeclaration);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(AwaitExpressionRule), SyntaxKind.AwaitExpression);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(ExceptionFilterRule), SyntaxKind.CatchFilterClause);
-        context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(LocalFunctionRule), SyntaxKind.LocalFunctionStatement);
+        context.RegisterSyntaxNodeAction(AnalyzeLocalFunction, SyntaxKind.LocalFunctionStatement);
         context.RegisterSyntaxNodeAction(AnalyzeForEachStatement, SyntaxKind.ForEachStatement, SyntaxKind.ForEachVariableStatement);
         context.RegisterSyntaxNodeAction(AnalyzeNativeSizedIntegers, SyntaxKind.IdentifierName);
         context.RegisterSyntaxNodeAction(ReportSimpleDiagnostic(TopLevelStatementRule), SyntaxKind.GlobalStatement);
@@ -225,6 +225,82 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(AsyncMethodRule, method.Modifiers.First(m => m.IsKind(SyntaxKind.AsyncKeyword)).GetLocation()));
         }
 
+    }
+
+    private static void AnalyzeLocalFunction(SyntaxNodeAnalysisContext context)
+    {
+        if (context.Node is not LocalFunctionStatementSyntax localFunction)
+            return;
+
+        if (localFunction.Modifiers.Any(SyntaxKind.AsyncKeyword) ||
+            localFunction.Modifiers.Any(SyntaxKind.ExternKeyword) ||
+            localFunction.TypeParameterList is not null)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
+            return;
+        }
+
+        if (context.SemanticModel.GetDeclaredSymbol(localFunction, context.CancellationToken) is not IMethodSymbol methodSymbol)
+            return;
+
+        if (IsInGenericContext(methodSymbol) ||
+            methodSymbol.ReturnsByRef ||
+            methodSymbol.ReturnsByRefReadonly)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
+            return;
+        }
+
+        if (localFunction.Modifiers.Any(SyntaxKind.StaticKeyword))
+            return;
+
+        SyntaxNode? body = (SyntaxNode?)localFunction.Body ?? localFunction.ExpressionBody?.Expression;
+        if (body is null)
+            return;
+
+        var dataFlow = context.SemanticModel.AnalyzeDataFlow(body);
+        if (!dataFlow.Succeeded || CapturesEnclosingState(dataFlow, methodSymbol))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(LocalFunctionRule, localFunction.GetLocation()));
+        }
+    }
+
+    private static bool IsInGenericContext(IMethodSymbol localFunctionSymbol)
+    {
+        for (ISymbol? current = localFunctionSymbol.ContainingSymbol; current is not null; current = current.ContainingSymbol)
+        {
+            if (current is IMethodSymbol { IsGenericMethod: true } or INamedTypeSymbol { IsGenericType: true })
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool CapturesEnclosingState(DataFlowAnalysis dataFlow, IMethodSymbol localFunctionSymbol)
+    {
+        foreach (ISymbol symbol in dataFlow.ReadInside.Concat(dataFlow.WrittenInside).Concat(dataFlow.CapturedInside))
+        {
+            if (!IsDeclaredInLocalFunction(symbol, localFunctionSymbol))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsDeclaredInLocalFunction(ISymbol symbol, IMethodSymbol localFunctionSymbol)
+    {
+        if (symbol is IParameterSymbol { IsThis: true })
+            return false;
+
+        for (ISymbol? current = symbol.ContainingSymbol;
+             current is IMethodSymbol { MethodKind: MethodKind.LocalFunction or MethodKind.AnonymousFunction };
+             current = current.ContainingSymbol)
+        {
+            if (SymbolEqualityComparer.Default.Equals(current, localFunctionSymbol))
+                return true;
+        }
+
+        return false;
     }
 
     private static void AnalyzeForEachStatement(SyntaxNodeAnalysisContext context)

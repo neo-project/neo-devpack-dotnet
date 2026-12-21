@@ -40,6 +40,13 @@ internal partial class MethodConvert
         ArgumentSyntax[] arguments = expression.ArgumentList.Arguments.ToArray();
         ISymbol symbol = model.GetSymbolInfo(expression.Expression).Symbol!;
 
+        // Validate tuple storage before resolving the factory's lowering, which
+        // can fail before its arguments are converted.
+        if (symbol is IMethodSymbol factory && IsValueTupleFactory(model, factory))
+            foreach (var argument in arguments)
+                if (GetCallbackLambda(model, argument.Expression) is { } lambda)
+                    ValidateCapturedLambda(model, lambda);
+
         if (symbol is IMethodSymbol methodSymbol && TryOptimizeParseInvocation(model, methodSymbol, arguments))
             return;
 

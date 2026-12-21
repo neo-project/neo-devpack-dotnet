@@ -130,6 +130,25 @@ internal partial class MethodConvert
         if (value.Parent is InvocationExpressionSyntax invocationExpression && invocationExpression.Expression == value)
             return;
 
+        // Tuple elements and factory arguments store the delegate rather than
+        // consume it like a callback.
+        if (value.Parent is ArgumentSyntax { Parent: TupleExpressionSyntax } ||
+            value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax factoryCall } &&
+            model.GetSymbolInfo(factoryCall).Symbol is IMethodSymbol factory && IsValueTupleFactory(model, factory))
+            throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
+                "A captured lambda cannot be stored in a tuple. Pass captured values as explicit parameters.");
+
+        // List.Add stores the delegate in its receiver. Only permit a list
+        // created and consumed within the capturing method.
+        if (value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } &&
+            call.Expression is MemberAccessExpressionSyntax member &&
+            model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "Add" } add &&
+            SymbolEqualityComparer.Default.Equals(add.ContainingType.OriginalDefinition,
+                model.Compilation.GetTypeByMetadataName("Neo.SmartContract.Framework.List`1")) &&
+            !IsLocalCaptureList(model, member.Expression))
+            throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
+                "A collection containing a captured lambda cannot leave its creating method. Pass captured values explicitly.");
+
         // A local collection can retain the delegate. Reject it when the
         // collection itself is returned, while preserving local loop uses.
         if (value.Parent is ArgumentSyntax
@@ -153,11 +172,64 @@ internal partial class MethodConvert
         // Calls such as Any(values, x => x > threshold) consume the callback
         // within the current activation and are already part of the supported
         // contract surface. A recursive call path is rejected above.
-        if (value.Parent is ArgumentSyntax)
+        if (value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax })
             return;
 
         throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
             "A captured lambda cannot escape its creating method. Pass captured values as explicit parameters.");
+    }
+
+    private static bool IsValueTupleFactory(SemanticModel model, IMethodSymbol method) =>
+        method is { Name: "Create", IsStatic: true } &&
+        SymbolEqualityComparer.Default.Equals(method.ContainingType,
+            model.Compilation.GetTypeByMetadataName("System.ValueTuple"));
+
+    private bool IsLocalCaptureList(SemanticModel model, ExpressionSyntax receiver)
+    {
+        if (SyntaxNode is null || model.GetSymbolInfo(receiver).Symbol is not ILocalSymbol collection ||
+            collection.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax
+            { Initializer.Value: BaseObjectCreationExpressionSyntax })
+            return false;
+
+        var listType = model.Compilation.GetTypeByMetadataName("Neo.SmartContract.Framework.List`1");
+
+        // Reject aliases, reassignment, forwarding and extraction of a delegate
+        // that is not invoked locally. Preserve local index and foreach calls.
+        foreach (var use in SyntaxNode.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(use).Symbol, collection))
+                continue;
+
+            if (use.Parent is MemberAccessExpressionSyntax member && member.Expression == use)
+            {
+                var memberSymbol = model.GetSymbolInfo(member).Symbol;
+                if (memberSymbol is not null &&
+                    SymbolEqualityComparer.Default.Equals(memberSymbol.ContainingType.OriginalDefinition, listType) &&
+                    (memberSymbol is IPropertySymbol { Name: "Count" } ||
+                     memberSymbol is IMethodSymbol { Name: "Add" or "Clear" or "RemoveAt" } &&
+                     member.Parent is InvocationExpressionSyntax invocation && invocation.Expression == member))
+                    continue;
+            }
+            if (use.Parent is ElementAccessExpressionSyntax element && element.Expression == use &&
+                IsInvokedDirectly(element))
+                continue;
+            if (use.Parent is ForEachStatementSyntax loop && loop.Expression == use &&
+                model.GetDeclaredSymbol(loop) is ILocalSymbol item &&
+                loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>()
+                    .Where(identifier => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier).Symbol, item))
+                    .All(IsInvokedDirectly))
+                continue;
+
+            return false;
+        }
+        return true;
+
+        static bool IsInvokedDirectly(ExpressionSyntax value)
+        {
+            while (value.Parent is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax)
+                value = (ExpressionSyntax)value.Parent;
+            return value.Parent is InvocationExpressionSyntax invocation && invocation.Expression == value;
+        }
     }
 
     private static bool CanCallMethod(SemanticModel model, IMethodSymbol current, IMethodSymbol target,
