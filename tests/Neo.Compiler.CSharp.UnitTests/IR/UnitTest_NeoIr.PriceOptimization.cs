@@ -588,4 +588,156 @@ public partial class UnitTest_NeoIr
         Assert.IsTrue(gvnConvRep.InstructionsEliminated >= 1);
         Assert.AreEqual(1, gvnConvOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.CONVERT));
     }
+
+    [TestMethod]
+    public void TightenedMultiCallerLeafInlinerIsTypeAndGvnCostGuardsWork()
+    {
+        // 1. Multi-caller (3 sites) expensive leaves (CONVERT/SETITEM/CAT/CALLT) must NOT be inlined.
+        static IrFunction MakeSingleBlockLeaf(string name, int offset, int paramCount, params IrInstruction[] body)
+        {
+            List<IrInstruction> ins = [new(0, offset, OpCode.INITSLOT, new byte[] { 0, (byte)paramCount })];
+            int idx = 1;
+            int off = offset + 3;
+            foreach (IrInstruction b in body)
+            {
+                ins.Add(b.CloneWith(index: idx++, offset: off));
+                off += Math.Max(1, 1 + b.Operand.Length);
+            }
+            ins.Add(new(idx, off, OpCode.RET));
+            IrBasicBlock bb = new(0, offset, off, ins, isEntryBlock: true);
+            return new IrFunction(name, IrFunctionKind.Ordinary, offset, true, 0, paramCount, paramCount, true, ContractParameterType.Any, [bb]);
+        }
+
+        IrFunction multiConv = MakeSingleBlockLeaf("MultiConv", 100, 1, new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.CONVERT, new byte[] { (byte)StackItemType.ByteString }));
+        IrFunction multiSet = MakeSingleBlockLeaf("MultiSet", 120, 1, new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.PUSH0), new(0, 0, OpCode.PUSH1), new(0, 0, OpCode.SETITEM), new(0, 0, OpCode.PUSH0));
+        IrFunction multiCat = MakeSingleBlockLeaf("MultiCat", 140, 2, new(0, 0, OpCode.LDARG1), new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.CAT));
+        IrFunction multiCallT = MakeSingleBlockLeaf("MultiCallT", 160, 0, new IrInstruction(0, 0, OpCode.CALLT, new byte[] { 0, 0 }) { CallSignature = new IrCallSignature(0, true) });
+
+        // Single-caller (1 site) expensive leaves SHOULD still be inlined.
+        IrFunction singleConv = MakeSingleBlockLeaf("SingleConv", 200, 1, new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.CONVERT, new byte[] { (byte)StackItemType.ByteString }));
+        IrFunction singleSet = MakeSingleBlockLeaf("SingleSet", 220, 1, new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.PUSH0), new(0, 0, OpCode.PUSH1), new(0, 0, OpCode.SETITEM), new(0, 0, OpCode.PUSH0));
+        IrFunction singleCat = MakeSingleBlockLeaf("SingleCat", 240, 2, new(0, 0, OpCode.LDARG1), new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.CAT));
+        IrFunction singleCallT = MakeSingleBlockLeaf("SingleCallT", 260, 0, new IrInstruction(0, 0, OpCode.CALLT, new byte[] { 0, 0 }) { CallSignature = new IrCallSignature(0, true) });
+
+        // Multi-caller (3 sites) cheap leaves SHOULD be inlined.
+        IrFunction cheapPick = MakeSingleBlockLeaf("CheapPick", 300, 1, new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.PUSH0), new(0, 0, OpCode.PICKITEM));
+        IrFunction cheapSq = MakeSingleBlockLeaf("CheapSq", 320, 1, new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.LDARG0), new(0, 0, OpCode.MUL));
+
+        // Exported leaves: 4-byte template rejected (> 2 B), 1-byte PUSH7 allowed (<= 2 B).
+        IrBasicBlock expBigB = new(0, 340, 348,
+        [
+            new(0, 340, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(1, 343, OpCode.LDARG0),
+            new(2, 344, OpCode.PUSH2),
+            new(3, 345, OpCode.ADD),
+            new(4, 346, OpCode.PUSH3),
+            new(5, 347, OpCode.ADD),
+            new(6, 348, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction expBig = new("ExpBig", IrFunctionKind.Ordinary, 340, true, 0, 1, 1, true, ContractParameterType.Integer, [expBigB], isExported: true, abiName: "expBig");
+        IrBasicBlock expTinyB = new(0, 360, 361, [new(0, 360, OpCode.PUSH7), new(1, 361, OpCode.RET)], isEntryBlock: true);
+        IrFunction expTiny = new("ExpTiny", IrFunctionKind.Ordinary, 360, false, 0, 0, 0, true, ContractParameterType.Integer, [expTinyB], isExported: true, abiName: "expTiny");
+
+        List<IrInstruction> mainIns = [new(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 })];
+        int mIdx = 1;
+        void AddCall(IrFunction target, params OpCode[] args)
+        {
+            foreach (OpCode a in args)
+                mainIns.Add(new(mIdx++, mIdx * 2, a));
+            mainIns.Add(new(mIdx++, mIdx * 2, OpCode.CALL_L, branchTargetOffset: target.EntryOffset) { TargetFunction = target });
+            mainIns.Add(new(mIdx++, mIdx * 2, OpCode.DROP));
+        }
+
+        for (int k = 0; k < 3; k++)
+        {
+            AddCall(multiConv, OpCode.LDARG0);
+            AddCall(multiSet, OpCode.LDARG0);
+            AddCall(multiCat, OpCode.LDARG0, OpCode.LDARG1);
+            AddCall(multiCallT);
+            AddCall(cheapPick, OpCode.LDARG0);
+            AddCall(cheapSq, OpCode.LDARG0);
+        }
+        AddCall(singleConv, OpCode.LDARG0);
+        AddCall(singleSet, OpCode.LDARG0);
+        AddCall(singleCat, OpCode.LDARG0, OpCode.LDARG1);
+        AddCall(singleCallT);
+        AddCall(expBig, OpCode.LDARG0);
+        mainIns.Add(new(mIdx++, mIdx * 2, OpCode.CALL_L, branchTargetOffset: expTiny.EntryOffset) { TargetFunction = expTiny });
+        mainIns.Add(new(mIdx, mIdx * 2, OpCode.RET));
+
+        IrBasicBlock mainB = new(0, 0, mIdx * 2, mainIns, isEntryBlock: true);
+        IrFunction mainFn = new("main", IrFunctionKind.Ordinary, 0, true, 0, 2, 2, true, ContractParameterType.Integer, [mainB], isExported: true, abiName: "main");
+        IrModule mod = new("TightLeafMod", 0, [mainFn, multiConv, multiSet, multiCat, multiCallT, singleConv, singleSet, singleCat, singleCallT, cheapPick, cheapSq, expBig, expTiny]);
+
+        (IrModule inlined, IrOptimizationReport inlineRep) = IrLeafInliner.InlineLeafFunctions(mod);
+        Assert.AreEqual(11, inlineRep.CallsInlined);
+        var remainingTargets = inlined.Functions.First(static f => f.Name == "main").BasicBlocks[0].Instructions
+            .Where(static i => i.TargetFunction is not null)
+            .Select(static i => i.TargetFunction!.Name)
+            .ToList();
+        Assert.AreEqual(3, remainingTargets.Count(static n => n == "MultiConv"));
+        Assert.AreEqual(3, remainingTargets.Count(static n => n == "MultiSet"));
+        Assert.AreEqual(3, remainingTargets.Count(static n => n == "MultiCat"));
+        Assert.AreEqual(3, remainingTargets.Count(static n => n == "MultiCallT"));
+        Assert.AreEqual(1, remainingTargets.Count(static n => n == "ExpBig"));
+        Assert.IsFalse(remainingTargets.Contains("SingleConv"));
+        Assert.IsFalse(remainingTargets.Contains("SingleSet"));
+        Assert.IsFalse(remainingTargets.Contains("SingleCat"));
+        Assert.IsFalse(remainingTargets.Contains("SingleCallT"));
+        Assert.IsFalse(remainingTargets.Contains("CheapPick"));
+        Assert.IsFalse(remainingTargets.Contains("CheapSq"));
+        Assert.IsFalse(remainingTargets.Contains("ExpTiny"));
+
+        // 2. Non-pure ISTYPE: standalone keeps ISTYPE (cheaper in both eras); NOT+JMPIF_L still folds to DROP; PUSHT.
+        IrBasicBlock standB = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.PUSH1),
+            new(1, 1, OpCode.PUSH1),
+            new(2, 2, OpCode.PACKSTRUCT),
+            new(3, 3, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Struct }),
+            new(4, 5, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction standFn = new("StandIsType", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Boolean, [standB]);
+        (IrFunction standOut, IrOptimizationReport standRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(standFn, static f => f.AnalyzeDataFlow());
+        Assert.IsFalse(standRep.HasChanges);
+        Assert.IsTrue(standOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.ISTYPE));
+
+        IrBasicBlock br0 = new(0, 0, 6,
+        [
+            new(0, 0, OpCode.PUSH1),
+            new(1, 1, OpCode.PUSH1),
+            new(2, 2, OpCode.PACKSTRUCT),
+            new(3, 3, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Struct }),
+            new(4, 5, OpCode.NOT),
+            new(5, 6, OpCode.JMPIF_L, branchTargetOffset: 20),
+        ], isEntryBlock: true);
+        IrBasicBlock br1 = new(1, 10, 11, [new(6, 10, OpCode.PUSH0), new(7, 11, OpCode.RET)]);
+        IrBasicBlock br2 = new(2, 20, 21, [new(8, 20, OpCode.PUSH1), new(9, 21, OpCode.RET)]);
+        br0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        br0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        IrFunction brFn = new("NotBranchIsType", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [br0, br1, br2]);
+        (IrFunction brOut, IrOptimizationReport brRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(brFn, static f => f.AnalyzeDataFlow());
+        Assert.IsTrue(brRep.HasChanges);
+        Assert.IsTrue(brOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.PUSHF));
+        Assert.IsFalse(brOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.ISTYPE));
+
+        // 3. IrGvn equal-byte dual-era cost CSE: 2-byte [LDARG0, SQRT] -> 2-byte LDLOC 7.
+        IrBasicBlock gvnSqrtB = new(0, 0, 12,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 8, 1 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.SQRT),
+            new(3, 5, OpCode.STLOC, new byte[] { 7 }),
+            new(4, 7, OpCode.LDARG0),
+            new(5, 8, OpCode.SQRT),
+            new(6, 9, OpCode.LDLOC, new byte[] { 7 }),
+            new(7, 11, OpCode.ADD),
+            new(8, 12, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction gvnSqrtFn = new("GvnSqrtHighSlot", IrFunctionKind.Ordinary, 0, true, 8, 1, 1, true, ContractParameterType.Integer, [gvnSqrtB]);
+        (IrFunction gvnSqrtOut, IrOptimizationReport gvnSqrtRep) = RunGvn(gvnSqrtFn);
+        Assert.IsTrue(gvnSqrtRep.InstructionsEliminated >= 1);
+        Assert.AreEqual(1, gvnSqrtOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.SQRT));
+        Assert.AreEqual(2, gvnSqrtOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.LDLOC && i.Operand.Length == 1 && i.Operand.Span[0] == 7));
+    }
 }

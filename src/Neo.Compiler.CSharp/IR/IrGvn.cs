@@ -227,8 +227,10 @@ internal static class IrGvn
                         PureAtom.TryFromInstruction(src[i + 1], localWrites, argWrites, readOnlyStaticSlots, out PureAtom bb))
                     {
                         PureExprKey key = CanonicalizeBinaryKey(src[i + 2].OpCode, ba, bb);
-                        int exprBytes = InstructionByteSize(src[i]) + InstructionByteSize(src[i + 1]) + InstructionByteSize(src[i + 2]);
-                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprBytes, out int hitSlot))
+                        IrSequenceCost exprCost = IrOpCodeCostModel.GetInstructionCost(src[i]) +
+                            IrOpCodeCostModel.GetInstructionCost(src[i + 1]) +
+                            IrOpCodeCostModel.GetInstructionCost(src[i + 2]);
+                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprCost, out int hitSlot))
                         {
                             dst ??= CopyPrefix(src, i);
                             (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: false, (byte)hitSlot);
@@ -246,8 +248,9 @@ internal static class IrGvn
                         PureAtom.TryFromInstruction(src[i], localWrites, argWrites, readOnlyStaticSlots, out PureAtom ca))
                     {
                         PureExprKey key = new(OpCode.CONVERT, 1, ca, new PureAtom(6, src[i + 1].Operand.Span[0], BigInteger.Zero));
-                        int exprBytes = InstructionByteSize(src[i]) + InstructionByteSize(src[i + 1]);
-                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprBytes, out int hitSlot))
+                        IrSequenceCost exprCost = IrOpCodeCostModel.GetInstructionCost(src[i]) +
+                            IrOpCodeCostModel.GetInstructionCost(src[i + 1]);
+                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprCost, out int hitSlot))
                         {
                             dst ??= CopyPrefix(src, i);
                             (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: false, (byte)hitSlot);
@@ -265,8 +268,9 @@ internal static class IrGvn
                         PureAtom.TryFromInstruction(src[i], localWrites, argWrites, readOnlyStaticSlots, out PureAtom ua))
                     {
                         PureExprKey key = new(src[i + 1].OpCode, 1, ua, default);
-                        int exprBytes = InstructionByteSize(src[i]) + InstructionByteSize(src[i + 1]);
-                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprBytes, out int hitSlot))
+                        IrSequenceCost exprCost = IrOpCodeCostModel.GetInstructionCost(src[i]) +
+                            IrOpCodeCostModel.GetInstructionCost(src[i + 1]);
+                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprCost, out int hitSlot))
                         {
                             dst ??= CopyPrefix(src, i);
                             (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: false, (byte)hitSlot);
@@ -557,22 +561,23 @@ internal static class IrGvn
         PureExprKey key,
         int useBlockId,
         int useInsIdx,
-        int exprBytes,
+        IrSequenceCost exprCost,
         out int bestSlot)
     {
         bestSlot = -1;
         if (!exprTable.TryGetValue(key, out var candidates))
             return false;
 
-        int bestBytes = exprBytes;
+        IrSequenceCost bestCost = exprCost;
         foreach (var (slot, defB, defI) in candidates)
         {
             if (!StrictlyDominatesPosition(domTree, defB, defI, useBlockId, useInsIdx))
                 continue;
-            int loadBytes = slot <= 6 ? 1 : 2;
-            if (loadBytes < bestBytes)
+            (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: false, (byte)slot);
+            IrSequenceCost ldCost = IrOpCodeCostModel.GetInstructionCost(ldOp, ldOpnd.Span);
+            if (ldCost.IsStrictlyCheaperThan(bestCost))
             {
-                bestBytes = loadBytes;
+                bestCost = ldCost;
                 bestSlot = slot;
             }
         }

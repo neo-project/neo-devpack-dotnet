@@ -198,10 +198,14 @@ internal static partial class IrPeepholeOptimizer
                         instructionsEliminated++;
                         continue;
                     }
-                    dst.Add(ins.CloneWith(opCode: OpCode.DROP, operand: ReadOnlyMemory<byte>.Empty));
-                    dst.Add(ins.CloneWith(opCode: boolOp, operand: ReadOnlyMemory<byte>.Empty));
-                    rewritten = true;
-                    continue;
+                    if ((i + 1 < src.Count && IrOpStackEffect.IsSinglePredicateBranch(src[i + 1].OpCode)) ||
+                        (i + 2 < src.Count && src[i + 1].OpCode == OpCode.NOT && IrOpStackEffect.IsSinglePredicateBranch(src[i + 2].OpCode)))
+                    {
+                        dst.Add(ins.CloneWith(opCode: OpCode.DROP, operand: ReadOnlyMemory<byte>.Empty));
+                        dst.Add(ins.CloneWith(opCode: boolOp, operand: ReadOnlyMemory<byte>.Empty));
+                        rewritten = true;
+                        continue;
+                    }
                 }
 
                 // Peephole combinations against already-emitted instructions in dst.

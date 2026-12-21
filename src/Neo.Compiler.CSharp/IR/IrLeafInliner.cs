@@ -25,19 +25,22 @@ namespace Neo.Compiler.IR;
 /// </summary>
 internal static class IrLeafInliner
 {
-    private const int MaxInlineReplacementBytes = 5;
     private const int MaxSingleCallerInlineInstructions = 16;
 
     public static (IrModule Module, IrOptimizationReport Report) InlineLeafFunctions(IrModule module)
     {
         IrCallGraph callGraph = module.BuildCallGraph();
+        bool hasExplicitRoots = module.Functions.Any(static f => f.IsExported || f.Kind == IrFunctionKind.StaticInitializer);
 
-        // Count direct CALL/CALL_L sites and record tail-jump targets across the module.
+        // Count direct CALL/CALL_L sites and record tail-jump targets across reachable functions.
         Dictionary<IrFunction, int> directCallCounts = new(ReferenceEqualityComparer.Instance);
         HashSet<IrFunction> tailJumpTargets = new(ReferenceEqualityComparer.Instance);
 
         foreach (IrFunction fn in module.Functions)
         {
+            if (hasExplicitRoots && !callGraph.IsReachable(fn))
+                continue;
+
             foreach (IrBasicBlock block in fn.BasicBlocks)
             {
                 foreach (IrInstruction ins in block.Instructions)
@@ -77,18 +80,25 @@ internal static class IrLeafInliner
                 !candidate.IsExported &&
                 !callGraph.IsAddressTaken(candidate) &&
                 !tailJumpTargets.Contains(candidate);
-            bool isSingleCallerPrivate = isPrivateLeaf && callCount == 1;
+            bool willEliminateCallee = isPrivateLeaf && (!hasExplicitRoots || callGraph.IsReachable(candidate));
+            bool isSingleCallerPrivate = willEliminateCallee && callCount == 1;
 
-            int maxMultiCallerBytes = MaxInlineReplacementBytes;
-            if (isPrivateLeaf && callCount >= 2 && callGraph.IsReachable(candidate) && IrOpCodeCostModel.EstimateCallOverheadGas(candidate) > 0)
+            IrSequenceCost calleeDefCost = IrOpCodeCostModel.MeasureFunction(candidate);
+            int maxMultiCallerBytes = willEliminateCallee
+                ? Math.Min(12, (callCount * 2 + calleeDefCost.ByteSize) / callCount)
+                : 2;
+
+            if (TryBuildLeafInlineTemplate(
+                candidate,
+                calleeDefCost,
+                callCount,
+                isSingleCallerPrivate,
+                willEliminateCallee,
+                maxMultiCallerBytes,
+                out List<IrInstruction>? template))
             {
-                int calleeDefBytes = IrOpCodeCostModel.MeasureFunction(candidate).ByteSize;
-                int breakEven = (callCount * 2 + calleeDefBytes) / callCount;
-                maxMultiCallerBytes = Math.Max(MaxInlineReplacementBytes, Math.Min(12, breakEven));
-            }
-
-            if (TryBuildLeafInlineTemplate(candidate, isSingleCallerPrivate, maxMultiCallerBytes, out List<IrInstruction>? template))
                 inlineTemplates[candidate] = template!;
+            }
         }
 
         if (inlineTemplates.Count == 0)
@@ -201,7 +211,10 @@ internal static class IrLeafInliner
 
     private static bool TryBuildLeafInlineTemplate(
         IrFunction callee,
+        IrSequenceCost calleeDefCost,
+        int callCount,
         bool isSingleCallerPrivate,
+        bool willEliminateCallee,
         int maxMultiCallerBytes,
         out List<IrInstruction>? template)
     {
@@ -329,12 +342,23 @@ internal static class IrLeafInliner
             return false;
         }
 
-        int replacementBytes = 0;
-        foreach (IrInstruction ins in result)
-            replacementBytes += 1 + ins.Operand.Length;
+        if (!isSingleCallerPrivate)
+        {
+            IrSequenceCost tmplCost = IrOpCodeCostModel.MeasureSequence(result);
+            if (tmplCost.ByteSize > maxMultiCallerBytes)
+                return false;
 
-        if (!isSingleCallerPrivate && replacementBytes > maxMultiCallerBytes)
-            return false;
+            long staticGasBefore = callCount * IrOpCodeCostModel.GetOpCodePrice(OpCode.CALL) +
+                (willEliminateCallee ? calleeDefCost.GasPrice : 0);
+            long staticGasAfter = callCount * tmplCost.GasPrice;
+            if (staticGasAfter > staticGasBefore)
+                return false;
+
+            long perCallLegacyBefore = IrOpCodeCostModel.GetOpCodePrice(OpCode.CALL) + calleeDefCost.GasPrice;
+            long perCallHuyaoBefore = IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.CALL) + calleeDefCost.HuyaoWeight;
+            if (tmplCost.GasPrice > perCallLegacyBefore || tmplCost.HuyaoWeight > perCallHuyaoBefore)
+                return false;
+        }
 
         if (result.Count > MaxSingleCallerInlineInstructions)
             return false;
@@ -347,7 +371,7 @@ internal static class IrLeafInliner
     {
         OpCode op = ins.OpCode;
         if (op is OpCode.SYSCALL or OpCode.CALLT)
-            return ins.CallSignature is not null && (isSingleCallerPrivate || (1 + ins.Operand.Length) <= 3);
+            return isSingleCallerPrivate && ins.CallSignature is not null;
 
         return IsLeafInlineAllowedOp(op);
     }
