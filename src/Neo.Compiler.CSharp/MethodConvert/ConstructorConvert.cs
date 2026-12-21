@@ -75,6 +75,7 @@ internal partial class MethodConvert
         HashSet<INamedTypeSymbol> initializingClasses = new(SymbolEqualityComparer.Default);
         HashSet<IFieldSymbol> fieldsReadDuringInitialization = new(SymbolEqualityComparer.Default);
         HashSet<ISymbol> reachableVisited = new(SymbolEqualityComparer.Default);
+        HashSet<ISymbol> vtableVisited = new(SymbolEqualityComparer.Default);
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
         int staticFieldInitializationStart = _instructions.Count;
         bool initializedAny;
@@ -150,7 +151,7 @@ internal partial class MethodConvert
 
             if (Symbol.MethodKind == MethodKind.StaticConstructor)
             {
-                ScanMember(Symbol, reachableVisited, recordReadFields: false);
+                ScanMember(Symbol, reachableVisited, recordReadFields: false, registerVTables: true);
             }
 
             foreach (var exported in _context.ExportedMethods)
@@ -224,7 +225,7 @@ internal partial class MethodConvert
             }
         }
 
-        void ScanDependencies(SyntaxNode syntax, IAssemblySymbol assembly, HashSet<ISymbol> visitedMembers, bool recordReadFields = true)
+        void ScanDependencies(SyntaxNode syntax, IAssemblySymbol assembly, HashSet<ISymbol> visitedMembers, bool recordReadFields = true, bool registerVTables = true)
         {
             if (assembly is not ISourceAssemblySymbol sourceAssembly) return;
             SemanticModel semanticModel = sourceAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
@@ -248,50 +249,27 @@ internal partial class MethodConvert
                                 break;
 
                             var (readsGetter, writesSetter) = ClassifyPropertyAccess(node);
-                            if (property.IsStatic)
+                            if (property.IsStatic && readsGetter && recordReadFields)
                             {
-                                if (readsGetter && recordReadFields)
-                                {
-                                    foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
-                                        if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
-                                            fieldsReadDuringInitialization.Add(backingField);
-                                }
-                                InitializeClass(property.ContainingType);
+                                foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
+                                    if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
+                                        fieldsReadDuringInitialization.Add(backingField);
                             }
+                            InitializeClass(property.ContainingType);
                             if (readsGetter)
-                                ScanMember(property.GetMethod, visitedMembers, recordReadFields);
+                                ScanMethodAndOverrides(property.GetMethod, visitedMembers, recordReadFields, registerVTables);
                             if (writesSetter)
-                                ScanMember(property.SetMethod, visitedMembers, recordReadFields);
+                                ScanMethodAndOverrides(property.SetMethod, visitedMembers, recordReadFields, registerVTables);
                             break;
                         }
                     case IMethodSymbol method:
-                        InitializeClass(method.ContainingType);
-                        ScanMember(method, visitedMembers, recordReadFields);
-                        if (method.IsVirtualMethod())
-                        {
-                            foreach (var (_, vtableType) in _context.VTables.ToArray())
-                            {
-                                if (vtableType is not INamedTypeSymbol namedType)
-                                    continue;
-                                if (!SymbolEqualityComparer.Default.Equals(namedType, method.ContainingType)
-                                    && !Helper.InheritsFrom(namedType, method.ContainingType))
-                                    continue;
-                                foreach (IMethodSymbol candidate in namedType.GetMembers().OfType<IMethodSymbol>())
-                                {
-                                    if (OverridesOrEqualsMethod(candidate, method))
-                                    {
-                                        InitializeClass(candidate.ContainingType);
-                                        ScanMember(candidate, visitedMembers, recordReadFields);
-                                    }
-                                }
-                            }
-                        }
+                        ScanMethodAndOverrides(method, visitedMembers, recordReadFields, registerVTables);
                         break;
                 }
             }
         }
 
-        void ScanFieldInitializer(IFieldSymbol field, HashSet<ISymbol> visitedMembers, bool recordReadFields = true)
+        void ScanFieldInitializer(IFieldSymbol field, HashSet<ISymbol> visitedMembers, bool recordReadFields = true, bool registerVTables = true)
         {
             if (!visitedMembers.Add(field)) return;
             SyntaxNode? declaration = (field.AssociatedSymbol ?? field).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
@@ -302,12 +280,56 @@ internal partial class MethodConvert
                 _ => null
             };
             if (initializer is not null)
-                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers, recordReadFields);
+                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers, recordReadFields, registerVTables);
         }
 
-        void ScanMember(IMethodSymbol? method, HashSet<ISymbol> visitedMembers, bool recordReadFields = true)
+        void ScanMethodAndOverrides(IMethodSymbol? method, HashSet<ISymbol> visitedMembers, bool recordReadFields, bool registerVTables = false)
         {
-            if (method is null || !visitedMembers.Add(method)) return;
+            if (method is null) return;
+            InitializeClass(method.ContainingType);
+            ScanMember(method, visitedMembers, recordReadFields, registerVTables);
+            if (method.IsVirtualMethod())
+            {
+                foreach (var (_, vtableType) in _context.VTables.ToArray())
+                {
+                    if (vtableType is not INamedTypeSymbol namedType)
+                        continue;
+                    if (!SymbolEqualityComparer.Default.Equals(namedType, method.ContainingType)
+                        && !Helper.InheritsFrom(namedType, method.ContainingType))
+                        continue;
+                    foreach (IMethodSymbol candidate in namedType.GetMembers().OfType<IMethodSymbol>())
+                    {
+                        if (OverridesOrEqualsMethod(candidate, method))
+                        {
+                            InitializeClass(candidate.ContainingType);
+                            ScanMember(candidate, visitedMembers, recordReadFields, registerVTables);
+                        }
+                    }
+                }
+            }
+        }
+
+        void ScanMember(IMethodSymbol? method, HashSet<ISymbol> visitedMembers, bool recordReadFields = true, bool registerVTables = false)
+        {
+            if (method is null) return;
+            bool wantVTables = recordReadFields || registerVTables;
+            bool firstVisit = visitedMembers.Add(method);
+            bool firstVTable = wantVTables && vtableVisited.Add(method);
+            if (!firstVisit && !firstVTable) return;
+
+            foreach (AttributeData attribute in method.GetAttributesWithInherited())
+            {
+                if (attribute.AttributeClass?.IsSubclassOf("ModifierAttribute") != true)
+                    continue;
+                InitializeClass(attribute.AttributeClass);
+                ScanMember(attribute.AttributeConstructor, visitedMembers, recordReadFields, registerVTables);
+                foreach (IMethodSymbol modMethod in attribute.AttributeClass.GetAllMembers().OfType<IMethodSymbol>())
+                {
+                    if (modMethod.Parameters.Length == 0 && modMethod.Name is "Enter" or "Exit")
+                        ScanMethodAndOverrides(modMethod, visitedMembers, recordReadFields, registerVTables);
+                }
+            }
+
             bool isConstructor = method.MethodKind == MethodKind.Constructor;
             bool hasExplicitInitializer = false;
             foreach (SyntaxReference reference in method.DeclaringSyntaxReferences)
@@ -319,33 +341,47 @@ internal partial class MethodConvert
                     if (typeDeclaration.BaseList is { } baseList)
                     {
                         hasExplicitInitializer = baseList.Types.Any(p => p is PrimaryConstructorBaseTypeSyntax);
-                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, recordReadFields);
+                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, recordReadFields, registerVTables);
                     }
                 }
                 else
                 {
                     hasExplicitInitializer |= declaration is ConstructorDeclarationSyntax { Initializer: not null };
-                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, recordReadFields);
+                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, recordReadFields, registerVTables);
                 }
             }
 
             if (!isConstructor || method.ContainingType.DeclaringSyntaxReferences.IsEmpty) return;
 
+            if ((recordReadFields || registerVTables) &&
+                !method.ContainingType.IsRecord &&
+                method.ContainingType.GetAllMembers().Where(p => !p.IsStatic).OfType<IMethodSymbol>().Any(p => p.IsVirtualMethod()))
+            {
+                int vtableCountBefore = _context.VTables.Count();
+                _context.AddVTable(method.ContainingType);
+                if (_context.VTables.Count() != vtableCountBefore)
+                    initializedAny = true;
+            }
+
             // Object creation emits instance field and auto-property initializers outside the
             // constructor body. They can also read a static field before it is initialized.
             foreach (IFieldSymbol field in method.ContainingType.GetAllMembers().OfType<IFieldSymbol>())
                 if (!field.IsStatic)
-                    ScanFieldInitializer(field, visitedMembers, recordReadFields);
+                    ScanFieldInitializer(field, visitedMembers, recordReadFields, registerVTables);
 
             if (!hasExplicitInitializer && !method.ContainingType.IsValueType)
-                ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers, recordReadFields);
+                ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers, recordReadFields, registerVTables);
         }
 
         static (bool ReadsGetter, bool WritesSetter) ClassifyPropertyAccess(SyntaxNode node)
         {
             SyntaxNode unwrapped = node;
-            while (unwrapped.Parent is ParenthesizedExpressionSyntax parenthesized)
-                unwrapped = parenthesized;
+            while (unwrapped.Parent is ParenthesizedExpressionSyntax
+                or ArgumentSyntax { Parent: TupleExpressionSyntax }
+                or TupleExpressionSyntax)
+            {
+                unwrapped = unwrapped.Parent;
+            }
 
             if (unwrapped.Parent is AssignmentExpressionSyntax assignment && ReferenceEquals(assignment.Left, unwrapped))
             {

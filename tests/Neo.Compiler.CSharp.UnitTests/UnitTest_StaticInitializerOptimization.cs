@@ -399,6 +399,112 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(99), contract.Get());
     }
 
+    [TestMethod]
+    public void VirtualPropertyAndStaticCtorPolymorphismInit()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public class Seed
+            {
+                public static readonly int Bonus = 40;
+            }
+
+            public class SetterDep
+            {
+                public static readonly int Boot = InitSetterDep();
+                private static int InitSetterDep()
+                {
+                    Storage.Put(Storage.CurrentContext, "setterDep", 7);
+                    return 7;
+                }
+            }
+
+            public struct StructWithStaticSideEffect
+            {
+                private static readonly int s_boot = InitStruct();
+                public int Prop => 5;
+                private static int InitStruct()
+                {
+                    Storage.Put(Storage.CurrentContext, "structDep", 11);
+                    return 11;
+                }
+            }
+
+            public class ModDep
+            {
+                public static readonly int Tag = 13;
+            }
+
+            public class TrackModifierAttribute : ModifierAttribute
+            {
+                public override void Enter() => Storage.Put(Storage.CurrentContext, "modDep", ModDep.Tag);
+                public override void Exit() { }
+            }
+
+            public class BaseBox
+            {
+                public virtual int Amount => 2;
+                public virtual int Eval() => 1;
+            }
+
+            public class DerivedBox : BaseBox
+            {
+                public override int Amount => Seed.Bonus + 2;
+            }
+
+            public class StaticCtorPoly : BaseBox
+            {
+                public override int Eval() => 100;
+            }
+
+            public static class DeconstructHolder
+            {
+                private static int s_val;
+                public static int Prop
+                {
+                    get => s_val;
+                    set => s_val = value + SetterDep.Boot;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static readonly BaseBox s_box = new DerivedBox();
+                private static readonly int s_fromVirtProp = s_box.Amount;
+
+                static Contract()
+                {
+                    BaseBox poly = new StaticCtorPoly();
+                    Storage.Put(Storage.CurrentContext, "poly", poly.Eval());
+                }
+
+                [TrackModifier]
+                public static BigInteger Get()
+                {
+                    StructWithStaticSideEffect st = default;
+                    int unused;
+                    (DeconstructHolder.Prop, unused) = (3, st.Prop);
+                    return s_fromVirtProp
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "poly")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "setterDep")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "structDep")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "modDep");
+                }
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 42 (s_fromVirtProp) + 100 (poly) + 7 (setterDep) + 11 (structDep) + 13 (modDep) = 173
+        Assert.AreEqual(new BigInteger(173), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
