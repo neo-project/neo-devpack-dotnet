@@ -1412,6 +1412,101 @@ public class HelperExceptionBoundaryContract : SmartContract
             CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "main");
         }
 
+        [TestMethod]
+        public void Test_RecursivePredicatesAndEnforcingFinally()
+        {
+            const string source = @"
+using System;
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Services;
+
+public class RecursivePredicateAndFinallyContract : SmartContract
+{
+    private static bool RecursivePositive(UInt160 owner, bool recurse)
+    {
+        if (recurse && RecursivePositive(owner, false))
+            return Runtime.CheckWitness(owner);
+
+        return false;
+    }
+
+    private static bool MutuallyRecursiveA(UInt160 owner, int n)
+    {
+        if (n <= 0)
+            return Runtime.CheckWitness(owner);
+        return !MutuallyRecursiveB(owner, n - 1);
+    }
+
+    private static bool MutuallyRecursiveB(UInt160 owner, int n)
+    {
+        if (n <= 0)
+            return !Runtime.CheckWitness(owner);
+        return MutuallyRecursiveA(owner, n - 1);
+    }
+
+    public static void SafeViaRecursivePredicate(UInt160 owner, bool recurse)
+    {
+        if (RecursivePositive(owner, recurse))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+    }
+
+    public static void VulnerableViaMutuallyRecursiveFlip(UInt160 owner, int n)
+    {
+        if (MutuallyRecursiveA(owner, n))
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+    }
+
+    public static void SafeOuterCatchViaFinally(UInt160 owner)
+    {
+        try
+        {
+            try
+            {
+                throw new Exception(""boom"");
+            }
+            finally
+            {
+                ExecutionEngine.Assert(Runtime.CheckWitness(owner));
+            }
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+        }
+    }
+
+    public static void VulnerableOuterCatchViaFinally(UInt160 owner, bool fail)
+    {
+        try
+        {
+            try
+            {
+                if (fail)
+                    throw new Exception(""boom"");
+            }
+            finally
+            {
+                Runtime.Log(""cleanup"");
+            }
+
+            if (!Runtime.CheckWitness(owner))
+                return;
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+        }
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "safeViaRecursivePredicate");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "vulnerableViaMutuallyRecursiveFlip");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "safeOuterCatchViaFinally");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "vulnerableOuterCatchViaFinally");
+        }
+
         private static MethodToken LifecycleToken(string method, CallFlags flags)
         {
             return new MethodToken

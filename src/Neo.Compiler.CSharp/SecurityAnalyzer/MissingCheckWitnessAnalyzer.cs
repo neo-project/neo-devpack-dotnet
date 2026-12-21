@@ -245,6 +245,7 @@ namespace Neo.Compiler.SecurityAnalyzer
             HashSet<int> witnessGuaranteedMethods = new();
             HashSet<int> throwingMethods = new();
             Dictionary<int, WitnessValue> witnessPredicateMethods = new();
+            HashSet<int> invalidatedPredicates = new();
             Dictionary<int, MethodAnalysisResult> noMethodResults = new();
             HashSet<int> noSinkAddresses = new();
 
@@ -299,17 +300,19 @@ namespace Neo.Compiler.SecurityAnalyzer
                         continue;
                     }
 
-                    if (result.ReturnedWitnessValue is WitnessValue.Positive or WitnessValue.Negative)
+                    if (witnessPredicateMethods.TryGetValue(methodStart, out WitnessValue existing))
                     {
-                        if (!witnessPredicateMethods.TryGetValue(methodStart, out WitnessValue existing)
-                            || existing != result.ReturnedWitnessValue)
+                        if (JoinWitnessValue(existing, result.ReturnedWitnessValue) != existing)
                         {
-                            witnessPredicateMethods[methodStart] = result.ReturnedWitnessValue;
+                            witnessPredicateMethods.Remove(methodStart);
+                            invalidatedPredicates.Add(methodStart);
                             outerChanged = true;
                         }
                     }
-                    else if (witnessPredicateMethods.Remove(methodStart))
+                    else if (!invalidatedPredicates.Contains(methodStart)
+                        && result.ReturnedWitnessValue is WitnessValue.Positive or WitnessValue.Negative)
                     {
+                        witnessPredicateMethods[methodStart] = result.ReturnedWitnessValue;
                         outerChanged = true;
                     }
                 }
@@ -352,6 +355,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                 Dictionary<byte, WitnessValue> locals = entryState.CloneLocals();
                 List<TryHandlerFrame> activeTryFrames = entryState.CloneTryFrames();
                 Dictionary<int, HashSet<int>> finallyEndPointers = entryState.CloneFinallyEndPointers();
+                HashSet<int> exceptionalFinallyAddrs = entryState.CloneExceptionalFinallyAddrs();
 
                 bool terminatedOrGuarded = false;
                 bool handledTerminator = false;
@@ -387,7 +391,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                         }
 
                         if (calleeThrowsWithoutWitness
-                            && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
+                            && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
                         {
                             throwsWithoutWitness = true;
                         }
@@ -409,7 +413,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                     }
 
                     if (CanThrowCatchableException(instruction)
-                        && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
+                        && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
                     {
                         throwsWithoutWitness = true;
                     }
@@ -451,7 +455,7 @@ namespace Neo.Compiler.SecurityAnalyzer
 
                         case OpCode.THROW:
                             {
-                                if (!EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
+                                if (!EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
                                     throwsWithoutWitness = true;
                                 terminatedOrGuarded = true;
                                 break;
@@ -487,6 +491,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                                             finallyEndPointers[ended.FinallyAddr] = endTargets;
                                         }
                                         endTargets.Add(endPointer);
+                                        exceptionalFinallyAddrs.Remove(ended.FinallyAddr);
                                         targetAddr = ended.FinallyAddr;
                                     }
                                 }
@@ -495,7 +500,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 {
                                     EnqueueBlock(
                                         endTryTarget,
-                                        new BlockEntryState(stack, locals, activeTryFrames, finallyEndPointers),
+                                        new BlockEntryState(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs),
                                         methodStart,
                                         methodEnd,
                                         blockStates,
@@ -511,15 +516,24 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 {
                                     TryHandlerFrame ended = activeTryFrames[^1];
                                     activeTryFrames.RemoveAt(activeTryFrames.Count - 1);
-                                    if (finallyEndPointers.Remove(ended.FinallyAddr, out HashSet<int>? endTargets)
-                                        && endTargets.Count > 0)
+                                    bool hadNormalEnd = finallyEndPointers.Remove(ended.FinallyAddr, out HashSet<int>? endTargets)
+                                        && endTargets.Count > 0;
+                                    bool hadPendingException = exceptionalFinallyAddrs.Remove(ended.FinallyAddr);
+
+                                    if (hadNormalEnd)
                                     {
-                                        BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers);
-                                        foreach (int endAddr in endTargets)
+                                        BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs);
+                                        foreach (int endAddr in endTargets!)
                                         {
                                             if (contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(endAddr, out BasicBlock? endBlock))
                                                 EnqueueBlock(endBlock, nextState, methodStart, methodEnd, blockStates, pendingBlocks);
                                         }
+                                    }
+
+                                    if (hadPendingException
+                                        && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
+                                    {
+                                        throwsWithoutWitness = true;
                                     }
                                 }
                                 break;
@@ -543,7 +557,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 {
                                     EnqueueBlock(
                                         targetBlock,
-                                        new BlockEntryState(stack, locals, activeTryFrames, finallyEndPointers),
+                                        new BlockEntryState(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs),
                                         methodStart,
                                         methodEnd,
                                         blockStates,
@@ -560,7 +574,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 handledTerminator = true;
                                 bool jumpOnTrue = opCode is OpCode.JMPIF or OpCode.JMPIF_L;
                                 WitnessValue condition = PopValue(stack);
-                                BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers);
+                                BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs);
 
                                 bool jumpEdgeUnguarded = jumpOnTrue
                                     ? !IsGuaranteedFalseWithoutWitness(condition)
@@ -592,7 +606,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 bool invert = opCode is OpCode.JMPNE or OpCode.JMPNE_L;
                                 WitnessValue branchCondition = EvaluateEquality(left, right, numeric: true, invert);
 
-                                BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers);
+                                BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs);
                                 bool jumpEdgeUnguarded = !IsGuaranteedFalseWithoutWitness(branchCondition);
                                 bool fallthroughUnguarded = !IsGuaranteedTrueWithoutWitness(branchCondition);
 
@@ -620,7 +634,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 handledTerminator = true;
                                 PopValue(stack);
                                 PopValue(stack);
-                                BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers);
+                                BlockEntryState nextState = new(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs);
 
                                 int targetAddr = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
                                 if (contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(targetAddr, out BasicBlock? targetBlock))
@@ -761,7 +775,7 @@ namespace Neo.Compiler.SecurityAnalyzer
 
                 if (block.nextBlock != null)
                 {
-                    BlockEntryState outgoingState = new(stack, locals, activeTryFrames, finallyEndPointers);
+                    BlockEntryState outgoingState = new(stack, locals, activeTryFrames, finallyEndPointers, exceptionalFinallyAddrs);
                     EnqueueBlock(block.nextBlock, outgoingState, methodStart, methodEnd, blockStates, pendingBlocks);
                 }
             }
@@ -803,6 +817,7 @@ namespace Neo.Compiler.SecurityAnalyzer
         private static bool EnqueueExceptionHandlers(
             List<TryHandlerFrame> activeTryFrames,
             Dictionary<int, HashSet<int>> finallyEndPointers,
+            HashSet<int> exceptionalFinallyAddrs,
             ContractInBasicBlocks contractInBasicBlocks,
             int methodStart,
             int methodEnd,
@@ -827,7 +842,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                     catchFrames.Add(new TryHandlerFrame(-1, frame.FinallyAddr));
                     EnqueueBlock(
                         catchBlock,
-                        BlockEntryState.CreateConservative(catchFrames, finallyEndPointers),
+                        BlockEntryState.CreateConservative(catchFrames, finallyEndPointers, exceptionalFinallyAddrs),
                         methodStart,
                         methodEnd,
                         blockStates,
@@ -843,13 +858,15 @@ namespace Neo.Compiler.SecurityAnalyzer
                     finallyFrames.Add(new TryHandlerFrame(-1, frame.FinallyAddr, IsFinally: true));
                     Dictionary<int, HashSet<int>> exceptionalFinallyEndPointers = BlockEntryState.CloneFinallyEndPointers(finallyEndPointers);
                     exceptionalFinallyEndPointers.Remove(frame.FinallyAddr);
+                    HashSet<int> nextExceptionalFinally = new(exceptionalFinallyAddrs) { frame.FinallyAddr };
                     EnqueueBlock(
                         finallyBlock,
-                        BlockEntryState.CreateConservative(finallyFrames, exceptionalFinallyEndPointers),
+                        BlockEntryState.CreateConservative(finallyFrames, exceptionalFinallyEndPointers, nextExceptionalFinally),
                         methodStart,
                         methodEnd,
                         blockStates,
                         pendingBlocks);
+                    return true;
                 }
             }
 
@@ -1100,34 +1117,40 @@ namespace Neo.Compiler.SecurityAnalyzer
                 new List<WitnessValue>(),
                 new Dictionary<byte, WitnessValue>(),
                 new List<TryHandlerFrame>(),
-                new Dictionary<int, HashSet<int>>());
+                new Dictionary<int, HashSet<int>>(),
+                new HashSet<int>());
 
             private List<WitnessValue> _stack;
             private readonly Dictionary<byte, WitnessValue> _locals;
             private readonly List<TryHandlerFrame> _tryFrames;
             private readonly Dictionary<int, HashSet<int>> _finallyEndPointers;
+            private readonly HashSet<int> _exceptionalFinallyAddrs;
 
             public BlockEntryState(
                 List<WitnessValue> stack,
                 Dictionary<byte, WitnessValue> locals,
                 List<TryHandlerFrame> tryFrames,
-                Dictionary<int, HashSet<int>> finallyEndPointers)
+                Dictionary<int, HashSet<int>> finallyEndPointers,
+                HashSet<int> exceptionalFinallyAddrs)
             {
                 _stack = new List<WitnessValue>(stack);
                 _locals = new Dictionary<byte, WitnessValue>(locals);
                 _tryFrames = new List<TryHandlerFrame>(tryFrames);
                 _finallyEndPointers = CloneFinallyEndPointers(finallyEndPointers);
+                _exceptionalFinallyAddrs = new HashSet<int>(exceptionalFinallyAddrs);
             }
 
             public static BlockEntryState CreateConservative(
                 List<TryHandlerFrame> tryFrames,
-                Dictionary<int, HashSet<int>> finallyEndPointers)
-                => new(new List<WitnessValue>(), new Dictionary<byte, WitnessValue>(), tryFrames, finallyEndPointers);
+                Dictionary<int, HashSet<int>> finallyEndPointers,
+                HashSet<int> exceptionalFinallyAddrs)
+                => new(new List<WitnessValue>(), new Dictionary<byte, WitnessValue>(), tryFrames, finallyEndPointers, exceptionalFinallyAddrs);
 
             public List<WitnessValue> CloneStack() => new(_stack);
             public Dictionary<byte, WitnessValue> CloneLocals() => new(_locals);
             public List<TryHandlerFrame> CloneTryFrames() => new(_tryFrames);
             public Dictionary<int, HashSet<int>> CloneFinallyEndPointers() => CloneFinallyEndPointers(_finallyEndPointers);
+            public HashSet<int> CloneExceptionalFinallyAddrs() => new(_exceptionalFinallyAddrs);
 
             public static Dictionary<int, HashSet<int>> CloneFinallyEndPointers(Dictionary<int, HashSet<int>> source)
             {
@@ -1196,6 +1219,12 @@ namespace Neo.Compiler.SecurityAnalyzer
                         if (existingTargets.Add(target))
                             changed = true;
                     }
+                }
+
+                foreach (int finallyAddr in other._exceptionalFinallyAddrs)
+                {
+                    if (_exceptionalFinallyAddrs.Add(finallyAddr))
+                        changed = true;
                 }
 
                 return changed;
