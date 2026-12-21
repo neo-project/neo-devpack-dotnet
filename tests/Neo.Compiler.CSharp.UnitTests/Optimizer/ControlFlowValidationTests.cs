@@ -674,6 +674,67 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             }
         }
 
+        [TestMethod]
+        public void SharedEndFinallyKeepsAllContinuations()
+        {
+            //   0: PUSH1
+            //   1: JMPIF +7          (to 8)
+            //   3: TRY 0, +10        (finally = 13)
+            //   6: ENDTRY +14        (to 20)
+            //   8: TRY 0, +8         (finally = 16)
+            //  11: ENDTRY +11        (to 22)
+            //  13: NOP
+            //  14: JMP +10           (to 24)
+            //  16: NOP
+            //  17: JMP +7            (to 24)
+            //  19: NOP
+            //  20: PUSH1
+            //  21: RET
+            //  22: PUSH2
+            //  23: RET
+            //  24: ENDFINALLY
+            byte[] script =
+            [
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.JMPIF, 0x07,
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)OpCode.ENDTRY, 0x0E,
+                (byte)OpCode.TRY, 0x00, 0x08,
+                (byte)OpCode.ENDTRY, 0x0B,
+                (byte)OpCode.NOP,
+                (byte)OpCode.JMP, 0x0A,
+                (byte)OpCode.NOP,
+                (byte)OpCode.JMP, 0x07,
+                (byte)OpCode.NOP,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET,
+                (byte)OpCode.ENDFINALLY
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[20]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[22]);
+            Assert.IsTrue(coverage.basicBlockJump.ContainsKey(24));
+            Assert.IsTrue(coverage.basicBlockJump[24].Contains(20));
+            Assert.IsTrue(coverage.basicBlockJump[24].Contains(22));
+
+            var blocks = new ContractInBasicBlocks(nef, manifest);
+            var reachableFromEntry = blocks.BlocksCoveredFromAddr(0);
+            Assert.IsTrue(reachableFromEntry.Contains(blocks.basicBlocksByStartAddr[20]));
+            Assert.IsTrue(reachableFromEntry.Contains(blocks.basicBlocksByStartAddr[22]));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            using ExecutionEngine engine = new();
+            engine.LoadScript(optimizedNef.Script);
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+            Assert.AreEqual(1, engine.ResultStack.Count);
+            Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+        }
+
         private static NefFile CreateNefFile(byte[] script)
         {
             return new NefFile

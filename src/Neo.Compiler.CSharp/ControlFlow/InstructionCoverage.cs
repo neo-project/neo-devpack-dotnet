@@ -121,8 +121,136 @@ namespace Neo.Compiler.ControlFlow
                 CoverInstruction(addr);
         }
 
-        // Maps a finally entry address to the basic-block entrances that end it via ENDFINALLY.
         private readonly Dictionary<int, HashSet<int>> _finallyEndBlocks = new();
+
+        private sealed record InnerTryNode(int CatchAddr, int FinallyAddr, bool InFinally, int EndPointer, InnerTryNode? Parent);
+
+        private HashSet<int> CollectFinallyEndBlocks(int finallyEntryAddr)
+        {
+            if (_finallyEndBlocks.TryGetValue(finallyEntryAddr, out HashSet<int>? cached))
+                return cached;
+
+            HashSet<int> endBlocks = new();
+            Queue<(int BlockAddr, InnerTryNode? Inner)> queue = new();
+            HashSet<(int BlockAddr, InnerTryNode? Inner)> visited = new();
+
+            void EnqueueState(int addr, InnerTryNode? inner)
+            {
+                if (visited.Add((addr, inner)))
+                    queue.Enqueue((addr, inner));
+            }
+
+            void UnwindInner(InnerTryNode? node)
+            {
+                while (node is not null)
+                {
+                    if (node.InFinally)
+                    {
+                        node = node.Parent;
+                        continue;
+                    }
+                    if (node.CatchAddr != -1)
+                    {
+                        EnqueueState(node.CatchAddr, new InnerTryNode(-1, node.FinallyAddr, InFinally: false, EndPointer: -1, node.Parent));
+                        return;
+                    }
+                    if (node.FinallyAddr != -1)
+                    {
+                        EnqueueState(node.FinallyAddr, new InnerTryNode(-1, node.FinallyAddr, InFinally: true, EndPointer: -1, node.Parent));
+                        return;
+                    }
+                    node = node.Parent;
+                }
+            }
+
+            EnqueueState(finallyEntryAddr, null);
+            while (queue.Count > 0)
+            {
+                (int blockAddr, InnerTryNode? inner) = queue.Dequeue();
+                if (!basicBlocksInDict.TryGetValue(blockAddr, out Dictionary<int, VmInstruction>? instrs) || instrs.Count == 0)
+                    continue;
+
+                int lastAddr = -1;
+                VmInstruction? lastIns = null;
+                foreach (var kv in instrs)
+                {
+                    if (kv.Key > lastAddr)
+                    {
+                        lastAddr = kv.Key;
+                        lastIns = kv.Value;
+                    }
+                }
+                if (lastIns is null)
+                    continue;
+
+                OpCode op = lastIns.OpCode;
+                if (op == OpCode.ENDFINALLY)
+                {
+                    if (inner is null)
+                    {
+                        endBlocks.Add(blockAddr);
+                    }
+                    else if (inner.InFinally)
+                    {
+                        if (inner.EndPointer >= 0)
+                            EnqueueState(inner.EndPointer, inner.Parent);
+                        else
+                            UnwindInner(inner.Parent);
+                    }
+                    continue;
+                }
+
+                if (op is OpCode.RET or OpCode.ABORT or OpCode.ABORTMSG)
+                    continue;
+
+                if (op == OpCode.THROW)
+                {
+                    UnwindInner(inner);
+                    continue;
+                }
+
+                if (op is OpCode.TRY or OpCode.TRY_L)
+                {
+                    (int catchTarget, int finallyTarget) = ComputeTryTarget(lastAddr, lastIns);
+                    EnqueueState(lastAddr + lastIns.Size, new InnerTryNode(catchTarget, finallyTarget, InFinally: false, EndPointer: -1, inner));
+                    continue;
+                }
+
+                if (op is OpCode.ENDTRY or OpCode.ENDTRY_L)
+                {
+                    if (inner is not null && !inner.InFinally)
+                    {
+                        int endPtr = ComputeJumpTarget(lastAddr, lastIns);
+                        if (inner.FinallyAddr != -1)
+                            EnqueueState(inner.FinallyAddr, new InnerTryNode(-1, inner.FinallyAddr, InFinally: true, EndPointer: endPtr, inner.Parent));
+                        else
+                            EnqueueState(endPtr, inner.Parent);
+                    }
+                    continue;
+                }
+
+                if (unconditionalJump.Contains(op))
+                {
+                    EnqueueState(ComputeJumpTarget(lastAddr, lastIns), inner);
+                    continue;
+                }
+
+                if (conditionalJump.Contains(op) || conditionalJump_L.Contains(op))
+                {
+                    EnqueueState(lastAddr + lastIns.Size, inner);
+                    EnqueueState(ComputeJumpTarget(lastAddr, lastIns), inner);
+                    continue;
+                }
+
+                if (basicBlockContinuation.TryGetValue(blockAddr, out int nextBlock))
+                    EnqueueState(nextBlock, inner);
+                if (callWithJump.Contains(op) && inner is not null)
+                    UnwindInner(inner);
+            }
+
+            _finallyEndBlocks[finallyEntryAddr] = endBlocks;
+            return endBlocks;
+        }
 
         public void ResetCoveredMap(bool init = false)
         {
@@ -429,17 +557,14 @@ namespace Neo.Compiler.ControlFlow
                 {
                     if (result == BranchType.OK)
                     {
-                        if (_finallyEndBlocks.TryGetValue(frame.PendingFinallyAddr, out HashSet<int>? endBlocks))
+                        foreach (int endBlock in CollectFinallyEndBlocks(frame.PendingFinallyAddr))
                         {
-                            foreach (int endBlock in endBlocks)
+                            if (!basicBlockJump.TryGetValue(endBlock, out HashSet<int>? jumpTargets))
                             {
-                                if (!basicBlockJump.TryGetValue(endBlock, out HashSet<int>? jumpTargets))
-                                {
-                                    jumpTargets = new();
-                                    basicBlockJump[endBlock] = jumpTargets;
-                                }
-                                jumpTargets.Add(frame.PendingEndTryPointer);
+                                jumpTargets = new();
+                                basicBlockJump[endBlock] = jumpTargets;
                             }
+                            jumpTargets.Add(frame.PendingEndTryPointer);
                         }
                         frame.TailChainEntrances.Add(frame.EntranceAddr);
                         frame.Addr = frame.PendingEndTryPointer;
@@ -728,15 +853,6 @@ namespace Neo.Compiler.ControlFlow
                                 frame.AnalysisDepth += 1;
                                 startedNewBlock = true;
                                 break;
-                            }
-                            if (finallyAddr != -1)
-                            {
-                                if (!_finallyEndBlocks.TryGetValue(finallyAddr, out HashSet<int>? endBlocks))
-                                {
-                                    endBlocks = new();
-                                    _finallyEndBlocks[finallyAddr] = endBlocks;
-                                }
-                                endBlocks.Add(entranceAddr);
                             }
                             // For this basic block in finally, the branch type is OK
                             // The throw or continuation is tracked by the caller frame.
