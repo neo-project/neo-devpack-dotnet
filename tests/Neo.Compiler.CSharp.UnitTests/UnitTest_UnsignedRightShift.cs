@@ -44,6 +44,14 @@ public class UnitTest_UnsignedRightShift
             public static implicit operator int(ImplicitInt value) => value.Value;
         }
 
+        public struct ImplicitNullableInt
+        {
+            public bool HasValue;
+            public int Value;
+            public ImplicitNullableInt(bool hasValue, int value) { HasValue = hasValue; Value = value; }
+            public static implicit operator int?(ImplicitNullableInt value) => value.HasValue ? value.Value : null;
+        }
+
         public class Contract : SmartContract
         {
             public static int IntShift(int x, int count) => x >>> count;
@@ -85,6 +93,39 @@ public class UnitTest_UnsignedRightShift
             {
                 ImplicitInt wrapped = new(raw);
                 return wrapped >>> count;
+            }
+
+            public static int? RightNullUnsignedShift(int x) => x >>> null;
+            public static int? RightNullRightShift(int x) => x >> null;
+            public static int? RightNullLeftShift(int x) => x << null;
+            public static int? LeftNullUnsignedShift(int count) => ((int?)null) >>> count;
+            public static int? LeftDefaultUnsignedShift(int count) => default(int?) >>> count;
+            public static int? RightParenNullUnsignedShift(int x) => x >>> (null);
+            public static long? LongRightNullUnsignedShift(long x) => x >>> null;
+            public static uint? UIntRightNullUnsignedShift(uint x) => x >>> null;
+
+            public static int? ImplicitNullableLeftShift(bool hasValue, int value, int count)
+            {
+                ImplicitNullableInt wrapped = new(hasValue, value);
+                return wrapped >>> count;
+            }
+
+            public static int? ImplicitNullableRightShift(int x, bool hasValue, int count)
+            {
+                ImplicitNullableInt wrapped = new(hasValue, count);
+                return x >>> wrapped;
+            }
+
+            public static int? ImplicitNullableParenLeftShift(bool hasValue, int value, int count)
+            {
+                ImplicitNullableInt wrapped = new(hasValue, value);
+                return (wrapped) >>> count;
+            }
+
+            public static int? ImplicitNullableParenRightShift(int x, bool hasValue, int count)
+            {
+                ImplicitNullableInt wrapped = new(hasValue, count);
+                return x >>> (wrapped);
             }
         }
         """;
@@ -160,6 +201,25 @@ public class UnitTest_UnsignedRightShift
         Assert.AreEqual((BigInteger)int.MaxValue, contract.UserDefinedShift(-1, 1));
         Assert.AreEqual((BigInteger)int.MaxValue, contract.ImplicitConvertedShift(-1, 1));
         Assert.AreEqual((BigInteger)(-1), contract.ImplicitConvertedShift(-1, 0));
+
+        Assert.IsNull(contract.RightNullUnsignedShift(-1));
+        Assert.IsNull(contract.RightNullRightShift(-1));
+        Assert.IsNull(contract.RightNullLeftShift(1));
+        Assert.IsNull(contract.LeftNullUnsignedShift(1));
+        Assert.IsNull(contract.LeftDefaultUnsignedShift(1));
+        Assert.IsNull(contract.RightParenNullUnsignedShift(-1));
+        Assert.IsNull(contract.LongRightNullUnsignedShift(-1));
+        Assert.IsNull(contract.UIntRightNullUnsignedShift(uint.MaxValue));
+
+        Assert.IsNull(contract.ImplicitNullableLeftShift(false, -1, 1));
+        Assert.AreEqual((BigInteger)int.MaxValue, contract.ImplicitNullableLeftShift(true, -1, 1));
+        Assert.AreEqual((BigInteger)(-1), contract.ImplicitNullableLeftShift(true, -1, 0));
+        Assert.IsNull(contract.ImplicitNullableRightShift(-1, false, 1));
+        Assert.AreEqual((BigInteger)int.MaxValue, contract.ImplicitNullableRightShift(-1, true, 1));
+        Assert.IsNull(contract.ImplicitNullableParenLeftShift(false, -1, 1));
+        Assert.AreEqual((BigInteger)int.MaxValue, contract.ImplicitNullableParenLeftShift(true, -1, 1));
+        Assert.IsNull(contract.ImplicitNullableParenRightShift(-1, false, 1));
+        Assert.AreEqual((BigInteger)int.MaxValue, contract.ImplicitNullableParenRightShift(-1, true, 1));
     }
 
     [TestMethod]
@@ -201,5 +261,17 @@ public class UnitTest_UnsignedRightShift
         [DisplayName("nullConditionalCompound")] public abstract BigInteger? NullConditionalCompound(bool present, BigInteger initial, BigInteger count);
         [DisplayName("userDefinedShift")] public abstract BigInteger? UserDefinedShift(BigInteger raw, BigInteger count);
         [DisplayName("implicitConvertedShift")] public abstract BigInteger? ImplicitConvertedShift(BigInteger raw, BigInteger count);
+        [DisplayName("rightNullUnsignedShift")] public abstract BigInteger? RightNullUnsignedShift(BigInteger x);
+        [DisplayName("rightNullRightShift")] public abstract BigInteger? RightNullRightShift(BigInteger x);
+        [DisplayName("rightNullLeftShift")] public abstract BigInteger? RightNullLeftShift(BigInteger x);
+        [DisplayName("leftNullUnsignedShift")] public abstract BigInteger? LeftNullUnsignedShift(BigInteger count);
+        [DisplayName("leftDefaultUnsignedShift")] public abstract BigInteger? LeftDefaultUnsignedShift(BigInteger count);
+        [DisplayName("rightParenNullUnsignedShift")] public abstract BigInteger? RightParenNullUnsignedShift(BigInteger x);
+        [DisplayName("longRightNullUnsignedShift")] public abstract BigInteger? LongRightNullUnsignedShift(BigInteger x);
+        [DisplayName("uIntRightNullUnsignedShift")] public abstract BigInteger? UIntRightNullUnsignedShift(BigInteger x);
+        [DisplayName("implicitNullableLeftShift")] public abstract BigInteger? ImplicitNullableLeftShift(bool hasValue, BigInteger value, BigInteger count);
+        [DisplayName("implicitNullableRightShift")] public abstract BigInteger? ImplicitNullableRightShift(BigInteger x, bool hasValue, BigInteger count);
+        [DisplayName("implicitNullableParenLeftShift")] public abstract BigInteger? ImplicitNullableParenLeftShift(bool hasValue, BigInteger value, BigInteger count);
+        [DisplayName("implicitNullableParenRightShift")] public abstract BigInteger? ImplicitNullableParenRightShift(BigInteger x, bool hasValue, BigInteger count);
     }
 }

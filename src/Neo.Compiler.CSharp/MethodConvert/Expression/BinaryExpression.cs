@@ -94,10 +94,7 @@ internal partial class MethodConvert
             return;
         }
 
-        if ((expression.IsKind(SyntaxKind.LeftShiftExpression) ||
-             expression.IsKind(SyntaxKind.RightShiftExpression) ||
-             expression.IsKind(SyntaxKind.UnsignedRightShiftExpression)) &&
-            HasNullableOperand(model, expression))
+        if (IsLiftedShiftOperator(model, expression))
         {
             ConvertLiftedShiftExpression(model, expression);
             return;
@@ -394,16 +391,43 @@ internal partial class MethodConvert
         endTarget.Instruction = Nop();
     }
 
+    private static bool IsLiftedShiftOperator(SemanticModel model, BinaryExpressionSyntax expression)
+    {
+        if (!expression.IsKind(SyntaxKind.LeftShiftExpression) &&
+            !expression.IsKind(SyntaxKind.RightShiftExpression) &&
+            !expression.IsKind(SyntaxKind.UnsignedRightShiftExpression))
+            return false;
+
+        return model.GetOperation(expression) is IBinaryOperation { IsLifted: true };
+    }
+
+    private static bool CanEvaluateToNullInLiftedShift(SemanticModel model, ExpressionSyntax operand, TypeInfo typeInfo)
+    {
+        if (typeInfo.Type is null || IsNullableValueType(typeInfo.Type))
+            return true;
+
+        if (!IsNullableValueType(typeInfo.ConvertedType))
+            return false;
+
+        ExpressionSyntax unwrapped = UnwrapParentheses(operand);
+        if (model.GetConversion(operand).IsUserDefined || model.GetConversion(unwrapped).IsUserDefined)
+            return true;
+
+        return model.GetOperation(operand) is IConversionOperation { Conversion.IsUserDefined: true }
+            || model.GetOperation(unwrapped) is IConversionOperation { Conversion.IsUserDefined: true };
+    }
+
     /// <summary>
     /// Emits a lifted shift while preserving C# null propagation and operand evaluation order.
     /// </summary>
     private void ConvertLiftedShiftExpression(SemanticModel model, BinaryExpressionSyntax expression)
     {
-        ITypeSymbol? leftType = model.GetTypeInfo(expression.Left).Type;
-        ITypeSymbol? rightType = model.GetTypeInfo(expression.Right).Type;
+        TypeInfo leftInfo = model.GetTypeInfo(expression.Left);
+        TypeInfo rightInfo = model.GetTypeInfo(expression.Right);
+        ITypeSymbol? leftType = leftInfo.ConvertedType ?? leftInfo.Type;
         ITypeSymbol resultType = GetNonNullableValueType(model.GetTypeInfo(expression).Type!);
-        bool leftNullable = IsNullableValueType(leftType);
-        bool rightNullable = IsNullableValueType(rightType);
+        bool leftNullable = CanEvaluateToNullInLiftedShift(model, expression.Left, leftInfo);
+        bool rightNullable = CanEvaluateToNullInLiftedShift(model, expression.Right, rightInfo);
 
         JumpTarget? leftNullTarget = leftNullable ? new JumpTarget() : null;
         JumpTarget? rightNullTarget = rightNullable ? new JumpTarget() : null;
@@ -467,10 +491,7 @@ internal partial class MethodConvert
     {
         if (leftType is null) return false;
 
-        if (leftType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType)
-        {
-            leftType = nullableType.TypeArguments[0];
-        }
+        leftType = GetNonNullableValueType(leftType);
 
         int? mask = leftType.SpecialType switch
         {
@@ -500,10 +521,10 @@ internal partial class MethodConvert
 
     private static bool IsSupportedFixedWidthUnsignedShiftType(ITypeSymbol? type)
     {
-        if (type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType)
-            type = nullableType.TypeArguments[0];
+        if (type is null) return false;
+        type = GetNonNullableValueType(type);
 
-        return type?.SpecialType is
+        return type.SpecialType is
             SpecialType.System_Byte or
             SpecialType.System_UInt16 or
             SpecialType.System_Char or
@@ -529,11 +550,10 @@ internal partial class MethodConvert
         if (!IsSupportedFixedWidthUnsignedShiftType(leftType) && leftExpr is not null)
             leftType = model.GetTypeInfo(leftExpr).ConvertedType ?? leftType;
 
-        if (leftType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType)
-            leftType = nullableType.TypeArguments[0];
-
         if (leftType is null)
             throw CompilationException.UnsupportedSyntax(operatorToken, $"Unsigned right shift operator '{operatorToken.ValueText}' requires a fixed-width integral operand.");
+
+        leftType = GetNonNullableValueType(leftType);
 
         (System.Numerics.BigInteger? unsignedMask, int shiftMask) = leftType.SpecialType switch
         {
