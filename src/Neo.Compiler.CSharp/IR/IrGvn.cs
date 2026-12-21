@@ -156,6 +156,15 @@ internal static class IrGvn
                     }
                 }
 
+                // Pure immutable-result CONVERT expression: [Atom a, CONVERT Boolean/Integer/ByteString, STLOC dstSlot]
+                if (i >= 2 && IsGvnImmutableConvert(prev) &&
+                    PureAtom.TryFromInstruction(insList[i - 2], localWrites, argWrites, readOnlyStaticSlots, out PureAtom cAtom) &&
+                    IsAtomDefinedBefore(domTree, cAtom, localDefPos, block.Id, i - 2))
+                {
+                    exprDefsBySlot[dstSlot] = (new PureExprKey(OpCode.CONVERT, 1, cAtom, new PureAtom(6, prev.Operand.Span[0], BigInteger.Zero)), block.Id, i);
+                    continue;
+                }
+
                 // Pure unary expression: [Atom a, UnaryOp, STLOC dstSlot]
                 if (i >= 2 && IsGvnPureUnaryOp(prev.OpCode) &&
                     PureAtom.TryFromInstruction(insList[i - 2], localWrites, argWrites, readOnlyStaticSlots, out PureAtom uAtom) &&
@@ -227,6 +236,25 @@ internal static class IrGvn
                             instructionsEliminated += 2;
                             rewritten = true;
                             i += 2;
+                            continue;
+                        }
+                    }
+
+                    // Try 2-instruction immutable-result CONVERT CSE -> 1-byte LDLOC slot (8,194 -> 2 datoshi).
+                    if (exprTable.Count > 0 && i + 1 < src.Count &&
+                        IsGvnImmutableConvert(src[i + 1]) &&
+                        PureAtom.TryFromInstruction(src[i], localWrites, argWrites, readOnlyStaticSlots, out PureAtom ca))
+                    {
+                        PureExprKey key = new(OpCode.CONVERT, 1, ca, new PureAtom(6, src[i + 1].Operand.Span[0], BigInteger.Zero));
+                        int exprBytes = InstructionByteSize(src[i]) + InstructionByteSize(src[i + 1]);
+                        if (TryFindDominatingSlot(domTree, exprTable, key, blockId, i, exprBytes, out int hitSlot))
+                        {
+                            dst ??= CopyPrefix(src, i);
+                            (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: false, (byte)hitSlot);
+                            dst.Add(src[i].CloneWith(opCode: ldOp, operand: ldOpnd));
+                            instructionsEliminated += 1;
+                            rewritten = true;
+                            i += 1;
                             continue;
                         }
                     }
@@ -397,6 +425,14 @@ internal static class IrGvn
 
         return (IrOptimizer.RebuildFunction(function, blocks, function.HasInitSlot, newLocalCount, function.Locals), report);
     }
+
+    private static bool IsGvnImmutableConvert(IrInstruction ins)
+        => ins.OpCode == OpCode.CONVERT &&
+           ins.Operand.Length == 1 &&
+           (Neo.VM.Types.StackItemType)ins.Operand.Span[0] is
+               Neo.VM.Types.StackItemType.Boolean or
+               Neo.VM.Types.StackItemType.Integer or
+               Neo.VM.Types.StackItemType.ByteString;
 
     private static bool IsGvnPureUnaryOp(OpCode op) => op is
         OpCode.SIZE or OpCode.ISNULL or OpCode.NOT or OpCode.NZ or

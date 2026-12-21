@@ -49,6 +49,7 @@ public static class IrOptimizer
         if (maxIterations < 1)
             maxIterations = 1;
 
+        long gasBefore = IrOpCodeCostModel.MeasureModule(module).GasPrice;
         IrOptimizationReport totalReport = default;
         IReadOnlyList<IrFunction> workingFunctions = module.Functions;
 
@@ -246,10 +247,15 @@ public static class IrOptimizer
         if (verification.Count > 0)
         {
             // Defensive safety net: never return an IR module that violates stack or slot invariants.
-            return (module, new IrOptimizationReport(0, 0, 0, 0, 0, 0, 0, 0, 0, RolledBackOnVerificationFailure: true));
+            return (module, new IrOptimizationReport(
+                0, 0, 0, 0, 0, 0, 0, 0, 0,
+                RolledBackOnVerificationFailure: true,
+                OpcodeGasBefore: gasBefore,
+                OpcodeGasAfter: gasBefore));
         }
 
-        return (currentModule, totalReport);
+        long gasAfter = IrOpCodeCostModel.MeasureModule(currentModule).GasPrice;
+        return (currentModule, totalReport with { OpcodeGasBefore = gasBefore, OpcodeGasAfter = gasAfter });
     }
 
     public static (IrFunction Function, IrOptimizationReport Report) OptimizeFunction(IrFunction function, int maxIterations = 4)
@@ -300,6 +306,14 @@ public static class IrOptimizer
 
             (current, IrOptimizationReport peepReport) = IrPeepholeOptimizer.OptimizeBlockInstructions(current, GetFlow);
             iterReport += peepReport;
+
+            (current, IrOptimizationReport priceReport) = IrPriceGuidedRewriter.RewriteCheapest(current, GetFlow);
+            iterReport += priceReport;
+            if (priceReport.HasChanges)
+            {
+                (current, IrOptimizationReport postPricePeep) = IrPeepholeOptimizer.OptimizeBlockInstructions(current, GetFlow);
+                iterReport += postPricePeep;
+            }
 
             IrDominatorTree domTree = IrDominatorTree.Build(current);
             IrLoopInfo loopInfo = IrLoopInfo.Build(current, domTree);

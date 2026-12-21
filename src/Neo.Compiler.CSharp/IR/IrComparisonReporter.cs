@@ -319,7 +319,7 @@ public static class IrComparisonReporter
         {
             VM.Instruction ins = script.GetInstruction(ip);
             count++;
-            opcodeGas += ApplicationEngine.OpCodePriceTable[(byte)ins.OpCode];
+            opcodeGas += IrOpCodeCostModel.GetOpCodePrice(ins.OpCode);
             ip += ins.Size;
         }
         return (count, opcodeGas);

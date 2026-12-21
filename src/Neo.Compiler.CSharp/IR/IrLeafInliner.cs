@@ -73,13 +73,21 @@ internal static class IrLeafInliner
             if (callCount == 0)
                 continue;
 
-            bool isSingleCallerPrivate =
+            bool isPrivateLeaf =
                 !candidate.IsExported &&
                 !callGraph.IsAddressTaken(candidate) &&
-                !tailJumpTargets.Contains(candidate) &&
-                callCount == 1;
+                !tailJumpTargets.Contains(candidate);
+            bool isSingleCallerPrivate = isPrivateLeaf && callCount == 1;
 
-            if (TryBuildLeafInlineTemplate(candidate, isSingleCallerPrivate, out List<IrInstruction>? template))
+            int maxMultiCallerBytes = MaxInlineReplacementBytes;
+            if (isPrivateLeaf && callCount >= 2 && callGraph.IsReachable(candidate) && IrOpCodeCostModel.EstimateCallOverheadGas(candidate) > 0)
+            {
+                int calleeDefBytes = IrOpCodeCostModel.MeasureFunction(candidate).ByteSize;
+                int breakEven = (callCount * 2 + calleeDefBytes) / callCount;
+                maxMultiCallerBytes = Math.Max(MaxInlineReplacementBytes, Math.Min(12, breakEven));
+            }
+
+            if (TryBuildLeafInlineTemplate(candidate, isSingleCallerPrivate, maxMultiCallerBytes, out List<IrInstruction>? template))
                 inlineTemplates[candidate] = template!;
         }
 
@@ -194,6 +202,7 @@ internal static class IrLeafInliner
     private static bool TryBuildLeafInlineTemplate(
         IrFunction callee,
         bool isSingleCallerPrivate,
+        int maxMultiCallerBytes,
         out List<IrInstruction>? template)
     {
         template = null;
@@ -324,7 +333,7 @@ internal static class IrLeafInliner
         foreach (IrInstruction ins in result)
             replacementBytes += 1 + ins.Operand.Length;
 
-        if (!isSingleCallerPrivate && replacementBytes > MaxInlineReplacementBytes)
+        if (!isSingleCallerPrivate && replacementBytes > maxMultiCallerBytes)
             return false;
 
         if (result.Count > MaxSingleCallerInlineInstructions)

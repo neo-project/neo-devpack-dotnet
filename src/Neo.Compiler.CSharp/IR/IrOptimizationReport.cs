@@ -52,7 +52,9 @@ public readonly record struct IrOptimizationReport(
     int MethodTokensBefore = 0,
     int MethodTokensAfter = 0,
     int InstructionsRewritten = 0,
-    bool RolledBackOnVerificationFailure = false)
+    bool RolledBackOnVerificationFailure = false,
+    long OpcodeGasBefore = 0,
+    long OpcodeGasAfter = 0)
 {
     public bool HasChanges =>
         UnreachableFunctionsRemoved > 0 ||
@@ -70,6 +72,8 @@ public readonly record struct IrOptimizationReport(
     public int ScriptBytesSaved => ScriptBytesBefore - ScriptBytesAfter;
 
     public int NetInstructionsSaved => InstructionsBefore - InstructionsAfter;
+
+    public long OpcodeGasSaved => OpcodeGasBefore - OpcodeGasAfter;
 
     public double ScriptByteReductionPercent =>
         ScriptBytesBefore > 0 ? 100.0 * ScriptBytesSaved / ScriptBytesBefore : 0.0;
@@ -126,15 +130,22 @@ public readonly record struct IrOptimizationReport(
                     InstructionsAfter,
                     InstructionsAfter - InstructionsBefore)
                 : string.Empty;
+            string gasPart = OpcodeGasBefore > 0 && OpcodeGasSaved != 0
+                ? string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    ", {0:+#;-#;0} datoshi",
+                    -OpcodeGasSaved)
+                : string.Empty;
             string details = HasChanges ? $" | {FormatSummary()}" : string.Empty;
             return string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
-                "{0} -> {1} bytes ({2:+#;-#;0} B, {3:+0.0;-0.0;0.0}%){4}{5}{6}",
+                "{0} -> {1} bytes ({2:+#;-#;0} B, {3:+0.0;-0.0;0.0}%){4}{5}{6}{7}",
                 ScriptBytesBefore,
                 ScriptBytesAfter,
                 delta,
                 pct,
                 instrPart,
+                gasPart,
                 verifyTag,
                 details);
         }

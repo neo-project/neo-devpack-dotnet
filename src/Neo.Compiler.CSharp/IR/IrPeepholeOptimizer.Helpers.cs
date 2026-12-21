@@ -55,6 +55,19 @@ internal static partial class IrPeepholeOptimizer
             return true;
         }
 
+        if (prevIsOriginal && prev.OpCode is OpCode.EQUAL or OpCode.NOTEQUAL)
+        {
+            var consumed = flow.GetConsumedValues(prev);
+            if (consumed is [{ Kind: var eqL }, { Kind: var eqR }] &&
+                ((eqL == IrValueKind.Integer && eqR == IrValueKind.Integer) ||
+                 (eqL == IrValueKind.Boolean && eqR == IrValueKind.Boolean)))
+            {
+                bool eq = (prev.OpCode == OpCode.EQUAL) == jumpIfTrue;
+                fused = eq ? (isLong ? OpCode.JMPEQ_L : OpCode.JMPEQ) : (isLong ? OpCode.JMPNE_L : OpCode.JMPNE);
+                return true;
+            }
+        }
+
         // LT/LE/GT/GE return false on Null whereas JMPLT/JMPLE/JMPGT/JMPGE fault on Null,
         // so fuse them only when Stack-SSA proves both inputs are non-null Integer/Boolean.
         if (prevIsOriginal && prev.OpCode is OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE)

@@ -92,7 +92,8 @@ internal static partial class IrPeepholeOptimizer
                 {
                     IrValueKind targetKind = IrValueKindExtensions.FromStackItemType((StackItemType)ins.Operand.Span[0]);
                     var consumed = flow.GetConsumedValues(ins);
-                    if (targetKind is IrValueKind.Boolean or IrValueKind.Integer or IrValueKind.ByteString &&
+                    if (targetKind is IrValueKind.Boolean or IrValueKind.Integer or IrValueKind.ByteString or
+                        IrValueKind.Buffer or IrValueKind.Array or IrValueKind.Struct or IrValueKind.Map or IrValueKind.InteropInterface &&
                         consumed is [{ Kind: var inputKind }] && inputKind == targetKind)
                     {
                         conversionsRemoved++;

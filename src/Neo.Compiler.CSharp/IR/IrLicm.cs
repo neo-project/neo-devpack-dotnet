@@ -79,10 +79,10 @@ internal static class IrLicm
                 continue;
 
             // Scan header block for `[LDLOC/LDARG s, SIZE]` where `s` is invariant in the loop,
-            // fault-safe to hoist, and non-regressing in bytecode size (reused >= 3 times across the loop,
-            // or >= 2 times for 2-byte wide slot loads).
+            // fault-safe to hoist, and non-regressing in bytecode size; prioritize highest GAS savings first.
             List<IrInstruction> headerIns = headerMb.Instructions;
-            for (int i = 0; i + 1 < headerIns.Count && localCount < 7; i++)
+            List<(int HeaderIndex, int ExprBytes, long EstimatedGasSaved, List<(IrOptimizer.MutableBlock Block, int Index)> Matches)> candidates = [];
+            for (int i = 0; i + 1 < headerIns.Count; i++)
             {
                 if (headerIns[i + 1].OpCode != OpCode.SIZE)
                     continue;
@@ -154,6 +154,14 @@ internal static class IrLicm
                 if (savedInLoopBytes < insertedBytes)
                     continue;
 
+                long perMatchGas = IrOpCodeCostModel.GetInstructionCost(headerIns[i]).GasPrice +
+                                   IrOpCodeCostModel.GetOpCodePrice(OpCode.SIZE);
+                candidates.Add((i, exprBytes, matches.Count * perMatchGas, matches));
+            }
+
+            if (candidates.Count > 0)
+            {
+                var best = candidates.OrderByDescending(static c => c.EstimatedGasSaved).First();
                 int insertPos = preMb.Instructions.Count;
                 if (insertPos > 0 && IrOpStackEffect.IsUnconditionalBranch(preMb.Instructions[^1].OpCode))
                     insertPos--;
@@ -162,15 +170,15 @@ internal static class IrLicm
                 (OpCode stOp, ReadOnlyMemory<byte> stOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: true, tmpSlot);
                 (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore: false, tmpSlot);
 
-                IrInstruction loadOrig = headerIns[i];
-                IrInstruction sizeOrig = headerIns[i + 1];
+                IrInstruction loadOrig = headerIns[best.HeaderIndex];
+                IrInstruction sizeOrig = headerIns[best.HeaderIndex + 1];
 
                 preMb.Instructions.Insert(insertPos, loadOrig.CloneWith());
                 preMb.Instructions.Insert(insertPos + 1, sizeOrig.CloneWith());
                 preMb.Instructions.Insert(insertPos + 2, new IrInstruction(0, sizeOrig.Offset, stOp, stOpnd) { SourceLocation = sizeOrig.SourceLocation });
 
                 // Replace matches in reverse index order per block so removals don't shift earlier indices.
-                foreach (var grp in matches.GroupBy(static m => m.Block))
+                foreach (var grp in best.Matches.GroupBy(static m => m.Block))
                 {
                     foreach (int matchIdx in grp.Select(static m => m.Index).OrderByDescending(static idx => idx))
                     {
@@ -182,7 +190,6 @@ internal static class IrLicm
                 }
 
                 hoistedAny = true;
-                break;
             }
         }
         return hoistedAny;
