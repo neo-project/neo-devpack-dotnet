@@ -157,7 +157,7 @@ internal static class IrGvn
                 }
 
                 // Pure immutable-result CONVERT expression: [Atom a, CONVERT Boolean/Integer/ByteString, STLOC dstSlot]
-                if (i >= 2 && IsGvnImmutableConvert(prev) &&
+                if (i >= 2 && IsConvertSafeForGvn(prev, flow, hasCollectionMutationOrCall) &&
                     PureAtom.TryFromInstruction(insList[i - 2], localWrites, argWrites, readOnlyStaticSlots, out PureAtom cAtom) &&
                     IsAtomDefinedBefore(domTree, cAtom, localDefPos, block.Id, i - 2))
                 {
@@ -244,7 +244,7 @@ internal static class IrGvn
 
                     // Try 2-instruction immutable-result CONVERT CSE -> 1-byte LDLOC slot (8,194 -> 2 datoshi).
                     if (exprTable.Count > 0 && i + 1 < src.Count &&
-                        IsGvnImmutableConvert(src[i + 1]) &&
+                        IsConvertSafeForGvn(src[i + 1], flow, hasCollectionMutationOrCall) &&
                         PureAtom.TryFromInstruction(src[i], localWrites, argWrites, readOnlyStaticSlots, out PureAtom ca))
                     {
                         PureExprKey key = new(OpCode.CONVERT, 1, ca, new PureAtom(6, src[i + 1].Operand.Span[0], BigInteger.Zero));
@@ -384,7 +384,7 @@ internal static class IrGvn
         int newLocalCount = localCount;
         if (!rewritten && loopInfo.Loops.Count > 0 && localCount < 7)
         {
-            bool hoisted = IrLicm.TryHoistLoopHeaderInvariantSizes(
+            bool hoisted = IrLicm.TryHoistInvariantSizes(
                 function,
                 flow,
                 loopInfo,
@@ -438,6 +438,18 @@ internal static class IrGvn
                Neo.VM.Types.StackItemType.Integer or
                Neo.VM.Types.StackItemType.ByteString;
 
+    private static bool IsConvertSafeForGvn(IrInstruction convertIns, IrFunctionDataFlow flow, bool hasCollectionMutationOrCall)
+    {
+        if (!IsGvnImmutableConvert(convertIns))
+            return false;
+        if (!hasCollectionMutationOrCall)
+            return true;
+
+        // Buffer.ConvertTo(ByteString) snapshots mutable bytes at execution time, so only
+        // proven immutable primitive inputs may be CSE'd when mutations or calls are present.
+        return flow.GetConsumedValues(convertIns) is [{ Kind: IrValueKind.Boolean or IrValueKind.Integer or IrValueKind.ByteString or IrValueKind.Null }];
+    }
+
     private static bool IsGvnPureUnaryOp(OpCode op) => op is
         OpCode.SIZE or OpCode.ISNULL or OpCode.NOT or OpCode.NZ or
         OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT;
@@ -478,7 +490,7 @@ internal static class IrGvn
             foreach (IrInstruction ins in b.Instructions)
             {
                 if (ins.OpCode is OpCode.CALL or OpCode.CALL_L or OpCode.CALLA or OpCode.CALLT or OpCode.SYSCALL or
-                    OpCode.SETITEM or OpCode.APPEND or OpCode.REMOVE or OpCode.CLEARITEMS or OpCode.POPITEM or OpCode.REVERSEITEMS)
+                    OpCode.SETITEM or OpCode.MEMCPY or OpCode.APPEND or OpCode.REMOVE or OpCode.CLEARITEMS or OpCode.POPITEM or OpCode.REVERSEITEMS)
                 {
                     return true;
                 }

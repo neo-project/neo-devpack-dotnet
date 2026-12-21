@@ -78,7 +78,7 @@ public static partial class IrOpStackEffect
     public static bool IsEndTry(OpCode opCode)
         => opCode is OpCode.ENDTRY or OpCode.ENDTRY_L;
 
-    public static bool TerminatesSequentialFallThrough(OpCode opCode) => opCode switch
+    public static bool TerminatesFallThrough(OpCode opCode) => opCode switch
     {
         OpCode.JMP or OpCode.JMP_L or
         OpCode.RET or
@@ -90,7 +90,7 @@ public static partial class IrOpStackEffect
     };
 
     public static bool SplitsBasicBlockAfter(OpCode opCode)
-        => TerminatesSequentialFallThrough(opCode) || IsConditionalBranch(opCode) || IsTry(opCode);
+        => TerminatesFallThrough(opCode) || IsConditionalBranch(opCode) || IsTry(opCode);
 
     /// <summary>
     /// Returns <see langword="true"/> when <paramref name="opCode"/> pops 0 items, pushes 1 item,

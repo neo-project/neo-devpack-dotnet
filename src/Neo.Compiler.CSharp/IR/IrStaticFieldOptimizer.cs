@@ -25,7 +25,7 @@ namespace Neo.Compiler.IR;
 /// </summary>
 internal static class IrStaticFieldOptimizer
 {
-    public static (IrModule Module, IrOptimizationReport Report) PropagateReadOnlyStaticFields(IrModule module)
+    public static (IrModule Module, IrOptimizationReport Report) PropagateReadOnlyFields(IrModule module)
     {
         IrFunction? initFn = null;
         foreach (IrFunction fn in module.Functions)

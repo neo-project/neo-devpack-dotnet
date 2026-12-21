@@ -202,7 +202,6 @@ namespace Neo.Compiler
                 UseNeoIr = false,
                 OptimizeIr = false,
                 VerifyIr = false,
-                IgnoreNeoIrEnvironment = true,
             };
 
             CompilationEngine siblingEngine = _engine.CreateSiblingEngine(baselineOptions);

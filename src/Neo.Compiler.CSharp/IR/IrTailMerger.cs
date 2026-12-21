@@ -156,7 +156,7 @@ internal static class IrTailMerger
             IrFunction intermediate = IrOptimizer.RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals);
             IrFunctionDataFlow refreshedFlow = intermediate.AnalyzeDataFlow();
             blocks = IrOptimizer.ToMutableBlocks(intermediate);
-            pass2Changed = TryMergeCommonTerminatingSuffixes(blocks, refreshedFlow, ref branchesSimplified, ref instructionsEliminated);
+            pass2Changed = TryMergeCommonSuffixes(blocks, refreshedFlow, ref branchesSimplified, ref instructionsEliminated);
             if (!pass2Changed)
             {
                 IrOptimizationReport p1Report = new(
@@ -186,7 +186,7 @@ internal static class IrTailMerger
             return (IrOptimizer.RebuildFunction(intermediate, blocks, intermediate.HasInitSlot, intermediate.LocalSlotCount, intermediate.Locals), bothReport);
         }
 
-        pass2Changed = TryMergeCommonTerminatingSuffixes(blocks, flow, ref branchesSimplified, ref instructionsEliminated);
+        pass2Changed = TryMergeCommonSuffixes(blocks, flow, ref branchesSimplified, ref instructionsEliminated);
         if (!pass2Changed)
             return (function, default);
 
@@ -225,7 +225,7 @@ internal static class IrTailMerger
         return unreachableRemoved > 0 ? blocks.Where(b => reachable.Contains(b.Id)).ToList() : blocks;
     }
 
-    private static bool TryMergeCommonTerminatingSuffixes(
+    private static bool TryMergeCommonSuffixes(
         List<IrOptimizer.MutableBlock> blocks,
         IrFunctionDataFlow flow,
         ref int branchesSimplified,

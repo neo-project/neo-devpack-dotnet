@@ -138,7 +138,7 @@ internal static class IrControlFlowSimplifier
                 var consumed = flow.GetConsumedValues(term);
                 if (consumed is [{ Kind: var leftRelKind, EffectiveIntRange: { } leftRange }, { Kind: var rightRelKind, EffectiveIntRange: { } rightRange }] &&
                     IrOptimizer.IsNonFaultingIntegerKind(leftRelKind) && IrOptimizer.IsNonFaultingIntegerKind(rightRelKind) &&
-                    IrDataFlow.TryEvaluateRelationalComparison(op, leftRange, rightRange) is bool taken)
+                    IrDataFlow.TryEvalComparison(op, leftRange, rightRange) is bool taken)
                 {
                     int chosenTarget = taken ? relTaken : relFall;
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };

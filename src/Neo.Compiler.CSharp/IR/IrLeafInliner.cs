@@ -243,7 +243,7 @@ internal static class IrLeafInliner
             IrInstruction ins = instructions[i];
             if (ins.OpCode == OpCode.NOP)
                 continue;
-            if (!IsLeafInlineAllowedInstruction(ins, isSingleCallerPrivate))
+            if (!CanInlineInstruction(ins, isSingleCallerPrivate))
                 return false;
             body.Add(ins);
         }
@@ -367,7 +367,7 @@ internal static class IrLeafInliner
         return true;
     }
 
-    private static bool IsLeafInlineAllowedInstruction(IrInstruction ins, bool isSingleCallerPrivate)
+    private static bool CanInlineInstruction(IrInstruction ins, bool isSingleCallerPrivate)
     {
         OpCode op = ins.OpCode;
         if (op is OpCode.SYSCALL or OpCode.CALLT)

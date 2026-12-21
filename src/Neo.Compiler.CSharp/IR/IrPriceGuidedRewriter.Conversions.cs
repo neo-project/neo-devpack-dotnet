@@ -33,10 +33,14 @@ internal static partial class IrPriceGuidedRewriter
         Dictionary<int, HashSet<IrInstruction>> origBlockSets,
         int[] localWrites,
         List<(int BlockId, IrInstruction LoadIns)>[] localReadsBySlot,
+        HashSet<int> elidedConvertValueIds,
         ref int conversionsRemoved,
         ref int instructionsEliminated,
         ref int instructionsRewritten)
     {
+        if (ConsumesElidedConvert(ins, flow, elidedConvertValueIds))
+            return false;
+
         StackItemType targetType = (StackItemType)ins.Operand.Span[0];
         if (!Enum.IsDefined(typeof(StackItemType), targetType) ||
             targetType is StackItemType.Any or StackItemType.Pointer)
@@ -129,7 +133,7 @@ internal static partial class IrPriceGuidedRewriter
                 }
             }
 
-            if (targetType == StackItemType.Boolean && TryGetConvertToBooleanTruthiness(input, out bool truthVal))
+            if (targetType == StackItemType.Boolean && TryGetBoolTruthiness(input, out bool truthVal))
             {
                 OpCode boolOp = truthVal ? OpCode.PUSHT : OpCode.PUSHF;
                 if (IrOpCodeCostModel.GetInstructionCost(boolOp).IsStrictlyCheaperThan(curCost))
@@ -152,8 +156,9 @@ internal static partial class IrPriceGuidedRewriter
                 (input.Kind == IrValueKind.ByteString && input.ByteStringConstant is { } bs && bs.Bytes.Length <= Integer.MaxSize);
 
             if (nonFaultingBool &&
-                AreAllBlockUsesAccountedAndValid(origBlockSets[block.Id], boolConvOut.Id, flow, IsBooleanCoercingConsumer))
+                AllBlockUsesValid(origBlockSets[block.Id], boolConvOut.Id, flow, IsBoolConsumer))
             {
+                MarkElidedConvert(boolConvOut.Id, flow, localWrites, localReadsBySlot, elidedConvertValueIds);
                 conversionsRemoved++;
                 instructionsEliminated++;
                 return true;
@@ -170,6 +175,7 @@ internal static partial class IrPriceGuidedRewriter
                   flow.GetConsumedValues(nextBoolIns) is [var b0, var b1] &&
                   b1.Id == boolConvOut.Id && b0.Id != boolConvOut.Id)))
             {
+                MarkElidedConvert(boolConvOut.Id, flow, localWrites, localReadsBySlot, elidedConvertValueIds);
                 conversionsRemoved++;
                 instructionsEliminated++;
                 return true;
@@ -194,8 +200,9 @@ internal static partial class IrPriceGuidedRewriter
             flow.GetProducedValues(ins) is [var intConvOut])
         {
             if (input.Kind == IrValueKind.Boolean &&
-                AreAllBlockUsesAccountedAndValid(origBlockSets[block.Id], intConvOut.Id, flow, IsBooleanToIntegerConsumer))
+                AllBlockUsesValid(origBlockSets[block.Id], intConvOut.Id, flow, IsBoolToIntConsumer))
             {
+                MarkElidedConvert(intConvOut.Id, flow, localWrites, localReadsBySlot, elidedConvertValueIds);
                 conversionsRemoved++;
                 instructionsEliminated++;
                 return true;
@@ -206,8 +213,9 @@ internal static partial class IrPriceGuidedRewriter
                 !flow.HasPhiUse(intConvOut.Id) &&
                 flow.GetUses(intConvOut.Id) is [var nextIntIns] &&
                 ReferenceEquals(nextIntIns, src[srcIndex + 1]) &&
-                IsAdjacentByteStringToIntegerConsumer(nextIntIns, intConvOut.Id, flow))
+                IsByteStringIntConsumer(nextIntIns, intConvOut.Id, flow))
             {
+                MarkElidedConvert(intConvOut.Id, flow, localWrites, localReadsBySlot, elidedConvertValueIds);
                 conversionsRemoved++;
                 instructionsEliminated++;
                 return true;
@@ -230,9 +238,10 @@ internal static partial class IrPriceGuidedRewriter
 
         if ((isElidableBufferToByteString || isElidableByteStringToBuffer) &&
             flow.GetProducedValues(ins) is [var spanOut] &&
-            (AreAllBlockUsesAccountedAndValid(origBlockSets[block.Id], spanOut.Id, flow, IsSpanReadOnlyConsumer) ||
-             AllSingleWriteLocalReadsSatisfy(block.Id, spanOut.Id, flow, origBlockSets, localWrites, localReadsBySlot, IsSpanReadOnlyConsumer)))
+            (AllBlockUsesValid(origBlockSets[block.Id], spanOut.Id, flow, IsReadOnlyByteConsumer) ||
+             AllLocalReadsValid(block.Id, spanOut.Id, flow, origBlockSets, localWrites, localReadsBySlot, IsReadOnlyByteConsumer)))
         {
+            MarkElidedConvert(spanOut.Id, flow, localWrites, localReadsBySlot, elidedConvertValueIds);
             conversionsRemoved++;
             instructionsEliminated++;
             return true;
@@ -241,7 +250,44 @@ internal static partial class IrPriceGuidedRewriter
         return false;
     }
 
-    private static bool TryGetConvertToBooleanTruthiness(IrStackValue input, out bool truthVal)
+    private static bool ConsumesElidedConvert(
+        IrInstruction ins,
+        IrFunctionDataFlow flow,
+        HashSet<int> elidedConvertValueIds)
+    {
+        if (elidedConvertValueIds.Count == 0)
+            return false;
+
+        foreach (IrStackValue v in flow.GetConsumedValues(ins))
+        {
+            if (elidedConvertValueIds.Contains(v.Id))
+                return true;
+        }
+        return false;
+    }
+
+    private static void MarkElidedConvert(
+        int valueId,
+        IrFunctionDataFlow flow,
+        int[] localWrites,
+        List<(int BlockId, IrInstruction LoadIns)>[] localReadsBySlot,
+        HashSet<int> elidedConvertValueIds)
+    {
+        elidedConvertValueIds.Add(valueId);
+        if (localWrites.Length > 0 &&
+            flow.GetUses(valueId) is [var stIns] &&
+            IrOpStackEffect.TryDecodeSlotAccess(stIns.OpCode, stIns.Operand.Span, out var sk, out bool isSt, out int slot) &&
+            sk == IrSlotKind.Local && isSt && slot >= 0 && slot < localWrites.Length && localWrites[slot] == 1)
+        {
+            foreach (var (_, ldIns) in localReadsBySlot[slot])
+            {
+                if (flow.GetProducedValues(ldIns) is [var ldVal])
+                    elidedConvertValueIds.Add(ldVal.Id);
+            }
+        }
+    }
+
+    private static bool TryGetBoolTruthiness(IrStackValue input, out bool truthVal)
     {
         switch (input.Kind)
         {
@@ -262,7 +308,7 @@ internal static partial class IrPriceGuidedRewriter
         }
     }
 
-    private static bool AreAllBlockUsesAccountedAndValid(
+    private static bool AllBlockUsesValid(
         HashSet<IrInstruction> blockSet,
         int valueId,
         IrFunctionDataFlow flow,
@@ -313,7 +359,7 @@ internal static partial class IrPriceGuidedRewriter
         return sawRealConsumer && netConsumed == 1;
     }
 
-    private static bool AllSingleWriteLocalReadsSatisfy(
+    private static bool AllLocalReadsValid(
         int defBlockId,
         int valueId,
         IrFunctionDataFlow flow,
@@ -342,24 +388,17 @@ internal static partial class IrPriceGuidedRewriter
         {
             if (flow.GetProducedValues(ldIns) is not [var ldVal])
                 return false;
-            if (!AreAllBlockUsesAccountedAndValid(origBlockSets[readBlockId], ldVal.Id, flow, isValidConsumer))
+            if (!AllBlockUsesValid(origBlockSets[readBlockId], ldVal.Id, flow, isValidConsumer))
                 return false;
         }
 
         return true;
     }
 
-    private static bool IsBooleanCoercingConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
+    private static bool IsBoolConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
     {
         if (u.OpCode is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L or
             OpCode.NOT or OpCode.BOOLAND or OpCode.BOOLOR or OpCode.ASSERT or OpCode.DROP)
-        {
-            return true;
-        }
-
-        if (u.OpCode == OpCode.CONVERT &&
-            u.Operand.Length == 1 &&
-            (StackItemType)u.Operand.Span[0] == StackItemType.Boolean)
         {
             return true;
         }
@@ -368,12 +407,12 @@ internal static partial class IrPriceGuidedRewriter
             return flow.GetConsumedValues(u) is [var cond, var msg] && cond.Id == valueId && msg.Id != valueId;
 
         if (u.OpCode == OpCode.SYSCALL)
-            return AllMatchingSyscallParamsSatisfy(u, valueId, flow, static p => !p.IsArray && p.Type == typeof(bool));
+            return AllSyscallParamsMatch(u, valueId, flow, static p => !p.IsArray && p.Type == typeof(bool));
 
         return false;
     }
 
-    private static bool IsBooleanToIntegerConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
+    private static bool IsBoolToIntConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
     {
         if (u.OpCode is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.MOD or
             OpCode.POW or OpCode.SQRT or OpCode.MODMUL or OpCode.MODPOW or
@@ -389,23 +428,16 @@ internal static partial class IrPriceGuidedRewriter
             return true;
         }
 
-        if (u.OpCode == OpCode.CONVERT &&
-            u.Operand.Length == 1 &&
-            (StackItemType)u.Operand.Span[0] == StackItemType.Integer)
-        {
-            return true;
-        }
-
         if (u.OpCode == OpCode.SYSCALL)
         {
-            return AllMatchingSyscallParamsSatisfy(u, valueId, flow, static p =>
+            return AllSyscallParamsMatch(u, valueId, flow, static p =>
                 !p.IsArray && IsInteropIntegerType(p.IsEnum ? p.Type.GetEnumUnderlyingType() : p.Type));
         }
 
         return false;
     }
 
-    private static bool IsAdjacentByteStringToIntegerConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
+    private static bool IsByteStringIntConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
     {
         if (u.OpCode is OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or
             OpCode.INVERT or OpCode.NZ or OpCode.SQRT or
@@ -427,30 +459,23 @@ internal static partial class IrPriceGuidedRewriter
         return false;
     }
 
-    private static bool IsSpanReadOnlyConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
+    private static bool IsReadOnlyByteConsumer(IrInstruction u, int valueId, IrFunctionDataFlow flow)
     {
         if (u.OpCode is OpCode.CAT or OpCode.SIZE or OpCode.ISNULL or OpCode.DROP or OpCode.ABORTMSG)
             return true;
-
-        if (u.OpCode == OpCode.CONVERT &&
-            u.Operand.Length == 1 &&
-            (StackItemType)u.Operand.Span[0] == StackItemType.ByteString)
-        {
-            return true;
-        }
 
         if (u.OpCode == OpCode.ASSERTMSG)
             return flow.GetConsumedValues(u) is [var cond, var msg] && msg.Id == valueId && cond.Id != valueId;
 
         if (u.OpCode is OpCode.SUBSTR or OpCode.LEFT or OpCode.RIGHT)
-            return HasOnlyMatchingOperandPosition(flow.GetConsumedValues(u), valueId, requiredIndex: 0);
+            return MatchesOnlyOperandAt(flow.GetConsumedValues(u), valueId, requiredIndex: 0);
 
         if (u.OpCode == OpCode.MEMCPY)
-            return HasOnlyMatchingOperandPosition(flow.GetConsumedValues(u), valueId, requiredIndex: 2);
+            return MatchesOnlyOperandAt(flow.GetConsumedValues(u), valueId, requiredIndex: 2);
 
         if (u.OpCode == OpCode.SYSCALL)
         {
-            return AllMatchingSyscallParamsSatisfy(u, valueId, flow, static p =>
+            return AllSyscallParamsMatch(u, valueId, flow, static p =>
                 !p.IsArray &&
                 (p.Type == typeof(byte[]) ||
                  p.Type == typeof(ReadOnlyMemory<byte>) ||
@@ -463,7 +488,7 @@ internal static partial class IrPriceGuidedRewriter
         return false;
     }
 
-    private static bool HasOnlyMatchingOperandPosition(IReadOnlyList<IrStackValue> consumed, int valueId, int requiredIndex)
+    private static bool MatchesOnlyOperandAt(IReadOnlyList<IrStackValue> consumed, int valueId, int requiredIndex)
     {
         if (consumed.Count <= requiredIndex || consumed[requiredIndex].Id != valueId)
             return false;
@@ -475,7 +500,7 @@ internal static partial class IrPriceGuidedRewriter
         return true;
     }
 
-    private static bool AllMatchingSyscallParamsSatisfy(
+    private static bool AllSyscallParamsMatch(
         IrInstruction u,
         int valueId,
         IrFunctionDataFlow flow,

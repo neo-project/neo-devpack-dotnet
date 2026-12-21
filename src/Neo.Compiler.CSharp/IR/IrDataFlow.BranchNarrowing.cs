@@ -21,7 +21,7 @@ namespace Neo.Compiler.IR;
 
 public static partial class IrDataFlow
 {
-    private static bool? TryEvaluateStaticBranchTaken(OpCode branchOp, IReadOnlyList<IrStackValue> consumed)
+    private static bool? TryEvalBranchTaken(OpCode branchOp, IReadOnlyList<IrStackValue> consumed)
     {
         if (IrOpStackEffect.IsSinglePredicateBranch(branchOp) &&
             consumed is [var cond] &&
@@ -34,7 +34,7 @@ public static partial class IrDataFlow
             consumed is [{ Kind: IrValueKind.Integer or IrValueKind.Boolean, EffectiveIntRange: { } lr },
             { Kind: IrValueKind.Integer or IrValueKind.Boolean, EffectiveIntRange: { } rr }])
         {
-            return TryEvaluateRelationalComparison(branchOp, lr, rr);
+            return TryEvalComparison(branchOp, lr, rr);
         }
 
         return null;
@@ -140,7 +140,7 @@ public static partial class IrDataFlow
 
                     if (predicate.CompareToSize)
                     {
-                        IrIntRange? boundFromSize = TryDeriveIntRangeFromSizeConstraint(predicate.Kind, cmpRange);
+                        IrIntRange? boundFromSize = TryRangeFromSizeBound(predicate.Kind, cmpRange);
                         if (boundFromSize is { } sizeBound)
                         {
                             NarrowSlot(predicate.TargetSlot, s => IntersectSlotIntRange(s, sizeBound));
@@ -149,8 +149,8 @@ public static partial class IrDataFlow
                     }
                     else
                     {
-                        NarrowSlot(predicate.TargetSlot, s => ApplyRelationalRangeConstraintToSlot(s, predicate.Kind, cmpRange));
-                        NarrowStackValueId(predicate.TargetValueId, v => ApplyRelationalRangeConstraintToStack(v, predicate.Kind, cmpRange));
+                        NarrowSlot(predicate.TargetSlot, s => NarrowSlotRange(s, predicate.Kind, cmpRange));
+                        NarrowStackValueId(predicate.TargetValueId, v => NarrowStackRange(v, predicate.Kind, cmpRange));
                     }
                     break;
             }
@@ -243,7 +243,7 @@ public static partial class IrDataFlow
         _ => kind,
     };
 
-    private static IrIntRange? TryDeriveIntRangeFromSizeConstraint(IrBranchPredicateKind kind, IrIntRange rhsSizeRange)
+    private static IrIntRange? TryRangeFromSizeBound(IrBranchPredicateKind kind, IrIntRange rhsSizeRange)
     {
         BigInteger maxAllowedBytes = kind switch
         {
@@ -320,7 +320,7 @@ public static partial class IrDataFlow
             : value with { IntConstant = null, IntRange = narrowed };
     }
 
-    private static IrSlotValue ApplyRelationalRangeConstraintToSlot(IrSlotValue slot, IrBranchPredicateKind kind, IrIntRange rhs)
+    private static IrSlotValue NarrowSlotRange(IrSlotValue slot, IrBranchPredicateKind kind, IrIntRange rhs)
     {
         if (slot.Kind != IrValueKind.Integer)
             return slot;
@@ -332,7 +332,7 @@ public static partial class IrDataFlow
             : new IrSlotValue(IrValueKind.Integer, IntRange: narrowed);
     }
 
-    private static IrStackValue ApplyRelationalRangeConstraintToStack(IrStackValue value, IrBranchPredicateKind kind, IrIntRange rhs)
+    private static IrStackValue NarrowStackRange(IrStackValue value, IrBranchPredicateKind kind, IrIntRange rhs)
     {
         if (value.Kind != IrValueKind.Integer)
             return value;

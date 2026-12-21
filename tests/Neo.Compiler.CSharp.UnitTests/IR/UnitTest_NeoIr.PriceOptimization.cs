@@ -25,7 +25,7 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
-    public void OpCodeCostModelSelectsCheapestAndReportsModuleGasSavings()
+    public void Test_OpCodeCostModel()
     {
         Assert.AreEqual(ApplicationEngine.OpCodePriceTable[(byte)OpCode.CONVERT], IrOpCodeCostModel.GetOpCodePrice(OpCode.CONVERT));
         Assert.AreEqual(ApplicationEngine.OpCodePriceTable[(byte)OpCode.EQUAL], IrOpCodeCostModel.GetOpCodePrice(OpCode.EQUAL));
@@ -128,7 +128,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void PriceGuidedContractRuntimeGasIsMeasurablyReducedOnTestEngine()
+    public void Test_PriceGuidedGasSavings()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -265,7 +265,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void PriceGuidedConvertEliminationsAndSoundnessGuardsWork()
+    public void Test_PriceGuidedConvertRules()
     {
         static (IrFunction Fn, IrOptimizationReport Rep) RunPrice(IrFunction fn, IReadOnlyList<IrSlotValue>? seedArgs = null)
             => IrPriceGuidedRewriter.RewriteCheapest(fn, f => IrDataFlow.Analyze(f, seedArgs));
@@ -452,7 +452,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void PriceGuidedEqualityArithmeticStackAndGvnConvertRulesWork()
+    public void Test_PriceGuidedMathAndStack()
     {
         static (IrFunction Fn, IrOptimizationReport Rep) RunPrice(IrFunction fn, IReadOnlyList<IrSlotValue>? seedArgs = null)
             => IrPriceGuidedRewriter.RewriteCheapest(fn, f => IrDataFlow.Analyze(f, seedArgs));
@@ -590,7 +590,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void TightenedMultiCallerLeafInlinerIsTypeAndGvnCostGuardsWork()
+    public void Test_CostGuidedInlineAndGvn()
     {
         // 1. Multi-caller (3 sites) expensive leaves (CONVERT/SETITEM/CAT/CALLT) must NOT be inlined.
         static IrFunction MakeSingleBlockLeaf(string name, int offset, int paramCount, params IrInstruction[] body)

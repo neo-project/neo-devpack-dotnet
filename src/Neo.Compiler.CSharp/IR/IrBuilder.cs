@@ -169,7 +169,7 @@ internal static class IrBuilder
         };
     }
 
-    private static bool IsAllocatingExternConstructor(IMethodSymbol symbol)
+    private static bool IsAllocatingExternCtor(IMethodSymbol symbol)
         => symbol.MethodKind == MethodKind.Constructor
             && (symbol.IsExtern || symbol.ContainingType.DeclaringSyntaxReferences.IsEmpty);
 
@@ -182,7 +182,7 @@ internal static class IrBuilder
     {
         IReadOnlyList<Instruction> rawInstructions = method.Instructions;
         int entryOffset = rawInstructions[0].Offset;
-        bool isAllocatingExternCtor = IsAllocatingExternConstructor(method.Symbol);
+        bool isAllocatingExternCtor = IsAllocatingExternCtor(method.Symbol);
 
         bool hasInitSlot = false;
         int localSlotCount = 0;
@@ -408,7 +408,7 @@ internal static class IrBuilder
                 if (term.BranchTargetOffset is int resumeOffset && blockByOffset.TryGetValue(resumeOffset, out IrBasicBlock? resumeBlock))
                     block.AddEdge(new IrControlFlowEdge(resumeBlock.Id, IrEdgeKind.EndTryResume));
             }
-            else if (!IrOpStackEffect.TerminatesSequentialFallThrough(op) && b + 1 < blocks.Count)
+            else if (!IrOpStackEffect.TerminatesFallThrough(op) && b + 1 < blocks.Count)
             {
                 block.AddEdge(new IrControlFlowEdge(blocks[b + 1].Id, IrEdgeKind.FallThrough));
             }
@@ -425,7 +425,7 @@ internal static class IrBuilder
     {
         List<IrSlotDescriptor> list = [];
         byte nextIndex = 0;
-        if (kind != IrFunctionKind.AbiForwarder && !IsAllocatingExternConstructor(method.Symbol) && context.NeedInstanceConstructor(method.Symbol))
+        if (kind != IrFunctionKind.AbiForwarder && !IsAllocatingExternCtor(method.Symbol) && context.NeedInstanceConstructor(method.Symbol))
         {
             list.Add(new IrSlotDescriptor("this", nextIndex++, ContractParameterType.Any));
         }

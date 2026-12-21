@@ -167,14 +167,14 @@ public static partial class IrStackVerifier
             }
 
             // Exact constant-preserving stack permutations and constant arithmetic
-            if (!state.IsLowerBound && TryExecuteExactPermutationOrArithmetic(function, block, instruction, ref state, isFinallyRelativePass, diagnostics, out bool faulted))
+            if (!state.IsLowerBound && TryExecStackOrMath(function, block, instruction, ref state, isFinallyRelativePass, diagnostics, out bool faulted))
             {
                 if (faulted)
                     return false;
                 continue;
             }
 
-            if (!TryResolveDynamicOrStaticEffect(function, block, instruction, state, isFinallyRelativePass, out IrStackEffect effect, out int? lowerBoundDepth, out bool clearConstants, diagnostics))
+            if (!TryResolveStackEffect(function, block, instruction, state, isFinallyRelativePass, out IrStackEffect effect, out int? lowerBoundDepth, out bool clearConstants, diagnostics))
                 return false;
 
             if (effect.ClearsStack)
@@ -209,7 +209,7 @@ public static partial class IrStackVerifier
     private static BigInteger? CheckedNeoVmInteger(BigInteger value)
         => IrOpStackEffect.FitsNeoVmInteger(value) ? value : null;
 
-    private static bool TryExecuteExactPermutationOrArithmetic(
+    private static bool TryExecStackOrMath(
         IrFunction function,
         IrBasicBlock block,
         IrInstruction instruction,
@@ -416,7 +416,7 @@ public static partial class IrStackVerifier
         }
     }
 
-    private static bool TryResolveDynamicOrStaticEffect(
+    private static bool TryResolveStackEffect(
         IrFunction function,
         IrBasicBlock block,
         IrInstruction instruction,

@@ -32,7 +32,7 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
-    public void LeafInliningEliminatesCallOverheadRespectsNoInlineAndPreservesArgOrder()
+    public void Test_LeafInlining()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -108,7 +108,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void InterproceduralSummariesPropagatePrivateHelperTypesAndReturnKindsSoundly()
+    public void Test_InterproceduralSummary()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -147,6 +147,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOptions = TestHelper.CreateDefaultOptions();
         baseOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOptions.OptimizeIr = false;
 
         CompilationOptions optOptions = TestHelper.CreateDefaultOptions();
         optOptions.Optimize = CompilationOptions.OptimizationType.Basic;
@@ -182,7 +183,7 @@ public partial class UnitTest_NeoIr
         }
     }
     [TestMethod]
-    public void ReadOnlyStaticFieldPropagationEliminatesEmptyInitializeAndPreservesMutableState()
+    public void Test_StaticFieldPropagation()
     {
         const string pureReadOnlySource = """
             using Neo.SmartContract.Framework;
@@ -201,6 +202,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(pureReadOnlySource, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         var (baseNef, baseManifest, _) = baseCtx.CreateResults();
@@ -282,7 +284,7 @@ public partial class UnitTest_NeoIr
         Assert.AreEqual((BigInteger)102, c2.MutateArray(100));
     }
     [TestMethod]
-    public void DominatorTreeAndLoopInfoAnalyzeDiamondsAndNestedLoops()
+    public void Test_DominatorAndLoops()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -326,7 +328,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void GvnCopyPropagationStackificationAndLicmPreserveSemantics()
+    public void Test_GvnAndLicm()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -359,6 +361,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         var (baseNef, _, _) = baseCtx.CreateResults();
@@ -399,7 +402,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void SlotAllocatorColorsDisjointLiveRangesCoalescesMovesAndPreservesEntryNull()
+    public void Test_SlotAllocator()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -426,6 +429,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         IrFunction baseFn = baseCtx.CreateIrModule().Functions.Single(static f => f.AbiName == "sequentialScopes");
@@ -493,7 +497,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void DevirtualizerAndMultiBlockInlinerCollapseDelegatesAndBranchyHelpers()
+    public void Test_DevirtAndMultiInline()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -532,6 +536,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         var (baseNef, _, _) = baseCtx.CreateResults();
@@ -560,7 +565,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void TailMergerDeduplicatesIdenticalBlocksAndMergesCommonTerminatingSuffixes()
+    public void Test_TailMerger()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -589,6 +594,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         var (baseNef, _, _) = baseCtx.CreateResults();
@@ -614,7 +620,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void OutlinerExtractsRepeatedColdWraparoundPathsAndHotStaticSlotsReorder()
+    public void Test_OutlinerAndHotStatics()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -656,6 +662,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         var (baseNef, _, _) = baseCtx.CreateResults();
@@ -691,7 +698,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void SoundnessEdgeCasesAcrossInlinerGvnDevirtualizerAndOutlinerHold()
+    public void Test_PassSoundnessEdges()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -787,7 +794,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void RewriteOnlyReportOutlinerDebugInfoSuffixTrieAndVirtualDevirtWork()
+    public void Test_OutlinerAndVirtualDevirt()
     {
         // 1. Unknown `x != null` must retain PUSHNULL; NOTEQUAL (an oversized ByteString left operand faults on NeoVM),
         //    while proven non-ByteString `NEWSTRUCT0; PUSHNULL; NOTEQUAL` rewrites to ISNULL; NOT with HasChanges == true.

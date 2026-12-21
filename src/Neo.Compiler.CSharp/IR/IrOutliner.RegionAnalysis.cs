@@ -41,10 +41,10 @@ internal static partial class IrOutliner
                 slow1.OutgoingEdges[0].TargetBlockId == fastMergeId &&
                 slow1.OutgoingEdges[0].Kind is IrEdgeKind.FallThrough or IrEdgeKind.UnconditionalBranch)
             {
-                List<IrInstruction> body1 = StripTrailingUnconditionalJump(slow1.Instructions);
+                List<IrInstruction> body1 = StripTrailingJump(slow1.Instructions);
                 int bytes = CountBytes(body1);
                 if (body1.Count > 0 && bytes >= MinColdRegionBytes &&
-                    TryComputeFixedStackSignature(body1, secondBlock: null, out int inDepth, out int outDepth))
+                    TryGetStackSignature(body1, secondBlock: null, out int inDepth, out int outDepth))
                 {
                     output.Add(new ColdRegionCandidate
                     {
@@ -87,10 +87,10 @@ internal static partial class IrOutliner
                     slow2.OutgoingEdges[0].Kind is IrEdgeKind.FallThrough or IrEdgeKind.UnconditionalBranch)
                 {
                     List<IrInstruction> body1 = [.. slow1.Instructions];
-                    List<IrInstruction> body2 = StripTrailingUnconditionalJump(slow2.Instructions);
+                    List<IrInstruction> body2 = StripTrailingJump(slow2.Instructions);
                     int bytes = CountBytes(body1) + CountBytes(body2);
                     if (body2.Count > 0 && bytes >= MinColdRegionBytes &&
-                        TryComputeFixedStackSignature(body1, body2, out int inDepth, out int outDepth))
+                        TryGetStackSignature(body1, body2, out int inDepth, out int outDepth))
                     {
                         output.Add(new ColdRegionCandidate
                         {
@@ -176,7 +176,7 @@ internal static partial class IrOutliner
         return true;
     }
 
-    private static List<IrInstruction> StripTrailingUnconditionalJump(IReadOnlyList<IrInstruction> instructions)
+    private static List<IrInstruction> StripTrailingJump(IReadOnlyList<IrInstruction> instructions)
     {
         int count = instructions.Count;
         if (count > 0 && IrOpStackEffect.IsUnconditionalBranch(instructions[^1].OpCode))
@@ -187,7 +187,7 @@ internal static partial class IrOutliner
         return list;
     }
 
-    private static bool TryComputeFixedStackSignature(
+    private static bool TryGetStackSignature(
         List<IrInstruction> block1,
         List<IrInstruction>? secondBlock,
         out int inputDepth,

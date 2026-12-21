@@ -126,16 +126,20 @@ internal partial class MethodConvert
                 && convert.Instructions[0].OpCode == OpCode.RET
                 && !symbol.IsExtern)
                 return;  // Do not call meaningless contructors
-            if (symbol.MethodKind == MethodKind.Constructor
-                && NeedInstanceConstructor(symbol)
+            if (NeedInstanceConstructor(symbol)
                 && convert != null
-                && convert.Instructions.Count >= 2)
+                && convert.Instructions.Count >= 2
+                && (symbol.MethodKind == MethodKind.Constructor || symbol.ReturnsVoid))
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless constructors
+                {
+                    if (instanceOnStack && symbol.MethodKind != MethodKind.Constructor)
+                        Drop();
+                    return;  // Do not call meaningless constructors or empty void instance methods
+                }
             }
 
             if (instanceOnStack && convert is not null
@@ -220,16 +224,16 @@ internal partial class MethodConvert
                 && convert.Instructions[0].OpCode == OpCode.RET
                 && !symbol.IsExtern)
                 return;  // Do not call meaningless contructors
-            if (symbol.MethodKind == MethodKind.Constructor
-                && NeedInstanceConstructor(symbol)
+            if (NeedInstanceConstructor(symbol)
                 && convert != null
-                && convert.Instructions.Count >= 2)
+                && convert.Instructions.Count >= 2
+                && (symbol.MethodKind == MethodKind.Constructor || (symbol.ReturnsVoid && !hasReceiverSideEffects)))
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless constructors
+                    return;  // Do not call meaningless constructors or empty void instance methods
             }
 
             // Fix the receiver before argument evaluation: an argument can replace it,

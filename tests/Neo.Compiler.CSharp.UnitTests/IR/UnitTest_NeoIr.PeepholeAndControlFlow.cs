@@ -32,7 +32,7 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
-    public void IrOptimizerShrinksScriptAndGasWhilePreservingRuntimeSemantics()
+    public void Test_OptimizerScriptAndGas()
     {
         const string Source = """
             using Neo.SmartContract.Framework;
@@ -143,7 +143,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void IrOptimizerEliminatesRedundantTypedConvertAndZeroLocalInitSlot()
+    public void Test_RedundantConvertAndInitSlot()
     {
         // Function with 0 parameters and 2 unread locals, redundant CONVERT Boolean on Boolean NUMEQUAL, and pure PUSH+DROP.
         var block = new IrBasicBlock(
@@ -195,7 +195,7 @@ public partial class UnitTest_NeoIr
             optimized.BasicBlocks[0].Instructions.Select(static i => i.OpCode).ToArray());
     }
     [TestMethod]
-    public void IrOptimizerPreservesRuntimeSemanticsForByteArrayNullableFinallyAndTryCatch()
+    public void Test_NullableAndTryCatch()
     {
         const string Source = """
             using Neo.SmartContract.Framework;
@@ -290,7 +290,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void IrOptimizerDoesNotMutateInputModuleAndPreservesRelationalFaults()
+    public void Test_ModuleImmutabilityAndFaults()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = CompilationOptions.OptimizationType.None;
@@ -345,7 +345,7 @@ public partial class UnitTest_NeoIr
             "Identical-target relational branch on untyped operands must preserve NeoVM GetInteger() fault semantics.");
     }
     [TestMethod]
-    public void IrOptimizerPreservesSameNamedLocalDebugSlotsAndSafeValidationConsistency()
+    public void Test_DebugSlotsAndSafeCheck()
     {
         var debugOptions = TestHelper.CreateDefaultOptions();
         debugOptions.Debug = CompilationOptions.DebugType.Extended;
@@ -407,7 +407,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void LivenessDeadStoreEliminationRemovesOverwrittenInitializersAndPreservesTryCatch()
+    public void Test_DeadStoreElimination()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -448,6 +448,7 @@ public partial class UnitTest_NeoIr
 
         CompilationOptions baseOptions = TestHelper.CreateDefaultOptions();
         baseOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+        baseOptions.OptimizeIr = false;
 
         CompilationOptions optOptions = TestHelper.CreateDefaultOptions();
         optOptions.Optimize = CompilationOptions.OptimizationType.Basic;
@@ -477,7 +478,7 @@ public partial class UnitTest_NeoIr
         StringAssert.Contains(summary, "dead store(s)");
     }
     [TestMethod]
-    public void ByteStringSizeShiftFoldingAndStrengthReductionsWorkSoundly()
+    public void Test_ShiftAndStrengthReduction()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -576,7 +577,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void InterproceduralNoReturnPruningAndAdjacentReturnCollapseWorkSoundly()
+    public void Test_NoReturnPruning()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -639,6 +640,7 @@ public partial class UnitTest_NeoIr
             """;
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
 

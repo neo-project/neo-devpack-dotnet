@@ -215,7 +215,7 @@ public static partial class IrDataFlow
                 IrOpStackEffect.IsConditionalBranch(terminator.OpCode) &&
                 consumedMap.ContainsKey(terminator.Index);
             bool? provenBranchTaken = hasConditionalBranch
-                ? TryEvaluateStaticBranchTaken(terminator.OpCode, consumedMap[terminator.Index])
+                ? TryEvalBranchTaken(terminator.OpCode, consumedMap[terminator.Index])
                 : null;
 
             foreach (IrControlFlowEdge edge in block.OutgoingEdges)

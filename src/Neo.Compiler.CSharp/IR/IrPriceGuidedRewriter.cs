@@ -64,6 +64,7 @@ internal static partial class IrPriceGuidedRewriter
         int instructionsRewritten = 0;
         int conversionsRemoved = 0;
         bool changed = false;
+        HashSet<int> elidedConvertValueIds = [];
 
         foreach (IrOptimizer.MutableBlock block in blocks)
         {
@@ -89,6 +90,7 @@ internal static partial class IrPriceGuidedRewriter
                         origBlockSets,
                         localWrites,
                         localReadsBySlot,
+                        elidedConvertValueIds,
                         ref conversionsRemoved,
                         ref instructionsEliminated,
                         ref instructionsRewritten))
@@ -99,7 +101,7 @@ internal static partial class IrPriceGuidedRewriter
 
                 // 2. EQUAL / NOTEQUAL cheapest realizations.
                 if (op is OpCode.EQUAL or OpCode.NOTEQUAL &&
-                    TryRewriteEquality(ins, dst, flow, ref instructionsEliminated, ref instructionsRewritten))
+                    TryRewriteEquality(ins, dst, flow, elidedConvertValueIds, ref instructionsEliminated, ref instructionsRewritten))
                 {
                     changed = true;
                     continue;
@@ -107,7 +109,7 @@ internal static partial class IrPriceGuidedRewriter
 
                 // 3. POW and power-of-2 MUL/DIV/MOD -> SHL/SHR/AND.
                 if (op is OpCode.POW or OpCode.MUL or OpCode.DIV or OpCode.MOD &&
-                    TryRewriteArithmetic(ins, dst, flow, ref instructionsEliminated, ref instructionsRewritten))
+                    TryRewriteArithmetic(ins, dst, flow, elidedConvertValueIds, ref instructionsEliminated, ref instructionsRewritten))
                 {
                     changed = true;
                     continue;
@@ -155,9 +157,13 @@ internal static partial class IrPriceGuidedRewriter
         IrInstruction ins,
         List<IrInstruction> dst,
         IrFunctionDataFlow flow,
+        HashSet<int> elidedConvertValueIds,
         ref int instructionsEliminated,
         ref int instructionsRewritten)
     {
+        if (ConsumesElidedConvert(ins, flow, elidedConvertValueIds))
+            return false;
+
         OpCode op = ins.OpCode;
         var consumed = flow.GetConsumedValues(ins);
         if (consumed.Count != 2)
@@ -248,9 +254,13 @@ internal static partial class IrPriceGuidedRewriter
         IrInstruction ins,
         List<IrInstruction> dst,
         IrFunctionDataFlow flow,
+        HashSet<int> elidedConvertValueIds,
         ref int instructionsEliminated,
         ref int instructionsRewritten)
     {
+        if (ConsumesElidedConvert(ins, flow, elidedConvertValueIds))
+            return false;
+
         if (dst.Count < 1 || !IrOpStackEffect.TryDecodePushInteger(dst[^1].OpCode, dst[^1].Operand.Span, out BigInteger rhsConst))
             return false;
 

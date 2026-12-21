@@ -32,7 +32,7 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
-    public void DataFlowReconstructsStackSsaTypesDefUseAndBlockPhis()
+    public void Test_StackSsaAndPhis()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = CompilationOptions.OptimizationType.None;
@@ -72,11 +72,12 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void CallGraphTracksReachabilityAddressTakenTargetsAndRecursion()
+    public void Test_CallGraphReachability()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = CompilationOptions.OptimizationType.None;
         options.NoInline = true;
+        options.OptimizeIr = false;
         var context = TestHelper.CompileSingleContract("""
             using Neo.SmartContract.Framework;
             using System;
@@ -125,7 +126,7 @@ public partial class UnitTest_NeoIr
 
 
     [TestMethod]
-    public void DataFlowAssignsUniquePhiIdsConvergesOnSequentialDiamondsAndGuardsOverflow()
+    public void Test_PhiConvergenceAndOverflow()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = CompilationOptions.OptimizationType.None;
@@ -197,11 +198,12 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void CallGraphDetectsIndirectRecursionThroughVirtualAndDelegateCalls()
+    public void Test_CallGraphIndirectRecursion()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = CompilationOptions.OptimizationType.None;
         options.NoInline = true;
+        options.OptimizeIr = false;
         var context = TestHelper.CompileSingleContract("""
             using Neo.SmartContract.Framework;
             using System;
@@ -237,7 +239,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void FromRoslynTypeDistinguishesMetadataStructsReadOnlySpanAndNativeInts()
+    public void Test_MetadataStructsAndSpans()
     {
         const string Source = """
             using Neo.SmartContract.Framework;
@@ -319,7 +321,7 @@ public partial class UnitTest_NeoIr
         Assert.AreEqual(IrValueKind.Unknown, preManifestFlow.GetProducedValues(preCallEmptyManifest)[0].Kind,
             "Framework struct return must remain Unknown before bytecode summary so ISNULL cannot assume Struct from Roslyn metadata.");
 
-        (IrModule summarizedModule, _) = IrInterproceduralSummary.ComputeInterproceduralSummaries(module);
+        (IrModule summarizedModule, _) = IrInterproceduralSummary.Compute(module);
         IrFunction sumCheckStructFn = summarizedModule.Functions.Single(static f => f.AbiName == "checkNativeIntAndLocalStruct");
         IrInstruction callNativeSigned = sumCheckStructFn.BasicBlocks
             .SelectMany(static b => b.Instructions)
@@ -372,7 +374,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void IrTypesOpStackEffectDataFlowVerifierAndOptimizerBroadCoverage()
+    public void Test_CoreTypesAndEffects()
     {
         // 1. IrValueKindExtensions & IrStackValue helpers
         foreach (ContractParameterType cpt in new[]
@@ -586,7 +588,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void DataFlowDepthNonConstantTypedBranchFusionAndIsTypeFolding()
+    public void Test_DepthAndIsTypeFolding()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -727,7 +729,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void IntegerRangeAnalysisAndWraparoundEliminationPreserveOverflowSemantics()
+    public void Test_IntRangesAndWraparound()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -841,6 +843,7 @@ public partial class UnitTest_NeoIr
             """;
 
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
         var (baseNef, _, _) = baseCtx.CreateResults();
@@ -911,7 +914,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void ConvertNullSinglePredMultiEdgeIstypePickitemWithinAndRollReverseNSoundness()
+    public void Test_DataFlowTransferEdges()
     {
         const string source = """
             using Neo.SmartContract.Framework;

@@ -22,7 +22,7 @@ namespace Neo.Compiler.IR;
 /// </summary>
 internal static class IrLicm
 {
-    internal static bool TryHoistLoopHeaderInvariantSizes(
+    internal static bool TryHoistInvariantSizes(
         IrFunction function,
         IrFunctionDataFlow flow,
         IrLoopInfo loopInfo,

@@ -422,7 +422,7 @@ public static partial class IrDataFlow
 
         if (inputs is [{ Kind: IrValueKind.Integer, EffectiveIntRange: { } lr }, { Kind: IrValueKind.Integer, EffectiveIntRange: { } rr }])
         {
-            bool? rangeCmp = TryEvaluateRelationalComparison(op, lr, rr);
+            bool? rangeCmp = TryEvalComparison(op, lr, rr);
             if (rangeCmp.HasValue)
                 return fresh(IrValueKind.Boolean, null, rangeCmp.Value, null);
         }

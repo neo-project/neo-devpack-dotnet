@@ -187,7 +187,7 @@ internal static class IrDeadStoreEliminator
         if (!hasExceptionHandling)
             return live;
 
-        if (IsLivenessPreservingNonFaulting(ins, flow))
+        if (IsNonFaultingPure(ins, flow))
             return live;
 
         // Inside a function with exception handlers, conservatively treat calls, throws, aborts,
@@ -195,7 +195,7 @@ internal static class IrDeadStoreEliminator
         return allLocalsMask;
     }
 
-    private static bool IsLivenessPreservingNonFaulting(IrInstruction ins, IrFunctionDataFlow flow)
+    private static bool IsNonFaultingPure(IrInstruction ins, IrFunctionDataFlow flow)
     {
         OpCode op = ins.OpCode;
         if (op is OpCode.NOP or OpCode.RET or OpCode.INITSLOT or

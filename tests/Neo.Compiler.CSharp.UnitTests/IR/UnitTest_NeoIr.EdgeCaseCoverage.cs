@@ -45,7 +45,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void EqualNotEqualNonCommutativityAndOversizedByteStringNullGuardsHold()
+    public void Test_EqualOrderAndNullGuards()
     {
         // 1. Reversed EQUAL (arg0 == arg1, then arg1 == arg0) must NOT CSE because NeoVM faults when an
         //    oversized ByteString is on the left operand but returns false when Integer is on the left.
@@ -151,7 +151,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void DataFlowTransferStackPermutationsAndDynamicPacksWork()
+    public void Test_StackPermutationsAndPack()
     {
         IrBasicBlock b = new(0, 0, 50,
         [
@@ -221,7 +221,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void DataFlowEvaluationIntervalRangesAndBranchNarrowingWork()
+    public void Test_IntervalBranchNarrowing()
     {
         // Narrow arg0 to [2..10] and arg1 to [1..4], then exercise arithmetic/bitwise/comparison/null/SIZE evaluation.
         IrBasicBlock entry = new(0, 0, 3,
@@ -429,7 +429,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierExecutionAndExceptionFlowMalformedConstructsAreRejected()
+    public void Test_VerifierMalformedException()
     {
         static bool Rejects(IrFunction fn, string expectedSubstring)
             => IrStackVerifier.Verify(fn).Any(d => d.Message.Contains(expectedSubstring, StringComparison.Ordinal));
@@ -488,7 +488,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void PeepholeLeafInlinerAndDevirtualizerEdgeCasesWork()
+    public void Test_PeepholeInlineDevirtEdges()
     {
         // 1. Peepholes: NOT;NOT, eq+NOT, PUSHT/PUSHF+NOT, SWAP/DUP/OVER/TUCK/NIP, PUSH0+struct/map/NZ,
         //    constant binary arithmetic & comparisons, strength reductions, and Integer algebraic identities.
@@ -655,7 +655,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void ClosedWorldObjectVtableDevirtAndRemainingDataFlowBranchesWork()
+    public void Test_ObjectVtableDevirt()
     {
         // 1. Closed-world monomorphic C# virtual dispatch (instance + non-instance variants).
         IrBasicBlock instTargetB = new(0, 100, 102,
@@ -841,7 +841,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void ExceptionFlowUnresolvedEdgesAndSavedDepthIntersectionsWork()
+    public void Test_ExceptionSavedDepths()
     {
         static bool Rejects(IrFunction fn, string expected)
             => IrStackVerifier.Verify(fn).Any(d => d.Message.Contains(expected, StringComparison.Ordinal));
@@ -892,7 +892,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void ControlFlowSimplifierLicmAndOutlinerEdgeCasesWork()
+    public void Test_CfgLicmOutlinerEdges()
     {
         // 1. IrControlFlowSimplifier: DataFlow-proven JMPIF_L, same-target JMPIF_L, and same-target JMPLT_L.
         IrBasicBlock cf0 = new(0, 0, 5,
@@ -1025,7 +1025,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void InternalCallReturnKindPreservesRawNullArgumentsUnderNoInline()
+    public void Test_RawNullReturnInference()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -1103,7 +1103,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void EndToEndMonomorphicVirtualDispatchDevirtualizesSafely()
+    public void Test_MonomorphicVirtualDevirt()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -1168,5 +1168,472 @@ public partial class UnitTest_NeoIr
     {
         [System.ComponentModel.DisplayName("run")]
         public abstract BigInteger? Run(BigInteger x);
+    }
+
+    [TestMethod]
+    public void Test_GvnBufferConvertMutation()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.Numerics;
+
+            public class BufferSnapshotContract : SmartContract
+            {
+                public static bool CheckMutatedSnapshot(byte initial)
+                {
+                    byte[] buf = new byte[2];
+                    buf[0] = initial;
+                    ByteString before = (ByteString)buf;
+                    buf[0] ^= 0xFF;
+                    ByteString after = (ByteString)buf;
+                    return before == after;
+                }
+
+                public static bool CheckMemcpyMutatedSnapshot(byte initial, byte replacement)
+                {
+                    byte[] dst = new byte[2];
+                    dst[0] = initial;
+                    byte[] src = new byte[2];
+                    src[0] = replacement;
+                    ByteString before = (ByteString)dst;
+                    dst[0] = src[0];
+                    ByteString after = (ByteString)dst;
+                    return before == after;
+                }
+
+                public static bool CheckImmutableIntConvertGvn(BigInteger x)
+                {
+                    ByteString a = (ByteString)(object)x;
+                    ByteString b = (ByteString)(object)x;
+                    return a == b;
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.UseNeoIr = false;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(Source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(Source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+
+        // Direct IR-level test for MEMCPY invalidation in IrGvn (Buffer; CONVERT ByteString across MEMCPY).
+        IrFunction memcpyFn = BuildMemcpyConvertFunction();
+        IrFunctionDataFlow memcpyFlow = IrDataFlow.Analyze(memcpyFn);
+        IrDominatorTree domTree = memcpyFn.BuildDominatorTree();
+        IrLoopInfo loopInfo = memcpyFn.BuildLoopInfo();
+        (IrFunction gvnFn, IrOptimizationReport gvnReport) = IrGvn.Run(memcpyFn, memcpyFlow, domTree, loopInfo);
+        int convertCount = gvnFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Count(static i => i.OpCode == OpCode.CONVERT);
+        Assert.AreEqual(2, convertCount, "IrGvn must not CSE Buffer CONVERT ByteString across MEMCPY.");
+        Assert.AreEqual(0, gvnReport.InstructionsEliminated);
+
+        var (baseNef, baseManifest, _) = baseCtx.CreateResults();
+        var (irNef, irManifest, _) = irCtx.CreateResults();
+
+        var baseEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var baseContract = baseEngine.Deploy<BufferSnapshotContractProxy>(baseNef, baseManifest);
+        var irEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var irContract = irEngine.Deploy<BufferSnapshotContractProxy>(irNef, irManifest);
+
+        Assert.AreEqual(false, baseContract.CheckMutatedSnapshot(0x01));
+        Assert.AreEqual(false, irContract.CheckMutatedSnapshot(0x01));
+        Assert.AreEqual(false, baseContract.CheckMemcpyMutatedSnapshot(0x01, 0x99));
+        Assert.AreEqual(false, irContract.CheckMemcpyMutatedSnapshot(0x01, 0x99));
+        Assert.AreEqual(true, irContract.CheckImmutableIntConvertGvn(42));
+    }
+
+    private static IrFunction BuildMemcpyConvertFunction()
+    {
+        // INITSLOT 1, 2
+        // LDARG0; CONVERT ByteString; STLOC0
+        // LDARG0; PUSH0; LDARG1; PUSH0; PUSH1; MEMCPY
+        // LDARG0; CONVERT ByteString; LDLOC0; EQUAL; RET
+        byte[] bsOpnd = [(byte)StackItemType.ByteString];
+        List<IrInstruction> ins =
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.CONVERT, bsOpnd),
+            new(3, 6, OpCode.STLOC0),
+            new(4, 7, OpCode.LDARG0),
+            new(5, 8, OpCode.PUSH0),
+            new(6, 9, OpCode.LDARG1),
+            new(7, 10, OpCode.PUSH0),
+            new(8, 11, OpCode.PUSH1),
+            new(9, 12, OpCode.MEMCPY),
+            new(10, 13, OpCode.LDARG0),
+            new(11, 14, OpCode.CONVERT, bsOpnd),
+            new(12, 16, OpCode.LDLOC0),
+            new(13, 17, OpCode.EQUAL),
+            new(14, 18, OpCode.RET),
+        ];
+        IrBasicBlock block = new(0, 0, 19, ins, isEntryBlock: true);
+        return new IrFunction("Test.MemcpyConvert", IrFunctionKind.Ordinary, 0, true, 1, 2, 2, true, ContractParameterType.Boolean, [block]);
+    }
+
+    public abstract class BufferSnapshotContractProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("checkMutatedSnapshot")]
+        public abstract bool? CheckMutatedSnapshot(BigInteger initial);
+
+        [System.ComponentModel.DisplayName("checkMemcpyMutatedSnapshot")]
+        public abstract bool? CheckMemcpyMutatedSnapshot(BigInteger initial, BigInteger replacement);
+
+        [System.ComponentModel.DisplayName("checkImmutableIntConvertGvn")]
+        public abstract bool? CheckImmutableIntConvertGvn(BigInteger x);
+    }
+
+    [TestMethod]
+    public void Test_ChainedConvertRewrite()
+    {
+        // 1. Synthetic Buffer -> CONVERT ByteString -> CONVERT ByteString (must leave one CONVERT ByteString).
+        byte[] bsOpnd = [(byte)StackItemType.ByteString];
+        byte[] intOpnd = [(byte)StackItemType.Integer];
+        byte[] boolOpnd = [(byte)StackItemType.Boolean];
+
+        IrFunction bufDoubleConv = new(
+            "Test.BufDoubleConvert",
+            IrFunctionKind.Ordinary,
+            0,
+            true,
+            0,
+            2,
+            2,
+            true,
+            ContractParameterType.ByteArray,
+            [
+                new IrBasicBlock(0, 0, 10,
+                [
+                    new(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 }),
+                    new(1, 3, OpCode.LDARG0),
+                    new(2, 4, OpCode.LDARG1),
+                    new(3, 5, OpCode.CAT),
+                    new(4, 6, OpCode.CONVERT, bsOpnd),
+                    new(5, 8, OpCode.CONVERT, bsOpnd),
+                    new(6, 10, OpCode.RET),
+                ], isEntryBlock: true)
+            ]);
+        (IrFunction bufOut, _) = IrPriceGuidedRewriter.RewriteCheapest(bufDoubleConv, static f => f.AnalyzeDataFlow());
+        Assert.AreEqual(1, bufOut.BasicBlocks.SelectMany(static b => b.Instructions).Count(static i => i.OpCode == OpCode.CONVERT));
+        using (ExecutionEngine bufEngine = new())
+        {
+            bufEngine.LoadScript(AssembleLinearInstructions(bufOut.BasicBlocks[0].Instructions));
+            bufEngine.Push(new ByteString(new byte[] { 0x02 })); // arg1
+            bufEngine.Push(new ByteString(new byte[] { 0x01 })); // arg0
+            Assert.AreEqual(VMState.HALT, bufEngine.Execute());
+            Assert.AreEqual(StackItemType.ByteString, bufEngine.ResultStack.Pop().Type);
+        }
+
+        // 2. Synthetic Boolean -> CONVERT Integer -> CONVERT Integer must return StackItemType.Integer.
+        IrFunction boolIntDoubleConv = new(
+            "Test.BoolIntDoubleConvert",
+            IrFunctionKind.Ordinary,
+            0,
+            true,
+            0,
+            1,
+            1,
+            true,
+            ContractParameterType.Integer,
+            [
+                new IrBasicBlock(0, 0, 9,
+                [
+                    new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+                    new(1, 3, OpCode.LDARG0),
+                    new(2, 4, OpCode.CONVERT, boolOpnd),
+                    new(3, 6, OpCode.CONVERT, intOpnd),
+                    new(4, 8, OpCode.CONVERT, intOpnd),
+                    new(5, 10, OpCode.RET),
+                ], isEntryBlock: true)
+            ]);
+        (IrFunction boolIntOut, _) = IrPriceGuidedRewriter.RewriteCheapest(boolIntDoubleConv, static f => f.AnalyzeDataFlow());
+        using (ExecutionEngine boolIntEngine = new())
+        {
+            boolIntEngine.LoadScript(AssembleLinearInstructions(boolIntOut.BasicBlocks[0].Instructions));
+            boolIntEngine.Push(StackItem.True); // arg0
+            Assert.AreEqual(VMState.HALT, boolIntEngine.Execute());
+            StackItem intResult = boolIntEngine.ResultStack.Pop();
+            Assert.AreEqual(StackItemType.Integer, intResult.Type);
+            Assert.AreEqual(BigInteger.One, intResult.GetInteger());
+        }
+
+        // 3. Synthetic Boolean -> CONVERT Integer -> PUSH1 -> POW must not elide both CONVERT and POW.
+        IrFunction boolConvPow = new(
+            "Test.BoolConvertPow1",
+            IrFunctionKind.Ordinary,
+            0,
+            true,
+            0,
+            1,
+            1,
+            true,
+            ContractParameterType.Integer,
+            [
+                new IrBasicBlock(0, 0, 9,
+                [
+                    new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+                    new(1, 3, OpCode.LDARG0),
+                    new(2, 4, OpCode.CONVERT, boolOpnd),
+                    new(3, 6, OpCode.CONVERT, intOpnd),
+                    new(4, 8, OpCode.PUSH1),
+                    new(5, 9, OpCode.POW),
+                    new(6, 10, OpCode.RET),
+                ], isEntryBlock: true)
+            ]);
+        (IrFunction powOut, _) = IrPriceGuidedRewriter.RewriteCheapest(boolConvPow, static f => f.AnalyzeDataFlow());
+        using (ExecutionEngine powEngine = new())
+        {
+            powEngine.LoadScript(AssembleLinearInstructions(powOut.BasicBlocks[0].Instructions));
+            powEngine.Push(StackItem.True); // arg0
+            Assert.AreEqual(VMState.HALT, powEngine.Execute());
+            StackItem powResult = powEngine.ResultStack.Pop();
+            Assert.AreEqual(StackItemType.Integer, powResult.Type);
+            Assert.AreEqual(BigInteger.One, powResult.GetInteger());
+        }
+
+        // 4. Synthetic cross-block STLOC -> LDLOC -> CONVERT ByteString must preserve ByteString.
+        IrBasicBlock entry = new(0, 0, 9,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.LDARG1),
+            new(3, 5, OpCode.CAT),
+            new(4, 6, OpCode.CONVERT, bsOpnd),
+            new(5, 8, OpCode.STLOC0),
+            new(6, 9, OpCode.JMP, branchTargetOffset: 11),
+        ], isEntryBlock: true);
+        IrBasicBlock exit = new(1, 11, 15,
+        [
+            new(7, 11, OpCode.LDLOC0),
+            new(8, 12, OpCode.CONVERT, bsOpnd),
+            new(9, 14, OpCode.RET),
+        ]);
+        entry.AddEdge(new IrControlFlowEdge(exit.Id, IrEdgeKind.UnconditionalBranch));
+        IrFunction crossBlock = new(
+            "Test.CrossBlockDoubleConvert",
+            IrFunctionKind.Ordinary,
+            0,
+            true,
+            1,
+            2,
+            2,
+            true,
+            ContractParameterType.ByteArray,
+            [entry, exit]);
+        (IrFunction cbOut, _) = IrPriceGuidedRewriter.RewriteCheapest(crossBlock, static f => f.AnalyzeDataFlow());
+        Assert.AreEqual(1, cbOut.BasicBlocks.SelectMany(static b => b.Instructions).Count(static i => i.OpCode == OpCode.CONVERT));
+
+        // 5. End-to-end contract with inlined CAT -> CONVERT ByteString stored as Map key and compared with ==.
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class DoubleConvertContract : SmartContract
+            {
+                private static ByteString ConcatBytes(ByteString a, ByteString b) => (ByteString)(a + b);
+
+                public static bool CheckMapKey(ByteString a, ByteString b)
+                {
+                    ByteString key = (ByteString)ConcatBytes(a, b);
+                    Map<ByteString, BigInteger> map = new();
+                    map[key] = 7;
+                    return map.HasKey(key) && key == (ByteString)(a + b);
+                }
+
+                public static object CheckBoolToInt(bool flag)
+                {
+                    BigInteger n = flag ? 1 : 0;
+                    return n;
+                }
+            }
+            """;
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(Source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+
+        var irEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var (irNef, irManifest, _) = irCtx.CreateResults();
+        var irContract = irEngine.Deploy<DoubleConvertProxy>(irNef, irManifest);
+        Assert.AreEqual(true, irContract.CheckMapKey("ab"u8.ToArray(), "cd"u8.ToArray()));
+        StackItem? boolToIntRes = irContract.CheckBoolToInt(true) as StackItem;
+        Assert.IsNotNull(boolToIntRes);
+        Assert.AreEqual(StackItemType.Integer, boolToIntRes.Type);
+        Assert.AreEqual(BigInteger.One, boolToIntRes.GetInteger());
+    }
+
+    public abstract class DoubleConvertProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("checkMapKey")]
+        public abstract bool? CheckMapKey(byte[] a, byte[] b);
+
+        [System.ComponentModel.DisplayName("checkBoolToInt")]
+        public abstract object? CheckBoolToInt(bool flag);
+    }
+
+    [TestMethod]
+    public void Test_DevirtDowncastAndForgery()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public struct PlainPair
+            {
+                public BigInteger A;
+            }
+
+            public class DowncastBase
+            {
+                public BigInteger Tag = 1;
+                public virtual BigInteger GetValue() => Tag;
+            }
+
+            public class DowncastDerived : DowncastBase
+            {
+                public virtual BigInteger OnlyInDerived() => Tag + 100;
+            }
+
+            public class ForgedVault
+            {
+                public BigInteger Balance = 42;
+                public virtual BigInteger GetBalance() => Balance;
+            }
+
+            public class DevirtSecurityContract : SmartContract
+            {
+                private static object MakeBase() => new DowncastBase();
+                private static object MakeDerived() => new DowncastDerived();
+                private static object MakePlain() => new PlainPair { A = 9 };
+                private static object MakeVault() => new ForgedVault();
+
+                public static BigInteger RunDowncast(int kind)
+                {
+                    object obj = kind switch
+                    {
+                        0 => MakeBase(),
+                        1 => MakeDerived(),
+                        _ => MakePlain(),
+                    };
+                    return ((DowncastDerived)obj).OnlyInDerived();
+                }
+
+                public static BigInteger ReadVault(object arg)
+                {
+                    return ((ForgedVault)arg).GetBalance();
+                }
+
+                public static BigInteger RealVaultBalance() => ((ForgedVault)MakeVault()).GetBalance();
+            }
+            """;
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(Source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+
+        var (irNef, irManifest, _) = irCtx.CreateResults();
+        var engine = new Neo.SmartContract.Testing.TestEngine(true);
+        var contract = engine.Deploy<DevirtSecurityProxy>(irNef, irManifest);
+
+        Assert.AreEqual(new BigInteger(101), contract.RunDowncast(1));
+        Assert.AreEqual(new BigInteger(42), contract.RealVaultBalance());
+
+        // Base instance (vtable len 1) downcast to Derived calling OnlyInDerived() (idx 1) must FAULT.
+        Assert.ThrowsExactly<Neo.SmartContract.Testing.Exceptions.TestException>(() => contract.RunDowncast(0));
+        // Boxed value struct passed to `obj is DowncastDerived` must FAULT rather than invoking OnlyInDerived().
+        Assert.ThrowsExactly<Neo.SmartContract.Testing.Exceptions.TestException>(() => contract.RunDowncast(2));
+
+        // External forged Struct { 777 } passed to public ReadVault(object) must FAULT instead of returning 777.
+        using ScriptBuilder forgedCall = new();
+        forgedCall.EmitPush(777);
+        forgedCall.EmitPush(1);
+        forgedCall.Emit(OpCode.PACKSTRUCT);
+        forgedCall.EmitPush(1);
+        forgedCall.Emit(OpCode.PACK);
+        forgedCall.EmitPush((byte)CallFlags.All);
+        forgedCall.EmitPush("readVault");
+        forgedCall.EmitPush(contract.Hash.GetSpan().ToArray());
+        forgedCall.EmitSysCall(ApplicationEngine.System_Contract_Call);
+        Assert.ThrowsExactly<Neo.SmartContract.Testing.Exceptions.TestException>(
+            () => engine.Execute(new Script(forgedCall.ToArray())));
+    }
+
+    public abstract class DevirtSecurityProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("runDowncast")]
+        public abstract BigInteger? RunDowncast(BigInteger kind);
+
+        [System.ComponentModel.DisplayName("realVaultBalance")]
+        public abstract BigInteger? RealVaultBalance();
+    }
+
+    [TestMethod]
+    public void Test_ConditionalEmptyVoidCall()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+
+            public class EmptyVoidTarget
+            {
+                public void VoidMethod() { }
+            }
+
+            public class EmptyVoidContract : SmartContract
+            {
+                public static int CallConditional(bool isNull)
+                {
+                    EmptyVoidTarget? target = isNull ? null : new EmptyVoidTarget();
+                    target?.VoidMethod();
+                    return 7;
+                }
+            }
+            """;
+
+        CompilationOptions options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.Basic;
+        options.VerifyIr = true;
+        options.OptimizeIr = false;
+        CompilationContext ctx = TestHelper.CompileSingleContract(Source, options);
+        Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+        Assert.IsFalse(ctx.Diagnostics.Any(static d => d.Id == "NC5002"));
+
+        var (nef, manifest, debugInfo) = ctx.CreateResults();
+        var methodRange = ((Neo.Json.JArray)debugInfo["methods"]!)
+            .OfType<Neo.Json.JObject>()
+            .Single(static m => m["name"]!.AsString().EndsWith(",CallConditional", StringComparison.Ordinal))["range"]!
+            .AsString().Split('-');
+        int startIp = int.Parse(methodRange[0]);
+        int endIp = int.Parse(methodRange[1]);
+        Script script = new(nef.Script);
+        int ip = startIp;
+        while (ip <= endIp && ip < script.Length)
+        {
+            VM.Instruction ins = script.GetInstruction(ip);
+            Assert.IsFalse(ins.OpCode is OpCode.CALL or OpCode.CALL_L,
+                "Empty void instance method call should be dropped directly without emitting CALL.");
+            ip += ins.Size;
+        }
+        var engine = new Neo.SmartContract.Testing.TestEngine(true);
+        var contract = engine.Deploy<EmptyVoidProxy>(nef, manifest);
+        Assert.AreEqual(new BigInteger(7), contract.CallConditional(true));
+        Assert.AreEqual(new BigInteger(7), contract.CallConditional(false));
+    }
+
+    public abstract class EmptyVoidProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("callConditional")]
+        public abstract BigInteger? CallConditional(bool isNull);
     }
 }

@@ -90,7 +90,7 @@ public static partial class IrDataFlow
         return (BigInteger.One << (int)bitLen) - BigInteger.One;
     }
 
-    internal static bool? TryEvaluateRelationalComparison(OpCode op, IrIntRange left, IrIntRange right) => op switch
+    internal static bool? TryEvalComparison(OpCode op, IrIntRange left, IrIntRange right) => op switch
     {
         OpCode.NUMEQUAL or OpCode.EQUAL or OpCode.JMPEQ or OpCode.JMPEQ_L =>
             left.IsConstant && right.IsConstant && left.Min == right.Min ? true :

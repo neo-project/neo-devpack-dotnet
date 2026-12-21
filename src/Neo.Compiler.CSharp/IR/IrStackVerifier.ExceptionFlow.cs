@@ -262,7 +262,7 @@ public static partial class IrStackVerifier
                 return;
             }
         }
-        else if (!IrOpStackEffect.TerminatesSequentialFallThrough(term.OpCode))
+        else if (!IrOpStackEffect.TerminatesFallThrough(term.OpCode))
         {
             if (!block.OutgoingEdges.Any(static e => e.Kind == IrEdgeKind.FallThrough))
             {

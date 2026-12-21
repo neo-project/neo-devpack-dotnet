@@ -29,7 +29,7 @@ internal static class IrInliner
     private const int MaxMultiBlockSingleCallerBlocks = 12;
     private const int MaxCombinedCallerLocals = 48;
 
-    public static (IrModule Module, IrOptimizationReport Report) InlineMultiBlockPrivateHelpers(IrModule module)
+    public static (IrModule Module, IrOptimizationReport Report) Inline(IrModule module)
     {
         IrCallGraph callGraph = module.BuildCallGraph();
 
@@ -70,7 +70,7 @@ internal static class IrInliner
                 continue;
             }
 
-            if (IsEligibleForMultiBlockInline(candidate, out ulong entryLiveMask))
+            if (CanInline(candidate, out ulong entryLiveMask))
             {
                 eligibleCallees.Add(candidate);
                 calleeEntryLiveLocals[candidate] = entryLiveMask;
@@ -120,7 +120,7 @@ internal static class IrInliner
                     }
 
                     IrFunction callee = currentVersion[origCallee];
-                    if (!IsEligibleForMultiBlockInline(callee, out ulong entryLiveMask))
+                    if (!CanInline(callee, out ulong entryLiveMask))
                         continue;
 
                     int neededSlots = callee.ParameterSlotCount + callee.LocalSlotCount;
@@ -373,7 +373,7 @@ internal static class IrInliner
         return false;
     }
 
-    private static bool IsEligibleForMultiBlockInline(IrFunction callee, out ulong entryLiveLocals)
+    private static bool CanInline(IrFunction callee, out ulong entryLiveLocals)
     {
         entryLiveLocals = 0UL;
         if (callee.EntryStackDepth != callee.ParameterSlotCount ||

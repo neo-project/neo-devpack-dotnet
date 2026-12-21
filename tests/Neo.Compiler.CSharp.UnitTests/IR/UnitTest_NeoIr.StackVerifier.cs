@@ -32,7 +32,7 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
-    public void StackVerifierSkipsDeadEndTryResumeWhenFinallyUnconditionallyThrows()
+    public void Test_VerifierThrowingFinally()
     {
         // TRY (no catch, finally=bb2); bb1: ENDTRY -> bb3; bb2 (finally): PUSH1; THROW; bb3 (unreachable): RET (missing return value if reachable!)
         var bb0 = new IrBasicBlock(0, 0, 0,
@@ -74,7 +74,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierDetectsEvaluationStackUnderflow()
+    public void Test_VerifierStackUnderflow()
     {
         var block = new IrBasicBlock(
             id: 0,
@@ -107,7 +107,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierDetectsInconsistentJoinStackDepth()
+    public void Test_VerifierJoinDepthMismatch()
     {
         var bb0 = new IrBasicBlock(0, 0, 1,
         [
@@ -147,7 +147,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierDetectsOutOfBoundsSlotsAndReturnArityMismatch()
+    public void Test_VerifierSlotAndReturnArity()
     {
         var block = new IrBasicBlock(
             id: 0,
@@ -183,7 +183,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierDetectsNonZeroFinallyNetStackDelta()
+    public void Test_VerifierFinallyStackDelta()
     {
         var bb0 = new IrBasicBlock(0, 0, 0,
         [
@@ -226,7 +226,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void ComplexLanguageFeaturesProduceZeroIrStackDiagnostics()
+    public void Test_VerifyLanguageFeatures()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.VerifyIr = true;
@@ -290,7 +290,7 @@ public partial class UnitTest_NeoIr
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
-    public void RealWorldFrameworkConstructsProduceZeroIrStackDiagnostics(CompilationOptions.OptimizationType optimization)
+    public void Test_VerifyFrameworkConstructs(CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
@@ -386,7 +386,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void Nep17TokenProducesZeroIrStackDiagnostics()
+    public void Test_VerifyNep17Contract()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.VerifyIr = true;
@@ -418,7 +418,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierClearsDynamicPermutationConstantsAndDetectsEdgeCases()
+    public void Test_VerifierDynamicStackEdges()
     {
         // 1. Non-constant ROLL/REVERSEN must wipe stale stack constants (no false-positive PACK underflow).
         var rollPackBlock = new IrBasicBlock(0, 0, 10,
@@ -574,7 +574,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void FixedStackBalanceCodegenVerifiesAndRunsCleanlyUnderNeoIr()
+    public void Test_VerifyStackBalanceFixes()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -648,7 +648,7 @@ public partial class UnitTest_NeoIr
 
 
     [TestMethod]
-    public void StackVerifierPropagatesExactSourceLocationsAndCoversInvalidForms()
+    public void Test_VerifierSourceLocations()
     {
         Location fakeLoc = Location.Create("FakeContract.cs", new TextSpan(10, 5), new LinePositionSpan(new LinePosition(3, 4), new LinePosition(3, 9)));
         LocationInformation locInfo = new(fakeLoc, null);
@@ -758,7 +758,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void StackVerifierHardenedInvariantsCatchInvalidConstructs()
+    public void Test_VerifierInvalidConstructs()
     {
         // 1. Finally restoring to function-entry absolute DEPTH and reaching ENDFINALLY -> rejected.
         IrBasicBlock absB0 = new(0, 0, 5,
@@ -910,7 +910,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void HardenedDataFlowVerifierAndDirectVtableEdgeCases()
+    public void Test_VerifierAndDirectVtable()
     {
         // 1. CONVERT, NOT, NZ, ISTYPE, PICKITEM, WITHIN, MUL/DIV/MOD/AND ranges & relational comparisons.
         IrBasicBlock evalBlock = new(0, 0, 40,
@@ -973,16 +973,16 @@ public partial class UnitTest_NeoIr
         Assert.AreEqual((BigInteger)0x42, evalFlow.GetProducedValues(evalBlock.Instructions[15])[0].IntConstant);
         Assert.IsTrue(evalFlow.GetProducedValues(evalBlock.Instructions[30])[0].Predicate?.Kind == IrBranchPredicateKind.IsNotType);
         Assert.AreEqual(new IrIntRange(BigInteger.Zero, new BigInteger(255)), evalFlow.GetProducedValues(evalBlock.Instructions[34])[0].IntRange);
-        Assert.AreEqual(true, IrDataFlow.TryEvaluateRelationalComparison(OpCode.LT, new IrIntRange(0, 2), new IrIntRange(3, 5)));
-        Assert.AreEqual(false, IrDataFlow.TryEvaluateRelationalComparison(OpCode.LT, new IrIntRange(5, 8), new IrIntRange(2, 5)));
-        Assert.AreEqual(true, IrDataFlow.TryEvaluateRelationalComparison(OpCode.LE, new IrIntRange(0, 3), new IrIntRange(3, 5)));
-        Assert.AreEqual(false, IrDataFlow.TryEvaluateRelationalComparison(OpCode.LE, new IrIntRange(6, 8), new IrIntRange(2, 5)));
-        Assert.AreEqual(true, IrDataFlow.TryEvaluateRelationalComparison(OpCode.GT, new IrIntRange(6, 8), new IrIntRange(2, 5)));
-        Assert.AreEqual(false, IrDataFlow.TryEvaluateRelationalComparison(OpCode.GT, new IrIntRange(0, 3), new IrIntRange(3, 5)));
-        Assert.AreEqual(true, IrDataFlow.TryEvaluateRelationalComparison(OpCode.GE, new IrIntRange(5, 8), new IrIntRange(2, 5)));
-        Assert.AreEqual(false, IrDataFlow.TryEvaluateRelationalComparison(OpCode.GE, new IrIntRange(0, 2), new IrIntRange(3, 5)));
-        Assert.AreEqual(false, IrDataFlow.TryEvaluateRelationalComparison(OpCode.NUMEQUAL, new IrIntRange(0, 2), new IrIntRange(3, 5)));
-        Assert.AreEqual(true, IrDataFlow.TryEvaluateRelationalComparison(OpCode.NUMNOTEQUAL, new IrIntRange(0, 2), new IrIntRange(3, 5)));
+        Assert.AreEqual(true, IrDataFlow.TryEvalComparison(OpCode.LT, new IrIntRange(0, 2), new IrIntRange(3, 5)));
+        Assert.AreEqual(false, IrDataFlow.TryEvalComparison(OpCode.LT, new IrIntRange(5, 8), new IrIntRange(2, 5)));
+        Assert.AreEqual(true, IrDataFlow.TryEvalComparison(OpCode.LE, new IrIntRange(0, 3), new IrIntRange(3, 5)));
+        Assert.AreEqual(false, IrDataFlow.TryEvalComparison(OpCode.LE, new IrIntRange(6, 8), new IrIntRange(2, 5)));
+        Assert.AreEqual(true, IrDataFlow.TryEvalComparison(OpCode.GT, new IrIntRange(6, 8), new IrIntRange(2, 5)));
+        Assert.AreEqual(false, IrDataFlow.TryEvalComparison(OpCode.GT, new IrIntRange(0, 3), new IrIntRange(3, 5)));
+        Assert.AreEqual(true, IrDataFlow.TryEvalComparison(OpCode.GE, new IrIntRange(5, 8), new IrIntRange(2, 5)));
+        Assert.AreEqual(false, IrDataFlow.TryEvalComparison(OpCode.GE, new IrIntRange(0, 2), new IrIntRange(3, 5)));
+        Assert.AreEqual(false, IrDataFlow.TryEvalComparison(OpCode.NUMEQUAL, new IrIntRange(0, 2), new IrIntRange(3, 5)));
+        Assert.AreEqual(true, IrDataFlow.TryEvalComparison(OpCode.NUMNOTEQUAL, new IrIntRange(0, 2), new IrIntRange(3, 5)));
 
         // 2. ENDFINALLY with unclosed inner TRY + non-zero stack delta + direct jump into finally entry.
         IrBasicBlock ut0 = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, secondaryBranchTargetOffset: 10)], isEntryBlock: true);

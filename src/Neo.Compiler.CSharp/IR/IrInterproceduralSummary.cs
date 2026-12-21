@@ -25,7 +25,7 @@ namespace Neo.Compiler.IR;
 /// </summary>
 internal static class IrInterproceduralSummary
 {
-    public static (IrModule Module, Dictionary<IrFunction, IrSlotValue[]> SeedArgs) ComputeInterproceduralSummaries(IrModule module)
+    public static (IrModule Module, Dictionary<IrFunction, IrSlotValue[]> SeedArgs) Compute(IrModule module)
     {
         IrCallGraph callGraph = module.BuildCallGraph();
 

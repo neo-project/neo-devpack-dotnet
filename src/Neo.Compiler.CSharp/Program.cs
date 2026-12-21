@@ -181,10 +181,7 @@ namespace Neo.Compiler
                     Nullable = parseResult.GetValue(nullableOption),
                     Checked = parseResult.GetValue(checkedOption),
                     Assembly = parseResult.GetValue(assemblyOption),
-                    UseNeoIr = parseResult.GetValue(neoIrOption),
                     EmitIr = parseResult.GetValue(irOption),
-                    VerifyIr = parseResult.GetValue(verifyIrOption),
-                    OptimizeIr = parseResult.GetValue(optimizeIrOption),
                     CompareIr = parseResult.GetValue(compareIrOption),
                     GenerateArtifacts = parseResult.GetValue(generateArtifactsOption),
                     SecurityAnalysis = parseResult.GetValue(securityAnalysisOption),
@@ -198,6 +195,12 @@ namespace Neo.Compiler
                     Debug = parseResult.GetValue(debugOption),
                     RunAnalyzers = true
                 };
+                if (parseResult.GetResult(neoIrOption) is { Implicit: false })
+                    options.UseNeoIr = parseResult.GetValue(neoIrOption);
+                if (parseResult.GetResult(verifyIrOption) is { Implicit: false })
+                    options.VerifyIr = parseResult.GetValue(verifyIrOption);
+                if (parseResult.GetResult(optimizeIrOption) is { Implicit: false })
+                    options.OptimizeIr = parseResult.GetValue(optimizeIrOption);
                 int result;
                 try
                 {

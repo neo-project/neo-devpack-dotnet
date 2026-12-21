@@ -81,7 +81,7 @@ public static class IrOptimizer
         // and remove empty _initialize when all static slots are eliminated.
         if (hasExplicitRoots)
         {
-            (workingModule, IrOptimizationReport staticPropReport) = IrStaticFieldOptimizer.PropagateReadOnlyStaticFields(workingModule);
+            (workingModule, IrOptimizationReport staticPropReport) = IrStaticFieldOptimizer.PropagateReadOnlyFields(workingModule);
             totalReport += staticPropReport;
             workingFunctions = workingModule.Functions;
         }
@@ -98,7 +98,7 @@ public static class IrOptimizer
         {
             (workingModule, IrOptimizationReport inlineReport) = IrLeafInliner.InlineLeafFunctions(workingModule);
             totalReport += inlineReport;
-            (workingModule, IrOptimizationReport multiInlineReport) = IrInliner.InlineMultiBlockPrivateHelpers(workingModule);
+            (workingModule, IrOptimizationReport multiInlineReport) = IrInliner.Inline(workingModule);
             totalReport += multiInlineReport;
             workingFunctions = workingModule.Functions;
         }
@@ -107,7 +107,7 @@ public static class IrOptimizer
         Dictionary<IrFunction, IrSlotValue[]>? seedArgsByFunction = null;
         if (hasExplicitRoots)
         {
-            (workingModule, seedArgsByFunction) = IrInterproceduralSummary.ComputeInterproceduralSummaries(workingModule);
+            (workingModule, seedArgsByFunction) = IrInterproceduralSummary.Compute(workingModule);
             workingFunctions = workingModule.Functions;
         }
 
@@ -122,13 +122,13 @@ public static class IrOptimizer
                 {
                     (workingModule, IrOptimizationReport postDevirtLeaf) = IrLeafInliner.InlineLeafFunctions(workingModule);
                     totalReport += postDevirtLeaf;
-                    (workingModule, IrOptimizationReport postDevirtMulti) = IrInliner.InlineMultiBlockPrivateHelpers(workingModule);
+                    (workingModule, IrOptimizationReport postDevirtMulti) = IrInliner.Inline(workingModule);
                     totalReport += postDevirtMulti;
                 }
                 workingFunctions = workingModule.Functions;
                 if (hasExplicitRoots)
                 {
-                    (workingModule, seedArgsByFunction) = IrInterproceduralSummary.ComputeInterproceduralSummaries(workingModule);
+                    (workingModule, seedArgsByFunction) = IrInterproceduralSummary.Compute(workingModule);
                     workingFunctions = workingModule.Functions;
                 }
             }
@@ -272,7 +272,7 @@ public static class IrOptimizer
             readOnlyStaticSlots: null);
         if (!ReferenceEquals(optimized, function))
         {
-            int baselineStaticSlots = InferBaselineStaticSlotCount(function);
+            int baselineStaticSlots = InferStaticSlotCount(function);
             if (IrStackVerifier.Verify(optimized, baselineStaticSlots).Count > 0)
                 return (function, new IrOptimizationReport(0, 0, 0, 0, 0, 0, 0, 0, 0, RolledBackOnVerificationFailure: true));
         }
@@ -342,7 +342,7 @@ public static class IrOptimizer
         return (current, total);
     }
 
-    private static int InferBaselineStaticSlotCount(IrFunction function)
+    private static int InferStaticSlotCount(IrFunction function)
     {
         int count = 0;
         foreach (IrBasicBlock block in function.BasicBlocks)
@@ -523,7 +523,7 @@ public static class IrOptimizer
             if (mb.FallThroughBlockId is int ftId &&
                 (i + 1 >= mutableBlocks.Count || mutableBlocks[i + 1].Id != ftId) &&
                 mb.Instructions.Count > 0 &&
-                !IrOpStackEffect.TerminatesSequentialFallThrough(mb.Instructions[^1].OpCode) &&
+                !IrOpStackEffect.TerminatesFallThrough(mb.Instructions[^1].OpCode) &&
                 !IrOpStackEffect.IsConditionalBranch(mb.Instructions[^1].OpCode) &&
                 !IrOpStackEffect.IsTry(mb.Instructions[^1].OpCode))
             {

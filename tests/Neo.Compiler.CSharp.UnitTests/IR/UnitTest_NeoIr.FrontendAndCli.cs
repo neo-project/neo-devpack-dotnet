@@ -105,11 +105,12 @@ public partial class UnitTest_NeoIr
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
-    public void CompiledContractProducesVerifiedTypedIrModule(CompilationOptions.OptimizationType optimization)
+    public void Test_BuildVerifiedIrModule(CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
         options.VerifyIr = true;
+        options.OptimizeIr = false;
         var context = TestHelper.CompileSingleContract(RichContractSource, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
 
@@ -155,7 +156,7 @@ public partial class UnitTest_NeoIr
 
 
     [TestMethod]
-    public void IrLowererRoundTripsComplexContractWithExtendedDebugInfo()
+    public void Test_LowererDebugRoundTrip()
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Debug = CompilationOptions.DebugType.Extended;
@@ -185,7 +186,7 @@ public partial class UnitTest_NeoIr
     [DataRow(CompilationOptions.OptimizationType.None, true)]
     [DataRow(CompilationOptions.OptimizationType.Basic, false)]
     [DataRow(CompilationOptions.OptimizationType.All, false)]
-    public void IrPipelineComposesAcrossAllCompilerOptimizationLevels(
+    public void Test_PipelineOptimizationLevels(
         CompilationOptions.OptimizationType optLevel,
         bool noInline)
     {
@@ -211,7 +212,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void CliIrVerifyAndOptimizeFlagsEmitVerifiedIrArtifact()
+    public void Test_CliIrFlags()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"neo-ir-cli-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -247,7 +248,7 @@ public partial class UnitTest_NeoIr
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
-    public void IteratorValueAndCurrentSignersVerifyAndExecuteCleanly(CompilationOptions.OptimizationType optimization)
+    public void Test_IteratorAndSigners(CompilationOptions.OptimizationType optimization)
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -296,7 +297,7 @@ public partial class UnitTest_NeoIr
 
 
     [TestMethod]
-    public void OneClickNeoIrSwitchAndComparisonReportWorkAcrossApiAndCli()
+    public void Test_OneClickSwitchAndCompare()
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -385,7 +386,7 @@ public partial class UnitTest_NeoIr
 
 
     [TestMethod]
-    public void ComparisonReporterStaticGasAndCliCompareIrEndToEnd()
+    public void Test_ComparisonReporter()
     {
         // 1. Empty summary formatting.
         using StringWriter emptyOut = new();
@@ -470,6 +471,48 @@ public partial class UnitTest_NeoIr
         {
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Test_ExplicitOptionOverridesEnv()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class EnvOverrideContract : SmartContract
+            {
+                public static BigInteger Add(BigInteger a, BigInteger b) => a + b;
+            }
+            """;
+
+        string? previous = Environment.GetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable);
+        Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, "1");
+        try
+        {
+            CompilationOptions unset = new();
+            Assert.IsTrue(unset.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(unset.IsNeoIrVerificationEnabled);
+
+            CompilationOptions optOff = TestHelper.CreateDefaultOptions();
+            optOff.OptimizeIr = false;
+            Assert.IsFalse(optOff.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(optOff.IsNeoIrVerificationEnabled);
+
+            CompilationContext ctxOff = TestHelper.CompileSingleContract(Source, optOff);
+            Assert.IsTrue(ctxOff.Success, string.Join(Environment.NewLine, ctxOff.Diagnostics));
+            string optTag = ctxOff.CreateManifest().Extra?["nef"]?["optimization"]?.AsString() ?? string.Empty;
+            Assert.IsFalse(optTag.Contains("NeoIr", StringComparison.Ordinal),
+                $"Explicit OptimizeIr=false must not emit NeoIr optimization tag (got '{optTag}').");
+
+            CompilationOptions useOff = new() { UseNeoIr = false };
+            Assert.IsFalse(useOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(useOff.IsNeoIrVerificationEnabled);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, previous);
         }
     }
 
