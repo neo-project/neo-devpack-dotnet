@@ -1027,6 +1027,143 @@ public class Contract : SmartContract
             CollectionAssert.Contains(bcResult.vulnerableMethodNames.ToArray(), "convertIntUnknownBypass");
         }
 
+        [TestMethod]
+        public void Test_MissingCheckWitness_DistinguishesExceptionalAndNormalEndFinally()
+        {
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Services;
+using System;
+
+public class Contract : SmartContract
+{
+    public static void GuardedThrowInTryFinallySafe(UInt160 owner)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        finally
+        {
+            Runtime.Log(""cleanup"");
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+    }
+
+    public static void GuardedThrowWithNestedFinallySafe(UInt160 owner)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        finally
+        {
+            try
+            {
+                Runtime.Log(""inner"");
+            }
+            finally
+            {
+                Runtime.Log(""inner-cleanup"");
+            }
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+    }
+
+    public static void GuardedThrowWithWriteAfterNestedFinallyVulnerable(UInt160 owner)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        finally
+        {
+            try
+            {
+                Runtime.Log(""inner"");
+            }
+            finally
+            {
+                Runtime.Log(""inner-cleanup"");
+            }
+
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+        }
+    }
+
+    public static void PartialGuardTryFinallyVulnerable(UInt160 owner, bool enforce)
+    {
+        try
+        {
+            if (enforce)
+            {
+                if (!Runtime.CheckWitness(owner))
+                    throw new Exception();
+            }
+        }
+        finally
+        {
+            Runtime.Log(""cleanup"");
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+    }
+
+    public static void TryCatchRethrowWithFinallySafe(UInt160 owner)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        catch
+        {
+            Runtime.Log(""catch"");
+            throw;
+        }
+        finally
+        {
+            Runtime.Log(""finally"");
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x05 }, 1);
+    }
+
+    public static void TryCatchSwallowWithFinallyVulnerable(UInt160 owner)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                throw new Exception();
+        }
+        catch
+        {
+            Runtime.Log(""catch"");
+        }
+        finally
+        {
+            Runtime.Log(""finally"");
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x06 }, 1);
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "guardedThrowInTryFinallySafe");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "guardedThrowWithNestedFinallySafe");
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "tryCatchRethrowWithFinallySafe");
+
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "guardedThrowWithWriteAfterNestedFinallyVulnerable");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "partialGuardTryFinallyVulnerable");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "tryCatchSwallowWithFinallyVulnerable");
+        }
+
         private static MethodToken LifecycleToken(string method, CallFlags flags)
         {
             return new MethodToken
