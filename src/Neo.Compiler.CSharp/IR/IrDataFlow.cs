@@ -33,6 +33,7 @@ public static partial class IrDataFlow
         public ImmutableDictionary<int, int> SavedDepths = ImmutableDictionary<int, int>.Empty;
         public int[]? PhiValueIds;
         public List<int>[]? PhiIncomingValueIds;
+        public HashSet<int>? DynamicEscapedValueIds;
         public bool IsDynamicDepth;
         public int MergeCount;
     }
@@ -373,6 +374,18 @@ public static partial class IrDataFlow
         HashSet<int> phiUsedValueIds = [];
         foreach (var (blockId, state) in blockStates)
         {
+            if (state.DynamicEscapedValueIds is not null)
+                phiUsedValueIds.UnionWith(state.DynamicEscapedValueIds);
+
+            if (state.PhiIncomingValueIds is not null)
+            {
+                foreach (List<int>? incList in state.PhiIncomingValueIds)
+                {
+                    if (incList is not null)
+                        phiUsedValueIds.UnionWith(incList);
+                }
+            }
+
             if (state.PhiValueIds is null || state.IsDynamicDepth)
                 continue;
 
@@ -408,7 +421,8 @@ public static partial class IrDataFlow
                         useList = [];
                         usesByValueId[val.Id] = useList;
                     }
-                    useList.Add(instruction);
+                    if (useList.Count == 0 || !ReferenceEquals(useList[^1], instruction))
+                        useList.Add(instruction);
                 }
             }
         }

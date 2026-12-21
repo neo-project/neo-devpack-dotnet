@@ -9,9 +9,11 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.SmartContract;
 using Neo.VM;
 using Neo.VM.Types;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
@@ -343,6 +345,7 @@ public static partial class IrDataFlow
         // Calls and variable-count operations
         if (op is OpCode.CALL or OpCode.CALL_L or OpCode.CALLT or OpCode.SYSCALL or OpCode.CALLA)
         {
+            bool invalidatesReceiverProvenance = op == OpCode.CALLT || (op == OpCode.SYSCALL && IsExternalExecutionSyscall(instruction));
             if (instruction.CallSignature is { } sig)
             {
                 int popCount = op == OpCode.CALLA ? 1 + sig.ArgumentCount : sig.ArgumentCount;
@@ -369,6 +372,10 @@ public static partial class IrDataFlow
                 consumedMap[defIdx] = consumed;
                 producedMap[defIdx] = [];
             }
+
+            if (invalidatesReceiverProvenance)
+                ClearObjectVtableProvenance(stack, locals, args);
+
             return;
         }
 
@@ -599,6 +606,37 @@ public static partial class IrDataFlow
             }
         }
         return result;
+    }
+
+    internal static bool IsExternalExecutionSyscall(IrInstruction ins)
+    {
+        if (ins.InteropMethodName is "System.Contract.Call" or "System.Runtime.LoadScript")
+            return true;
+        if (ins.Operand.Length < 4)
+            return true;
+        uint hash = BinaryPrimitives.ReadUInt32LittleEndian(ins.Operand.Span);
+        return hash == ApplicationEngine.System_Contract_Call.Hash ||
+               hash == ApplicationEngine.System_Runtime_LoadScript.Hash ||
+               !ApplicationEngine.Services.ContainsKey(hash);
+    }
+
+    private static void ClearObjectVtableProvenance(List<IrStackValue> stack, IrSlotValue[] locals, IrSlotValue[] args)
+    {
+        for (int i = 0; i < stack.Count; i++)
+        {
+            if (stack[i].ObjectVtableSlotsMask != 0)
+                stack[i] = stack[i] with { ObjectVtableSlotsMask = 0 };
+        }
+        for (int i = 0; i < locals.Length; i++)
+        {
+            if (locals[i].ObjectVtableSlotsMask != 0)
+                locals[i] = locals[i] with { ObjectVtableSlotsMask = 0 };
+        }
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].ObjectVtableSlotsMask != 0)
+                args[i] = args[i] with { ObjectVtableSlotsMask = 0 };
+        }
     }
 
 }

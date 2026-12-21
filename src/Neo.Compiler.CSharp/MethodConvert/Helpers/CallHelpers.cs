@@ -227,13 +227,20 @@ internal partial class MethodConvert
             if (NeedInstanceConstructor(symbol)
                 && convert != null
                 && convert.Instructions.Count >= 2
-                && (symbol.MethodKind == MethodKind.Constructor || (symbol.ReturnsVoid && !hasReceiverSideEffects)))
+                && (symbol.MethodKind == MethodKind.Constructor || (symbol.ReturnsVoid && arguments.Length == 0)))
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless constructors or empty void instance methods
+                {
+                    if (symbol.MethodKind == MethodKind.Constructor || IsNonFaultingReceiver(model, instanceExpression))
+                        return;  // Do not call meaningless constructors or empty void instance methods on safe receivers
+
+                    ConvertInstanceExpression(model, instanceExpression);
+                    Drop();
+                    return;
+                }
             }
 
             // Fix the receiver before argument evaluation: an argument can replace it,
@@ -268,6 +275,13 @@ internal partial class MethodConvert
             PopOutStaticFieldSyncScope();
         }
     }
+
+    private static bool IsNonFaultingReceiver(SemanticModel model, ExpressionSyntax? receiver) => receiver switch
+    {
+        null or ThisExpressionSyntax => true,
+        IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol { IsStatic: true },
+        _ => false,
+    };
 
     private static bool HasPotentialSideEffects(SemanticModel model, SyntaxNode node)
     {

@@ -198,7 +198,7 @@ internal static partial class IrPriceGuidedRewriter
         // Leading Boolean literal equality: [PUSHT/PUSHF, pureBoolVal, EQUAL/NOTEQUAL].
         if (dst.Count >= 2 &&
             dst[^2].OpCode is OpCode.PUSHT or OpCode.PUSHF &&
-            CanDropPureProducer(dst[^1].OpCode) &&
+            IrPeepholeOptimizer.IsReorderablePurePush(dst[^1].OpCode) &&
             consumed[1].Kind == IrValueKind.Boolean)
         {
             bool keepIdentity = (dst[^2].OpCode == OpCode.PUSHT) == (op == OpCode.EQUAL);
@@ -224,7 +224,7 @@ internal static partial class IrPriceGuidedRewriter
         // Left PUSHNULL equality: Null.Equals(x, limits) never checks MaxComparableSize and never faults.
         if (dst.Count >= 2 &&
             dst[^2].OpCode == OpCode.PUSHNULL &&
-            CanDropPureProducer(dst[^1].OpCode))
+            IrPeepholeOptimizer.IsReorderablePurePush(dst[^1].OpCode))
         {
             IrSequenceCost curCost = IrOpCodeCostModel.GetInstructionCost(dst[^2]) + eqCost;
             IrSequenceCost candCost = op == OpCode.EQUAL
@@ -388,7 +388,7 @@ internal static partial class IrPriceGuidedRewriter
             IrOpStackEffect.TryDecodePushInteger(dst[^1].OpCode, dst[^1].Operand.Span, out BigInteger stackIdx))
         {
             IrSequenceCost curCost = IrOpCodeCostModel.GetInstructionCost(dst[^1]) + IrOpCodeCostModel.GetInstructionCost(ins);
-            bool hasDepthAtLeastOne = dst.Count >= 2 || flow.GetBlockEntryStackDepth(block.Id) is > 0;
+            bool hasDepthAtLeastOne = HasProvenStackDepthBeforeLast(block, dst, flow, minDepth: 1);
 
             OpCode? replacement = op switch
             {
@@ -496,4 +496,41 @@ internal static partial class IrPriceGuidedRewriter
 
     private static bool CanDropPureProducer(OpCode opCode)
         => opCode is OpCode.DUP or OpCode.OVER || IrOpStackEffect.IsPureSinglePushProducer(opCode);
+
+    private static bool HasProvenStackDepthBeforeLast(
+        IrOptimizer.MutableBlock block,
+        List<IrInstruction> dst,
+        IrFunctionDataFlow flow,
+        int minDepth)
+    {
+        if (flow.GetBlockEntryStackDepth(block.Id) is not int depth)
+            return false;
+
+        for (int i = 0; i < dst.Count - 1; i++)
+        {
+            IrInstruction cur = dst[i];
+            if (cur.OpCode is OpCode.INITSLOT or OpCode.CLEAR)
+            {
+                depth = 0;
+                continue;
+            }
+            if (cur.OpCode is OpCode.CALL or OpCode.CALL_L or OpCode.CALLT or OpCode.SYSCALL or OpCode.CALLA)
+            {
+                if (cur.CallSignature is not { } sig)
+                    return false;
+                int pops = cur.OpCode == OpCode.CALLA ? 1 + sig.ArgumentCount : sig.ArgumentCount;
+                depth = depth - pops + (sig.ReturnsValue ? 1 : 0);
+                if (depth < 0)
+                    return false;
+                continue;
+            }
+            if (!IrOpStackEffect.TryGetStaticEffect(cur.OpCode, out IrStackEffect eff) || eff.IsDynamic || eff.ClearsStack)
+                return false;
+            depth += eff.NetDelta;
+            if (depth < 0)
+                return false;
+        }
+
+        return depth >= minDepth;
+    }
 }

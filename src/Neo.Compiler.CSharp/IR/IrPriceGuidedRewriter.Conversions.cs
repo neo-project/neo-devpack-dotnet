@@ -344,9 +344,12 @@ internal static partial class IrPriceGuidedRewriter
 
         int netConsumed = 0;
         bool sawRealConsumer = false;
+        HashSet<IrInstruction> seenInstructions = new(ReferenceEqualityComparer.Instance);
 
         foreach (IrInstruction u in uses)
         {
+            if (!seenInstructions.Add(u))
+                continue;
             if (!blockSet.Contains(u))
                 return false;
 

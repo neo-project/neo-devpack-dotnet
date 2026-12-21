@@ -1801,4 +1801,248 @@ public partial class UnitTest_NeoIr
         [System.ComponentModel.DisplayName("transferDynamic")]
         public abstract bool? TransferDynamic(UInt160 from, UInt160 to, BigInteger amount);
     }
+
+    [TestMethod]
+    public void Test_ExternalCallInvalidatesDevirt()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+
+            public class BaseCalc
+            {
+                public int Seed;
+                public virtual int Eval(int x) => x + 1;
+            }
+
+            public class ExternalDevirtContract : SmartContract
+            {
+                public static int Run(ByteString script, int x)
+                {
+                    BaseCalc calc = new BaseCalc();
+                    Runtime.LoadScript(script, CallFlags.None, calc);
+                    return calc.Eval(x);
+                }
+            }
+            """;
+
+        CompilationOptions basicOpts = TestHelper.CreateDefaultOptions();
+        basicOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        basicOpts.UseNeoIr = false;
+        var (basicNef, basicManifest, _) = TestHelper.CompileSingleContract(Source, basicOpts).CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        var (irNef, irManifest, _) = TestHelper.CompileSingleContract(Source, irOpts).CreateResults();
+
+        // Script that leaves receiver untouched: [INITSLOT 0,1, RET]
+        byte[] noopScript = [(byte)OpCode.INITSLOT, 0x00, 0x01, (byte)OpCode.RET];
+        // Script that clears receiver Struct in-place: [INITSLOT 0,1, LDARG0, CLEARITEMS, RET]
+        byte[] clearReceiverScript = [(byte)OpCode.INITSLOT, 0x00, 0x01, (byte)OpCode.LDARG0, (byte)OpCode.CLEARITEMS, (byte)OpCode.RET];
+
+        var basicEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var basicContract = basicEngine.Deploy<ExternalDevirtProxy>(basicNef, basicManifest);
+        var irEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var irContract = irEngine.Deploy<ExternalDevirtProxy>(irNef, irManifest);
+
+        Assert.AreEqual(new BigInteger(42), basicContract.Run(noopScript, 41));
+        Assert.AreEqual(new BigInteger(42), irContract.Run(noopScript, 41));
+
+        Assert.Throws<Neo.SmartContract.Testing.Exceptions.TestException>(() => basicContract.Run(clearReceiverScript, 41));
+        Assert.Throws<Neo.SmartContract.Testing.Exceptions.TestException>(() => irContract.Run(clearReceiverScript, 41));
+    }
+
+    public abstract class ExternalDevirtProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("run")]
+        public abstract BigInteger? Run(byte[] script, BigInteger x);
+    }
+
+    [TestMethod]
+    public void Test_LocalInitAndReceiverFaults()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+
+            public class Box
+            {
+                public int Value;
+                public void NoOp() { }
+            }
+
+            public class LocalInitContract : SmartContract
+            {
+                private static int Counter = 10;
+
+                public static int MutateViaLocalInit()
+                {
+                    static void _initialize() { Counter = 99; }
+
+                    int before = Counter + 1;
+                    _initialize();
+                    int after = Counter + 1;
+                    return before * 1000 + after;
+                }
+
+                public static int FaultOnEmptyMethodReceiver(int idx)
+                {
+                    Box[] arr = new Box[0];
+                    arr[idx].NoOp();
+                    return 1;
+                }
+            }
+            """;
+
+        CompilationOptions basicOpts = TestHelper.CreateDefaultOptions();
+        basicOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        basicOpts.UseNeoIr = false;
+        var (basicNef, basicManifest, _) = TestHelper.CompileSingleContract(Source, basicOpts).CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        var (irNef, irManifest, _) = TestHelper.CompileSingleContract(Source, irOpts).CreateResults();
+
+        var basicContract = new Neo.SmartContract.Testing.TestEngine(true).Deploy<LocalInitProxy>(basicNef, basicManifest);
+        var irContract = new Neo.SmartContract.Testing.TestEngine(true).Deploy<LocalInitProxy>(irNef, irManifest);
+
+        Assert.AreEqual(new BigInteger(11100), basicContract.MutateViaLocalInit());
+        Assert.AreEqual(new BigInteger(11100), irContract.MutateViaLocalInit());
+
+        Assert.Throws<Neo.SmartContract.Testing.Exceptions.TestException>(() => basicContract.FaultOnEmptyMethodReceiver(3));
+        Assert.Throws<Neo.SmartContract.Testing.Exceptions.TestException>(() => irContract.FaultOnEmptyMethodReceiver(3));
+    }
+
+    public abstract class LocalInitProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("mutateViaLocalInit")]
+        public abstract BigInteger? MutateViaLocalInit();
+
+        [System.ComponentModel.DisplayName("faultOnEmptyMethodReceiver")]
+        public abstract BigInteger? FaultOnEmptyMethodReceiver(BigInteger idx);
+    }
+
+    [TestMethod]
+    public void Test_RewriterVerifierAndTailEdges()
+    {
+        // 1. TryRewriteEquality must not strip PUSHT / PUSHNULL beneath OVER or DUP.
+        IrBasicBlock eqBlock = new(0, 0, 12,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(1, 3, OpCode.PUSHINT8, new byte[] { 123 }),
+            new(2, 5, OpCode.LDARG0),
+            new(3, 6, OpCode.NZ),
+            new(4, 7, OpCode.PUSHT),
+            new(5, 8, OpCode.OVER),
+            new(6, 9, OpCode.EQUAL),
+            new(7, 10, OpCode.NIP),
+            new(8, 11, OpCode.NIP),
+            new(9, 12, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction eqFn = new("EqOver", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Boolean,
+            [eqBlock], parameters: [new("x", 0, ContractParameterType.Integer)]);
+        (IrFunction optEqFn, _) = IrOptimizer.OptimizeFunction(eqFn);
+        using (ScriptBuilder sb = new())
+        {
+            foreach (IrInstruction ins in optEqFn.BasicBlocks[0].Instructions)
+                sb.Emit(ins.OpCode, ins.Operand.ToArray());
+            using ExecutionEngine vm = new();
+            ExecutionContext ctx = vm.LoadScript(new Script(sb.ToArray()));
+            ctx.EvaluationStack.Push(0);
+            Assert.AreEqual(VMState.HALT, vm.Execute());
+            var top = vm.ResultStack.Pop();
+            Assert.AreEqual(VM.Types.StackItemType.Boolean, top.Type);
+            Assert.IsFalse(top.GetBoolean());
+        }
+
+        // 2. Empty-stack PUSH0; ROLL must preserve VM FAULT instead of eliding as no-op.
+        IrBasicBlock rollBlock = new(0, 0, 9,
+        [
+            new(0, 0, OpCode.NEWARRAY0),
+            new(1, 1, OpCode.UNPACK),
+            new(2, 2, OpCode.DROP),
+            new(3, 3, OpCode.PUSH0),
+            new(4, 4, OpCode.ROLL),
+            new(5, 5, OpCode.CLEAR),
+            new(6, 6, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction rollFn = new("EmptyRoll", IrFunctionKind.Ordinary, 0, true, 0, 0, 0, false, ContractParameterType.Void, [rollBlock]);
+        (IrFunction optRollFn, _) = IrOptimizer.OptimizeFunction(rollFn);
+        using (ScriptBuilder sb = new())
+        {
+            foreach (IrInstruction ins in optRollFn.BasicBlocks[0].Instructions)
+                sb.Emit(ins.OpCode, ins.Operand.ToArray());
+            using ExecutionEngine vm = new();
+            vm.LoadScript(new Script(sb.ToArray()));
+            Assert.AreEqual(VMState.FAULT, vm.Execute());
+        }
+
+        // 3. IrStackVerifier must not fold DEPTH to a function-local constant across shared-stack calls.
+        IrBasicBlock depthCalleeBlock = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.DEPTH),
+            new(1, 1, OpCode.PUSH1),
+            new(2, 2, OpCode.SUB),
+            new(3, 3, OpCode.PACK),
+            new(4, 4, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction depthCallee = new("DepthCallee", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Array, [depthCalleeBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(depthCallee).Count);
+
+        // 4. IrTailMerger must keep distinct unlinked PUSHA targets separate under OptimizeFunction.
+        IrBasicBlock p0 = new(0, 0, 4,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 20),
+        ], isEntryBlock: true);
+        IrBasicBlock p1 = new(1, 10, 15, [new(3, 10, OpCode.PUSHA, new byte[] { 0x00, 0x01, 0x00, 0x00 }, branchTargetOffset: 0x100), new(4, 15, OpCode.RET)]);
+        IrBasicBlock p2 = new(2, 20, 25, [new(5, 20, OpCode.PUSHA, new byte[] { 0x00, 0x02, 0x00, 0x00 }, branchTargetOffset: 0x200), new(6, 25, OpCode.RET)]);
+        p0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        p0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        IrFunction pushaFn = new("UnlinkedPusha", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Any,
+            [p0, p1, p2], parameters: [new("c", 0, ContractParameterType.Boolean)]);
+        (IrFunction optPushaFn, _) = IrOptimizer.OptimizeFunction(pushaFn);
+        int distinctPushaOffsets = optPushaFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Where(static i => i.OpCode == OpCode.PUSHA)
+            .Select(static i => i.BranchTargetOffset)
+            .Distinct()
+            .Count();
+        Assert.AreEqual(2, distinctPushaOffsets);
+
+        // 5. Escaping stack value into dynamic-depth join block with NIP must preserve CONVERT Buffer.
+        IrBasicBlock dynEntry = new(0, 0, 4,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 3 }),
+            new(1, 3, OpCode.LDARG1),
+            new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 30),
+        ], isEntryBlock: true);
+        IrBasicBlock dynBuf = new(1, 10, 20,
+        [
+            new(3, 10, OpCode.LDARG0),
+            new(4, 11, OpCode.CONVERT, new byte[] { (byte)VM.Types.StackItemType.ByteString }),
+            new(5, 13, OpCode.CONVERT, new byte[] { (byte)VM.Types.StackItemType.Buffer }),
+            new(6, 15, OpCode.DUP),
+            new(7, 16, OpCode.DUP),
+            new(8, 17, OpCode.NIP),
+            new(9, 18, OpCode.DROP),
+            new(10, 19, OpCode.JMP_L, branchTargetOffset: 40),
+        ]);
+        IrBasicBlock dynPack = new(2, 30, 31, [new(11, 30, OpCode.LDARG2), new(12, 31, OpCode.PACK)]);
+        IrBasicBlock dynJoin = new(3, 40, 42, [new(13, 40, OpCode.ISTYPE, new byte[] { (byte)VM.Types.StackItemType.Buffer }), new(14, 42, OpCode.RET)]);
+        dynEntry.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        dynEntry.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        dynBuf.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.UnconditionalBranch));
+        dynPack.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.FallThrough));
+        IrFunction dynFn = new("DynEscape", IrFunctionKind.Ordinary, 0, true, 0, 3, 3, true, ContractParameterType.Boolean,
+            [dynEntry, dynBuf, dynPack, dynJoin],
+            parameters: [new("s", 0, ContractParameterType.ByteArray), new("flag", 1, ContractParameterType.Boolean), new("n", 2, ContractParameterType.Integer)]);
+        (IrFunction optDynFn, _) = IrOptimizer.OptimizeFunction(dynFn);
+        Assert.IsTrue(optDynFn.BasicBlocks.SelectMany(static b => b.Instructions)
+            .Any(static i => i.OpCode == OpCode.CONVERT && i.Operand.Length == 1 && i.Operand.Span[0] == (byte)VM.Types.StackItemType.Buffer));
+    }
 }

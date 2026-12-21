@@ -69,6 +69,7 @@ internal static class IrTailMerger
 
         // Pass 1: Identical-block deduplication (only blocks with matching exact entry evaluation-stack depth).
         Dictionary<string, int> canonicalByKey = new(StringComparer.Ordinal);
+        Dictionary<IrFunction, int> targetFnIds = new(ReferenceEqualityComparer.Instance);
         Dictionary<int, int> blockRedirect = [];
 
         for (int i = 1; i < blocks.Count; i++)
@@ -85,7 +86,7 @@ internal static class IrTailMerger
             if (bytes < 2 && b.Instructions[^1].OpCode is not (OpCode.RET or OpCode.ABORT or OpCode.THROW))
                 continue;
 
-            string key = BuildBlockSignature(b, entryDepth);
+            string key = BuildBlockSignature(b, entryDepth, targetFnIds);
             if (canonicalByKey.TryGetValue(key, out int canonicalId))
             {
                 blockRedirect[b.Id] = canonicalId;
@@ -369,8 +370,12 @@ internal static class IrTailMerger
     {
         OpCode normOp = NormalizeBranchOrCallOp(ins.OpCode);
         bool pcRel = HasPcRelativeOperand(normOp);
-        string operandKey = !pcRel && !ins.Operand.IsEmpty ? Convert.ToHexString(ins.Operand.Span) : string.Empty;
-        int nonTargetOffset = pcRel && ins.TargetFunction is null && normOp == OpCode.CALL_L
+        string operandKey = (!pcRel || (ins.TargetFunction is null && ins.BranchTargetOffset is null)) && !ins.Operand.IsEmpty
+            ? $"{ins.Offset}:{Convert.ToHexString(ins.Operand.Span)}"
+            : string.Empty;
+        if (!pcRel && !ins.Operand.IsEmpty)
+            operandKey = Convert.ToHexString(ins.Operand.Span);
+        int nonTargetOffset = pcRel && ins.TargetFunction is null && normOp is OpCode.CALL_L or OpCode.PUSHA
             ? (ins.BranchTargetOffset ?? -1)
             : -1;
         return new SuffixKey(normOp, preDepth, operandKey, ins.TargetFunction, nonTargetOffset, ins.InteropMethodName, ins.CallSignature);
@@ -447,7 +452,10 @@ internal static class IrTailMerger
         return true;
     }
 
-    private static string BuildBlockSignature(IrOptimizer.MutableBlock block, int entryDepth)
+    private static string BuildBlockSignature(
+        IrOptimizer.MutableBlock block,
+        int entryDepth,
+        Dictionary<IrFunction, int> targetFnIds)
     {
         StringBuilder sb = new();
         sb.Append("D=").Append(entryDepth).Append('|');
@@ -459,9 +467,21 @@ internal static class IrTailMerger
             if (!pcRel && !ins.Operand.IsEmpty)
                 sb.Append(Convert.ToHexString(ins.Operand.Span));
             if (ins.TargetFunction is not null)
-                sb.Append('@').Append(RuntimeHelpers.GetHashCode(ins.TargetFunction));
-            else if (pcRel && normOp == OpCode.CALL_L && ins.BranchTargetOffset is int off)
-                sb.Append('@').Append(off);
+            {
+                if (!targetFnIds.TryGetValue(ins.TargetFunction, out int fnId))
+                {
+                    fnId = targetFnIds.Count;
+                    targetFnIds[ins.TargetFunction] = fnId;
+                }
+                sb.Append('@').Append(fnId);
+            }
+            else if (pcRel && normOp is OpCode.CALL_L or OpCode.PUSHA)
+            {
+                if (ins.BranchTargetOffset is int off)
+                    sb.Append('@').Append(off);
+                else
+                    sb.Append('@').Append(ins.Offset).Append(':').Append(Convert.ToHexString(ins.Operand.Span));
+            }
             if (ins.InteropMethodName is not null)
                 sb.Append('#').Append(ins.InteropMethodName);
             if (ins.CallSignature is { } sig)

@@ -40,12 +40,20 @@ public static partial class IrDataFlow
 
         if (!blockStates.TryGetValue(targetBlockId, out BlockFlowState? existing))
         {
+            HashSet<int>? dynamicEscaped = null;
+            if (isDynamic && !cleanIncomingStack.IsEmpty)
+            {
+                dynamicEscaped = [];
+                foreach (IrStackValue v in cleanIncomingStack)
+                    dynamicEscaped.Add(v.Id);
+            }
             blockStates[targetBlockId] = new BlockFlowState
             {
-                EntryStack = cleanIncomingStack,
+                EntryStack = isDynamic ? ImmutableArray<IrStackValue>.Empty : cleanIncomingStack,
                 EntryLocals = incomingLocals,
                 EntryArgs = incomingArgs,
                 SavedDepths = incomingSavedDepths,
+                DynamicEscapedValueIds = dynamicEscaped,
                 IsDynamicDepth = isDynamic,
             };
             enqueue(targetBlockId);
@@ -74,6 +82,14 @@ public static partial class IrDataFlow
 
         if (isSinglePredecessorBlock)
         {
+            if (isDynamic && (!existing.EntryStack.IsEmpty || !cleanIncomingStack.IsEmpty))
+            {
+                existing.DynamicEscapedValueIds ??= [];
+                foreach (IrStackValue v in existing.EntryStack)
+                    existing.DynamicEscapedValueIds.Add(v.Id);
+                foreach (IrStackValue v in cleanIncomingStack)
+                    existing.DynamicEscapedValueIds.Add(v.Id);
+            }
             ImmutableArray<IrStackValue> nextStack = isDynamic ? ImmutableArray<IrStackValue>.Empty : cleanIncomingStack;
             bool singleChanged =
                 existing.IsDynamicDepth != isDynamic ||
@@ -128,6 +144,14 @@ public static partial class IrDataFlow
 
         if (existing.IsDynamicDepth || isDynamic || existing.EntryStack.Length != incomingStack.Length)
         {
+            if (!existing.EntryStack.IsEmpty || !cleanIncomingStack.IsEmpty)
+            {
+                existing.DynamicEscapedValueIds ??= [];
+                foreach (IrStackValue v in existing.EntryStack)
+                    existing.DynamicEscapedValueIds.Add(v.Id);
+                foreach (IrStackValue v in cleanIncomingStack)
+                    existing.DynamicEscapedValueIds.Add(v.Id);
+            }
             if (!existing.IsDynamicDepth || !existing.EntryStack.IsEmpty)
             {
                 existing.IsDynamicDepth = true;

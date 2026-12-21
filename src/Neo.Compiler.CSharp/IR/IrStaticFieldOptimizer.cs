@@ -375,11 +375,33 @@ internal static class IrStaticFieldOptimizer
 
     public static HashSet<int> CollectReadOnlyStaticSlots(IrModule module)
     {
+        IrFunction? validInit = null;
+        int initCount = 0;
+        foreach (IrFunction fn in module.Functions)
+        {
+            if (fn.Kind == IrFunctionKind.StaticInitializer)
+            {
+                initCount++;
+                validInit = fn;
+            }
+        }
+
+        if (initCount == 1 && validInit is not null)
+        {
+            IrCallGraph cg = module.BuildCallGraph();
+            if (cg.CallersOf(validInit).Count > 0 || cg.IsAddressTaken(validInit) || validInit.EntryBlock.PredecessorBlockIds.Count > 0)
+                validInit = null;
+        }
+        else
+        {
+            validInit = null;
+        }
+
         HashSet<int> writtenOutsideInit = [];
         HashSet<int> allSeen = [];
         foreach (IrFunction fn in module.Functions)
         {
-            bool isInit = fn.Kind == IrFunctionKind.StaticInitializer;
+            bool isInit = ReferenceEquals(fn, validInit);
             foreach (IrBasicBlock b in fn.BasicBlocks)
             {
                 foreach (IrInstruction ins in b.Instructions)

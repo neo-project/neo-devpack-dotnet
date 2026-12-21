@@ -135,11 +135,10 @@ public static partial class IrStackVerifier
 
             if (op == OpCode.DEPTH)
             {
-                // Inside a finally handler, runtime DEPTH includes outer caller stack items,
-                // so never fold DEPTH to a constant there; still record relative saved depth for restore loops.
-                int? constDepth = !isFinallyRelativePass && !state.IsLowerBound ? state.Depth : null;
+                // NeoVM shares EvaluationStack across intra-contract CALL/CALLA frames and finally handlers,
+                // so never fold DEPTH to a compile-time constant; track only relative saved depth for restore loops.
                 int? savedDepth = state.IsLowerBound ? null : state.Depth;
-                state = state.PopAndPush(0, 1, pushedConstant: constDepth, pushedSavedDepth: savedDepth);
+                state = state.PopAndPush(0, 1, pushedConstant: null, pushedSavedDepth: savedDepth);
                 continue;
             }
 

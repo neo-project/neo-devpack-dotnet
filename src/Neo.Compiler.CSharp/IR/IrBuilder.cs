@@ -37,7 +37,8 @@ internal static class IrBuilder
         foreach (MethodConvert method in context.ConvertedMethods)
         {
             if (method.Instructions.Count == 0) continue;
-            IrFunctionKind kind = method.Symbol.Name == "_initialize" || method.Symbol.MethodKind == MethodKind.StaticConstructor
+            IrFunctionKind kind = method.Symbol.MethodKind == MethodKind.StaticConstructor ||
+                (method.Symbol.MethodKind == MethodKind.Ordinary && method.Symbol.Name == "_initialize")
                 ? IrFunctionKind.StaticInitializer
                 : IrFunctionKind.Ordinary;
             units.Add((method, kind));

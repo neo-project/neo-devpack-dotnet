@@ -9,8 +9,10 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.SmartContract;
 using Neo.VM;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -332,6 +334,7 @@ internal static class IrDevirtualizer
         HashSet<int> directEscapingSlots = [];
         bool anyArrayResizeOrReorderOp = false;
         bool anySetItemOp = false;
+        bool anyExternalExecutionCall = false;
 
         foreach (IrFunction fn in module.Functions)
         {
@@ -346,6 +349,8 @@ internal static class IrDevirtualizer
                         anyArrayResizeOrReorderOp = true;
                     if (ins.OpCode == OpCode.SETITEM)
                         anySetItemOp = true;
+                    if (ins.OpCode == OpCode.CALLT || (ins.OpCode == OpCode.SYSCALL && IrDataFlow.IsExternalExecutionSyscall(ins)))
+                        anyExternalExecutionCall = true;
 
                     if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
                         kind == IrSlotKind.Static)
@@ -382,7 +387,7 @@ internal static class IrDevirtualizer
             }
         }
 
-        result.HasContainerMutation = anyArrayResizeOrReorderOp || anySetItemOp;
+        result.HasContainerMutation = anyArrayResizeOrReorderOp || anySetItemOp || anyExternalExecutionCall;
         bool sawCallOrBranchInInit = false;
 
         for (int i = 2; i < initIns.Count; i++)
