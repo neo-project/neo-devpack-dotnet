@@ -126,13 +126,16 @@ internal partial class MethodConvert
                 && convert.Instructions[0].OpCode == OpCode.RET
                 && !symbol.IsExtern)
                 return;  // Do not call meaningless contructors
-            if (NeedInstanceConstructor(symbol) && convert != null && convert.Instructions.Count >= 2)
+            if (symbol.MethodKind == MethodKind.Constructor
+                && NeedInstanceConstructor(symbol)
+                && convert != null
+                && convert.Instructions.Count >= 2)
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless contructors
+                    return;  // Do not call meaningless constructors
             }
 
             if (instanceOnStack && convert is not null
@@ -217,13 +220,16 @@ internal partial class MethodConvert
                 && convert.Instructions[0].OpCode == OpCode.RET
                 && !symbol.IsExtern)
                 return;  // Do not call meaningless contructors
-            if (NeedInstanceConstructor(symbol) && convert != null && convert.Instructions.Count >= 2)
+            if (symbol.MethodKind == MethodKind.Constructor
+                && NeedInstanceConstructor(symbol)
+                && convert != null
+                && convert.Instructions.Count >= 2)
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless contructors
+                    return;  // Do not call meaningless constructors
             }
 
             // Fix the receiver before argument evaluation: an argument can replace it,

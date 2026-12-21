@@ -26,7 +26,8 @@ namespace Neo.Compiler
             Basic = 1,
             Experimental = 2,
 
-            All = Basic | Experimental
+            All = Basic | Experimental,
+            NeoIr = 4
         }
 
         public enum DebugType : byte
@@ -64,6 +65,18 @@ namespace Neo.Compiler
         public bool RunAnalyzers { get; set; }
 
         /// <summary>
+        /// Environment variable that switches the compiler to the full NeoIR pipeline when set to a truthy value
+        /// (<c>1</c>, <c>true</c>, <c>yes</c>, or <c>on</c>).
+        /// </summary>
+        public const string UseNeoIrEnvironmentVariable = "NEO_COMPILER_USE_NEOIR";
+
+        /// <summary>
+        /// Gets or sets whether the one-click NeoIR compilation pipeline is enabled
+        /// (runs multi-pass NeoIR optimization and compile-time <c>NC5002</c> stack verification).
+        /// </summary>
+        public bool UseNeoIr { get; set; }
+
+        /// <summary>
         /// Gets or sets whether compile-time NeoIR stack and slot verification runs after method conversion.
         /// </summary>
         public bool VerifyIr { get; set; }
@@ -72,6 +85,28 @@ namespace Neo.Compiler
         /// Gets or sets whether multi-pass NeoIR optimizations and IR-to-bytecode lowering run during compilation.
         /// </summary>
         public bool OptimizeIr { get; set; }
+
+        internal bool IgnoreNeoIrEnvironment { get; set; }
+
+        internal bool IsNeoIrOptimizationEnabled =>
+            OptimizeIr || UseNeoIr || Optimize.HasFlag(OptimizationType.NeoIr) ||
+            (!IgnoreNeoIrEnvironment && ParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable)));
+
+        internal bool IsNeoIrVerificationEnabled =>
+            VerifyIr || UseNeoIr || Optimize.HasFlag(OptimizationType.NeoIr) ||
+            (!IgnoreNeoIrEnvironment && ParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable)));
+
+        internal static bool ParseBooleanEnvironmentFlag(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return false;
+
+            string trimmed = value.Trim();
+            return trimmed.Equals("1", StringComparison.Ordinal) ||
+                   trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.Equals("on", StringComparison.OrdinalIgnoreCase);
+        }
 
         public CSharpParseOptions GetParseOptions()
         {

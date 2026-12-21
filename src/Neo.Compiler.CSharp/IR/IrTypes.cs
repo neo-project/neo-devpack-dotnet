@@ -249,7 +249,7 @@ public readonly record struct IrVerificationDiagnostic(
 }
 
 /// <summary>
-/// Summarizes structural, algebraic, conversion, inlining, and slot optimizations applied by <see cref="IrOptimizer"/>.
+/// Summarizes structural, algebraic, conversion, inlining, slot, and script-size optimizations applied by <see cref="IrOptimizer"/>.
 /// </summary>
 public readonly record struct IrOptimizationReport(
     int UnreachableFunctionsRemoved,
@@ -261,7 +261,15 @@ public readonly record struct IrOptimizationReport(
     int DeadLocalStoresRemoved,
     int LocalSlotsCompacted,
     int InitSlotsEliminated,
-    int CallsInlined = 0)
+    int CallsInlined = 0,
+    int ScriptBytesBefore = 0,
+    int ScriptBytesAfter = 0,
+    int InstructionsBefore = 0,
+    int InstructionsAfter = 0,
+    int FunctionsBefore = 0,
+    int FunctionsAfter = 0,
+    int MethodTokensBefore = 0,
+    int MethodTokensAfter = 0)
 {
     public bool HasChanges =>
         UnreachableFunctionsRemoved > 0 ||
@@ -274,6 +282,13 @@ public readonly record struct IrOptimizationReport(
         LocalSlotsCompacted > 0 ||
         InitSlotsEliminated > 0 ||
         CallsInlined > 0;
+
+    public int ScriptBytesSaved => ScriptBytesBefore - ScriptBytesAfter;
+
+    public int NetInstructionsSaved => InstructionsBefore - InstructionsAfter;
+
+    public double ScriptByteReductionPercent =>
+        ScriptBytesBefore > 0 ? 100.0 * ScriptBytesSaved / ScriptBytesBefore : 0.0;
 
     public static IrOptimizationReport operator +(IrOptimizationReport a, IrOptimizationReport b) => new(
         a.UnreachableFunctionsRemoved + b.UnreachableFunctionsRemoved,
@@ -303,6 +318,40 @@ public readonly record struct IrOptimizationReport(
         if (DeadLocalStoresRemoved > 0) parts.Add($"{DeadLocalStoresRemoved} dead store(s)");
         if (LocalSlotsCompacted > 0) parts.Add($"{LocalSlotsCompacted} local slot(s) compacted");
         if (InitSlotsEliminated > 0) parts.Add($"{InitSlotsEliminated} INITSLOT(s) removed");
+        if (MethodTokensBefore > MethodTokensAfter) parts.Add($"{MethodTokensBefore - MethodTokensAfter} token(s) pruned");
         return string.Join(", ", parts);
+    }
+
+    public string FormatMetricsSummary(bool verified = false)
+    {
+        string verifyTag = verified ? ", verified (0 NC5002)" : string.Empty;
+        if (ScriptBytesBefore > 0)
+        {
+            int delta = ScriptBytesAfter - ScriptBytesBefore;
+            double pct = 100.0 * delta / ScriptBytesBefore;
+            string instrPart = InstructionsBefore > 0
+                ? string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    ", {0} -> {1} instrs ({2:+#;-#;0})",
+                    InstructionsBefore,
+                    InstructionsAfter,
+                    InstructionsAfter - InstructionsBefore)
+                : string.Empty;
+            string details = HasChanges ? $" | {FormatSummary()}" : string.Empty;
+            return string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "{0} -> {1} bytes ({2:+#;-#;0} B, {3:+0.0;-0.0;0.0}%){4}{5}{6}",
+                ScriptBytesBefore,
+                ScriptBytesAfter,
+                delta,
+                pct,
+                instrPart,
+                verifyTag,
+                details);
+        }
+
+        return HasChanges
+            ? $"{FormatSummary()}{verifyTag}"
+            : $"no changes{verifyTag}";
     }
 }

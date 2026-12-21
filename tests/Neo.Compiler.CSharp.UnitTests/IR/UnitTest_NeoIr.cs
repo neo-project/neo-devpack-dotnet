@@ -2098,6 +2098,180 @@ public class UnitTest_NeoIr
         StringAssert.Contains(summary, "dead store(s)");
     }
 
+    [TestMethod]
+    public void OneClickNeoIrSwitchAndComparisonReportWorkAcrossApiAndCli()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class OneClickSample : SmartContract
+            {
+                private static int UnusedDead(int v) => v * 13 + 7;
+                private static int AddTwo(int x) => x + 2;
+
+                [DisplayName("calc")]
+                public static int Calc(int x)
+                {
+                    int acc = 99;
+                    acc = AddTwo(x) + 0;
+                    return acc;
+                }
+            }
+            """;
+
+        // 1. One-click C# API toggle via CompilationOptions.UseNeoIr
+        CompilationOptions useNeoIrOptions = TestHelper.CreateDefaultOptions();
+        useNeoIrOptions.UseNeoIr = true;
+        CompilationContext useNeoIrCtx = TestHelper.CompileSingleContract(source, useNeoIrOptions);
+        Assert.IsTrue(useNeoIrCtx.Success, string.Join(Environment.NewLine, useNeoIrCtx.Diagnostics));
+        Assert.IsTrue(useNeoIrCtx.LastIrOptimizationReport is { HasChanges: true, ScriptBytesBefore: > 0, ScriptBytesAfter: > 0 });
+        Assert.IsGreaterThan(0, useNeoIrCtx.LastIrOptimizationReport.Value.ScriptBytesSaved);
+        Assert.IsGreaterThan(0.0, useNeoIrCtx.LastIrOptimizationReport.Value.ScriptByteReductionPercent);
+        StringAssert.Contains(useNeoIrCtx.LastIrOptimizationReport.Value.FormatMetricsSummary(verified: true), "verified (0 NC5002)");
+
+        // 2. One-click OptimizationType.NeoIr and combinable All | NeoIr flags
+        CompilationOptions flagOptions = TestHelper.CreateDefaultOptions();
+        flagOptions.Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr;
+        CompilationContext flagCtx = TestHelper.CompileSingleContract(source, flagOptions);
+        Assert.IsTrue(flagCtx.Success, string.Join(Environment.NewLine, flagCtx.Diagnostics));
+        Assert.IsTrue(flagCtx.LastIrOptimizationReport is { HasChanges: true });
+
+        // 3. Environment variable parser coverage (without mutating process env during parallel test runs)
+        Assert.IsTrue(CompilationOptions.ParseBooleanEnvironmentFlag("1"));
+        Assert.IsTrue(CompilationOptions.ParseBooleanEnvironmentFlag("true"));
+        Assert.IsTrue(CompilationOptions.ParseBooleanEnvironmentFlag("YES"));
+        Assert.IsTrue(CompilationOptions.ParseBooleanEnvironmentFlag(" on "));
+        Assert.IsFalse(CompilationOptions.ParseBooleanEnvironmentFlag("0"));
+        Assert.IsFalse(CompilationOptions.ParseBooleanEnvironmentFlag("false"));
+        Assert.IsFalse(CompilationOptions.ParseBooleanEnvironmentFlag(""));
+        Assert.IsFalse(CompilationOptions.ParseBooleanEnvironmentFlag(null));
+
+        // 4. Side-by-side comparison report (Basic, Basic+NeoIR, All, All+NeoIR) without mutating context
+        int bytesBeforeCompare = useNeoIrCtx.CreateExecutable().Script.Length;
+        IrComparisonEntry entry = IrComparisonReporter.Compare(useNeoIrCtx);
+        Assert.AreEqual(bytesBeforeCompare, useNeoIrCtx.CreateExecutable().Script.Length);
+        Assert.IsTrue(entry.VerificationPassed);
+        Assert.IsGreaterThan(0, entry.BasicBytesSaved);
+        Assert.IsLessThanOrEqualTo(entry.AllBytes, entry.AllNeoIrBytes);
+
+        using StringWriter writer = new();
+        IrComparisonSummary compSummary = IrComparisonReporter.Compare([useNeoIrCtx]);
+        IrComparisonReporter.Print(compSummary, writer);
+        string rendered = writer.ToString();
+        StringAssert.Contains(rendered, "NeoIR Comparison Report");
+        StringAssert.Contains(rendered, "OneClickSample");
+        StringAssert.Contains(rendered, "PASS");
+        StringAssert.Contains(rendered, "Summary:");
+
+        // 5. CLI --neoir, --optimize=All,NeoIr, and --compare-ir end-to-end
+        string tempDir = Path.Combine(Path.GetTempPath(), $"neo-ir-oneclick-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string sourcePath = Path.Combine(tempDir, "OneClickSample.cs");
+            File.WriteAllText(sourcePath, source);
+
+            int exitCode = Program.Main(["--neoir", "--compare-ir", "-o", tempDir, sourcePath]);
+            Assert.AreEqual(0, exitCode);
+            Assert.IsTrue(File.Exists(Path.Combine(tempDir, "OneClickSample.nef")));
+
+            int flagExitCode = Program.Main(["--optimize=All,NeoIr", "-o", tempDir, sourcePath]);
+            Assert.AreEqual(0, flagExitCode);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void FixedStackBalanceCodegenVerifiesAndRunsCleanlyUnderNeoIr()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.ComponentModel;
+            using System.Text;
+
+            public class StackBalanceRegressionSample : SmartContract
+            {
+                private class Holder
+                {
+                    public int Value;
+                    public void EmptyVoid() { }
+                }
+
+                [DisplayName("conditionalEmptyVoid")]
+                public static int ConditionalEmptyVoid(bool createObj)
+                {
+                    Holder? holder = createObj ? new Holder { Value = 42 } : null;
+                    holder?.EmptyVoid();
+                    return holder is null ? -1 : holder.Value;
+                }
+
+                [DisplayName("stringBuilderRangeThrow")]
+                public static string StringBuilderRangeThrow(string s, int start, int length)
+                {
+                    try
+                    {
+                        return new StringBuilder(s, start, length, 16).ToString();
+                    }
+                    catch
+                    {
+                        return "caught";
+                    }
+                }
+
+                [DisplayName("substringConstLenThrow")]
+                public static string SubstringConstLenThrow(string s, int start)
+                {
+                    try
+                    {
+                        return s.Substring(start, 2);
+                    }
+                    catch
+                    {
+                        return "caught";
+                    }
+                }
+            }
+            """;
+
+        CompilationOptions options = TestHelper.CreateDefaultOptions();
+        options.UseNeoIr = true;
+
+        CompilationContext ctx = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+        Assert.AreEqual(0, ctx.CreateIrModule().VerifyStack().Count);
+
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StackBalanceRegressionProxy>(nef, manifest);
+
+        Assert.AreEqual((BigInteger)(-1), contract.ConditionalEmptyVoid(false));
+        Assert.AreEqual((BigInteger)42, contract.ConditionalEmptyVoid(true));
+        Assert.AreEqual("bc", contract.StringBuilderRangeThrow("abcd", 1, 2));
+        Assert.AreEqual("caught", contract.StringBuilderRangeThrow("abcd", -1, 2));
+        Assert.AreEqual("caught", contract.StringBuilderRangeThrow("abcd", 1, -2));
+        Assert.AreEqual("bc", contract.SubstringConstLenThrow("abcd", 1));
+        Assert.AreEqual("caught", contract.SubstringConstLenThrow("abcd", -1));
+    }
+
+    public abstract class StackBalanceRegressionProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("conditionalEmptyVoid")]
+        public abstract BigInteger? ConditionalEmptyVoid(bool createObj);
+
+        [DisplayName("stringBuilderRangeThrow")]
+        public abstract string? StringBuilderRangeThrow(string s, BigInteger start, BigInteger length);
+
+        [DisplayName("substringConstLenThrow")]
+        public abstract string? SubstringConstLenThrow(string s, BigInteger start);
+    }
+
     public abstract class IteratorAndSignersProxy(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

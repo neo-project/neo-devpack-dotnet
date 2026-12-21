@@ -122,12 +122,66 @@ namespace Neo.Compiler
         /// </summary>
         public IR.IrOptimizationReport OptimizeIr(int maxIterations = 4)
         {
+            int bytesBefore = Script.Length;
+            int instrsBefore = GetInstructions().Count();
+            int tokensBefore = _methodTokens.Count;
+
             IR.IrModule irModule = CreateIrModule();
+            int funcsBefore = irModule.Functions.Count;
             (IR.IrModule optimized, IR.IrOptimizationReport report) = irModule.Optimize(maxIterations, enableInlining: !Options.NoInline);
-            LastIrOptimizationReport = report;
             if (report.HasChanges)
                 IR.IrLowerer.ApplyToContext(this, optimized);
-            return report;
+
+            IR.IrOptimizationReport measuredReport = report with
+            {
+                ScriptBytesBefore = bytesBefore,
+                ScriptBytesAfter = Script.Length,
+                InstructionsBefore = instrsBefore,
+                InstructionsAfter = GetInstructions().Count(),
+                FunctionsBefore = funcsBefore,
+                FunctionsAfter = optimized.Functions.Count,
+                MethodTokensBefore = tokensBefore,
+                MethodTokensAfter = _methodTokens.Count,
+            };
+
+            LastIrOptimizationReport = measuredReport;
+            return measuredReport;
+        }
+
+        /// <summary>
+        /// Compares this compiled contract across classic <c>Basic</c>, <c>Basic + NeoIR</c>,
+        /// classic <c>All</c>, and <c>All + NeoIR</c> without mutating this context.
+        /// </summary>
+        public IR.IrComparisonEntry CompareWithNeoIr()
+        {
+            if (!Success)
+                throw new InvalidOperationException("Cannot compare NeoIR pipelines on a failed compilation context.");
+
+            CompilationOptions baselineOptions = new()
+            {
+                Nullable = Options.Nullable,
+                Debug = Options.Debug,
+                Optimize = CompilationOptions.OptimizationType.Basic,
+                Checked = Options.Checked,
+                NoInline = Options.NoInline,
+                AddressVersion = Options.AddressVersion,
+                BaseName = Options.BaseName,
+                CompilerVersion = Options.CompilerVersion,
+                SkipRestoreIfAssetsPresent = true,
+                RunAnalyzers = false,
+                UseNeoIr = false,
+                OptimizeIr = false,
+                VerifyIr = false,
+                IgnoreNeoIrEnvironment = true,
+            };
+
+            CompilationEngine siblingEngine = _engine.CreateSiblingEngine(baselineOptions);
+            CompilationContext freshBasic = new(siblingEngine, _targetContract, _nonDependencies, _allowBaseName);
+            freshBasic.Compile();
+            if (!freshBasic.Success)
+                throw new InvalidOperationException($"Failed to build comparison baseline for contract '{ContractName ?? _targetContract.Name}'.");
+
+            return IR.IrComparisonReporter.MeasureFreshBaselineContext(freshBasic);
         }
 
         internal void ApplyIrModule(IR.IrModule module) => IR.IrLowerer.ApplyToContext(this, module);
@@ -417,11 +471,11 @@ namespace Neo.Compiler
             }
             if (Success)
             {
-                if (Options.OptimizeIr)
+                if (Options.IsNeoIrOptimizationEnabled)
                 {
                     OptimizeIr();
                 }
-                if (Options.VerifyIr)
+                if (Options.IsNeoIrVerificationEnabled)
                 {
                     DiagnosticDescriptor irRule = new(
                         DiagnosticId.IrVerificationFailed,
