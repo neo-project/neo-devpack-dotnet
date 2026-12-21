@@ -312,6 +312,113 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
+        [DataRow(OpCode.PUSH0, VMState.FAULT)]
+        [DataRow(OpCode.PUSH1, VMState.HALT)]
+        public void NormalFinallyContinuationIsCoveredAfterExceptionalVisit(OpCode condition, VMState expected)
+        {
+            // Visit the throwing path first, then the normal ENDTRY path.
+            // Both paths share the finally at 10 and only ENDTRY continues to 12.
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)condition, (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.PUSH0, (byte)OpCode.THROW,
+                (byte)OpCode.ENDTRY, 0x04,
+                (byte)OpCode.NOP, (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.PUSH1, (byte)OpCode.RET
+            ];
+            var coverage = new TryCatchFinallyCoverage(CreateNefFile(script), CreateManifest());
+            var blocks = coverage.contractInBasicBlocks.basicBlocksByStartAddr;
+            var scope = coverage.allTry[blocks[3]];
+            Assert.IsTrue(scope.endingBlocks.SetEquals([blocks[12]]));
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(new Script(script));
+            Assert.AreEqual(expected, engine.Execute());
+        }
+
+        [TestMethod]
+        [DataRow(OpCode.PUSH0, 1)]
+        [DataRow(OpCode.PUSH1, 2)]
+        public void AllNormalFinallyContinuationsAreCovered(OpCode condition, int expected)
+        {
+            // A single finally can be entered by ENDTRY instructions with distinct targets.
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)condition, (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.ENDTRY, 0x06,
+                (byte)OpCode.ENDTRY, 0x06,
+                (byte)OpCode.NOP, (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.PUSH1, (byte)OpCode.RET,
+                (byte)OpCode.PUSH2, (byte)OpCode.RET
+            ];
+            var coverage = new TryCatchFinallyCoverage(CreateNefFile(script), CreateManifest());
+            var blocks = coverage.contractInBasicBlocks.basicBlocksByStartAddr;
+            var scope = coverage.allTry[blocks[3]];
+            Assert.IsTrue(scope.endingBlocks.SetEquals([blocks[12], blocks[14]]));
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(new Script(script));
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+            Assert.AreEqual(new System.Numerics.BigInteger(expected), engine.ResultStack.Pop().GetInteger());
+        }
+
+        [TestMethod]
+        [DataRow(OpCode.PUSH0, VMState.FAULT)]
+        [DataRow(OpCode.PUSH1, VMState.HALT)]
+        public void NestedTryInFinallyPreservesOuterContinuation(OpCode condition, VMState expected)
+        {
+            // The inner TRY at 10 must be revisited for each enclosing finally context.
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)condition, (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.PUSH0, (byte)OpCode.THROW,
+                (byte)OpCode.ENDTRY, 0x0A,
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x04,
+                (byte)OpCode.NOP, (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.PUSH1, (byte)OpCode.RET
+            ];
+            var coverage = new TryCatchFinallyCoverage(CreateNefFile(script), CreateManifest());
+            var blocks = coverage.contractInBasicBlocks.basicBlocksByStartAddr;
+            var outerScope = coverage.allTry[blocks[3]];
+            var innerScope = coverage.allTry[blocks[13]];
+            Assert.IsTrue(outerScope.endingBlocks.SetEquals([blocks[18]]));
+            Assert.IsTrue(outerScope.nestedTrysInFinally.Contains(innerScope));
+            Assert.IsTrue(innerScope.endingBlocks.SetEquals([blocks[17]]));
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(new Script(script));
+            Assert.AreEqual(expected, engine.Execute());
+        }
+
+        [TestMethod]
+        public void RecursiveCallWithTryDoesNotGrowTraversalContextIndefinitely()
+        {
+            // The helper at 4 calls itself once, re-entering the same static TRY.
+            byte[] script =
+            [
+                (byte)OpCode.PUSH0, (byte)OpCode.CALL, 0x03, (byte)OpCode.RET,
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)OpCode.JMPIF, 0x05,
+                (byte)OpCode.PUSH1, (byte)OpCode.CALL, 0xFA,
+                (byte)OpCode.ENDTRY, 0x04,
+                (byte)OpCode.NOP, (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.RET
+            ];
+            var coverage = new TryCatchFinallyCoverage(CreateNefFile(script), CreateManifest());
+            var blocks = coverage.contractInBasicBlocks.basicBlocksByStartAddr;
+            Assert.IsTrue(coverage.allTry[blocks[7]].endingBlocks.Contains(blocks[16]));
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(new Script(script));
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+        }
+
+        [TestMethod]
         [DataRow(OpCode.NOP, BranchType.THROW)]
         [DataRow(OpCode.ABORT, BranchType.ABORT)]
         public void UncaughtThrowRunsFinallyWithoutReachingContinuation(OpCode finallyExit, BranchType expected)
