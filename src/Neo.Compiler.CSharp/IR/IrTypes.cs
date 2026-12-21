@@ -249,7 +249,7 @@ public readonly record struct IrVerificationDiagnostic(
 }
 
 /// <summary>
-/// Summarizes structural, algebraic, conversion, and slot optimizations applied by <see cref="IrOptimizer"/>.
+/// Summarizes structural, algebraic, conversion, inlining, and slot optimizations applied by <see cref="IrOptimizer"/>.
 /// </summary>
 public readonly record struct IrOptimizationReport(
     int UnreachableFunctionsRemoved,
@@ -260,7 +260,8 @@ public readonly record struct IrOptimizationReport(
     int RedundantConversionsRemoved,
     int DeadLocalStoresRemoved,
     int LocalSlotsCompacted,
-    int InitSlotsEliminated)
+    int InitSlotsEliminated,
+    int CallsInlined = 0)
 {
     public bool HasChanges =>
         UnreachableFunctionsRemoved > 0 ||
@@ -271,7 +272,8 @@ public readonly record struct IrOptimizationReport(
         RedundantConversionsRemoved > 0 ||
         DeadLocalStoresRemoved > 0 ||
         LocalSlotsCompacted > 0 ||
-        InitSlotsEliminated > 0;
+        InitSlotsEliminated > 0 ||
+        CallsInlined > 0;
 
     public static IrOptimizationReport operator +(IrOptimizationReport a, IrOptimizationReport b) => new(
         a.UnreachableFunctionsRemoved + b.UnreachableFunctionsRemoved,
@@ -282,5 +284,25 @@ public readonly record struct IrOptimizationReport(
         a.RedundantConversionsRemoved + b.RedundantConversionsRemoved,
         a.DeadLocalStoresRemoved + b.DeadLocalStoresRemoved,
         a.LocalSlotsCompacted + b.LocalSlotsCompacted,
-        a.InitSlotsEliminated + b.InitSlotsEliminated);
+        a.InitSlotsEliminated + b.InitSlotsEliminated,
+        a.CallsInlined + b.CallsInlined);
+
+    public string FormatSummary()
+    {
+        if (!HasChanges)
+            return "no changes";
+
+        System.Collections.Generic.List<string> parts = [];
+        if (UnreachableFunctionsRemoved > 0) parts.Add($"{UnreachableFunctionsRemoved} dead function(s)");
+        if (CallsInlined > 0) parts.Add($"{CallsInlined} call(s) inlined");
+        if (UnreachableBlocksRemoved > 0) parts.Add($"{UnreachableBlocksRemoved} dead block(s)");
+        if (BlocksCoalesced > 0) parts.Add($"{BlocksCoalesced} block(s) coalesced");
+        if (BranchesSimplified > 0) parts.Add($"{BranchesSimplified} branch(es) simplified");
+        if (InstructionsEliminated > 0) parts.Add($"{InstructionsEliminated} instruction(s) eliminated");
+        if (RedundantConversionsRemoved > 0) parts.Add($"{RedundantConversionsRemoved} conversion(s) removed");
+        if (DeadLocalStoresRemoved > 0) parts.Add($"{DeadLocalStoresRemoved} dead store(s)");
+        if (LocalSlotsCompacted > 0) parts.Add($"{LocalSlotsCompacted} local slot(s) compacted");
+        if (InitSlotsEliminated > 0) parts.Add($"{InitSlotsEliminated} INITSLOT(s) removed");
+        return string.Join(", ", parts);
+    }
 }

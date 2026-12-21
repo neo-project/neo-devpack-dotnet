@@ -803,6 +803,10 @@ namespace Neo.Compiler
                     }
                     WriteInfo(options, $"Created {irPath}");
                 }
+                if (options.OptimizeIr && context.LastIrOptimizationReport is { HasChanges: true } irReport)
+                {
+                    WriteInfo(options, $"NeoIR optimized {baseName}: {irReport.FormatSummary()}");
+                }
                 WriteInfo(options, "Compilation completed successfully.");
 
                 if (options.SecurityAnalysis)

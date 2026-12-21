@@ -66,11 +66,12 @@ public sealed class IrModule
         => IrCallGraph.Build(this);
 
     /// <summary>
-    /// Runs multi-pass NeoIR optimizations (dead-function pruning, type-driven conversion/algebraic peepholes,
-    /// CFG simplification/coalescing, and dead local-slot compaction) and returns a verified optimized module.
+    /// Runs multi-pass NeoIR optimizations (dead-function pruning, leaf inlining, interprocedural type/constant
+    /// propagation, type-driven conversion/algebraic peepholes, CFG simplification/coalescing, liveness-based
+    /// dead-store elimination, and dead local-slot compaction) and returns a verified optimized module.
     /// </summary>
-    public (IrModule Module, IrOptimizationReport Report) Optimize(int maxIterations = 4)
-        => IrOptimizer.Optimize(this, maxIterations);
+    public (IrModule Module, IrOptimizationReport Report) Optimize(int maxIterations = 4, bool enableInlining = true)
+        => IrOptimizer.Optimize(this, maxIterations, enableInlining);
 
     /// <summary>
     /// Formats a deterministic human-readable representation of the module's functions and CFGs.

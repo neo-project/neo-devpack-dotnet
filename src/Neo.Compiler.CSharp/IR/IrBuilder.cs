@@ -405,11 +405,14 @@ internal static class IrBuilder
             if (ApplicationEngine.Services.TryGetValue(hash, out InteropDescriptor? descriptor))
             {
                 Type retType = descriptor.Handler.ReturnType;
-                // System.Contract.Call and System.Runtime.LoadScript have void C# handlers because
-                // they load a child ExecutionContext that leaves the return value on the caller stack.
+                // System.Contract.Call, System.Runtime.LoadScript, System.Iterator.Value, and
+                // System.Runtime.CurrentSigners have void C# handlers because they push their
+                // runtime return value onto the NeoVM evaluation stack directly.
                 bool returnsValue = retType != typeof(void)
                     || hash == ApplicationEngine.System_Contract_Call.Hash
-                    || hash == ApplicationEngine.System_Runtime_LoadScript.Hash;
+                    || hash == ApplicationEngine.System_Runtime_LoadScript.Hash
+                    || hash == ApplicationEngine.System_Iterator_Value.Hash
+                    || hash == ApplicationEngine.System_Runtime_CurrentSigners.Hash;
                 IrValueKind returnKind = MapClrReturnTypeToValueKind(retType);
                 return (new IrCallSignature(descriptor.Parameters.Count, returnsValue, returnKind), descriptor.Name);
             }

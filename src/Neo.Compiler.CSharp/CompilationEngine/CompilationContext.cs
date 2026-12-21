@@ -113,12 +113,18 @@ namespace Neo.Compiler
         public IR.IrModule CreateIrModule() => IR.IrBuilder.Build(this);
 
         /// <summary>
+        /// Gets the summary report from the most recent <see cref="OptimizeIr"/> execution on this context, if any.
+        /// </summary>
+        public IR.IrOptimizationReport? LastIrOptimizationReport { get; private set; }
+
+        /// <summary>
         /// Runs multi-pass NeoIR optimizations and lowers the resulting verified IR back into this compilation context.
         /// </summary>
         public IR.IrOptimizationReport OptimizeIr(int maxIterations = 4)
         {
             IR.IrModule irModule = CreateIrModule();
-            (IR.IrModule optimized, IR.IrOptimizationReport report) = irModule.Optimize(maxIterations);
+            (IR.IrModule optimized, IR.IrOptimizationReport report) = irModule.Optimize(maxIterations, enableInlining: !Options.NoInline);
+            LastIrOptimizationReport = report;
             if (report.HasChanges)
                 IR.IrLowerer.ApplyToContext(this, optimized);
             return report;

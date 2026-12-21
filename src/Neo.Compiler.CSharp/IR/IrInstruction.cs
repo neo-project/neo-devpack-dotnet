@@ -84,7 +84,9 @@ public sealed class IrInstruction
         int? branchTargetOffset = null,
         bool clearBranchTarget = false,
         int? secondaryBranchTargetOffset = null,
-        bool clearSecondaryBranchTarget = false)
+        bool clearSecondaryBranchTarget = false,
+        LocationInformation? sourceLocation = null,
+        bool overrideSourceLocation = false)
     {
         return new IrInstruction(
             index ?? Index,
@@ -97,7 +99,7 @@ public sealed class IrInstruction
             InteropMethodName)
         {
             TargetFunction = TargetFunction,
-            SourceLocation = SourceLocation,
+            SourceLocation = overrideSourceLocation ? sourceLocation : (sourceLocation ?? SourceLocation),
         };
     }
 }

@@ -21,11 +21,16 @@ namespace Neo.Compiler.IR;
 
 /// <summary>
 /// Multi-pass optimizing transformer over <see cref="IrModule"/> and <see cref="IrFunction"/> CFGs.
-/// Performs interprocedural dead-function elimination, Stack-SSA type-driven redundant conversion removal,
-/// constant/algebraic peephole folding, CFG jump threading and block coalescing, and dead local-slot compaction.
+/// Performs interprocedural dead-function elimination, small leaf-function inlining, interprocedural
+/// argument/return type and constant propagation, Stack-SSA type-driven conversion and branch folding,
+/// algebraic/stack peepholes, CFG jump threading/coalescing, backward live-local dead-store elimination,
+/// and local-slot compaction.
 /// </summary>
 public static class IrOptimizer
 {
+    private const int MaxInlineReplacementBytes = 5;
+    private const int MaxSingleCallerInlineInstructions = 16;
+
     private sealed class MutableBlock
     {
         public int Id;
@@ -37,7 +42,10 @@ public static class IrOptimizer
         public bool IsFinallyEntry;
     }
 
-    public static (IrModule Module, IrOptimizationReport Report) Optimize(IrModule module, int maxIterations = 4)
+    public static (IrModule Module, IrOptimizationReport Report) Optimize(
+        IrModule module,
+        int maxIterations = 4,
+        bool enableInlining = true)
     {
         ArgumentNullException.ThrowIfNull(module);
         if (maxIterations < 1)
@@ -58,13 +66,41 @@ public static class IrOptimizer
             }
         }
 
+        // Work on cloned functions whenever module-level rewrites run so the caller's input IrModule
+        // is never mutated in-place (preserving reuse and defensive verifier rollback).
+        IrModule workingModule = new(
+            module.ContractName,
+            module.StaticSlotCount,
+            workingFunctions,
+            module.StaticFields,
+            module.MethodTokens);
+
+        // Pass 2: Small single-block leaf-function inlining (respecting enableInlining / --no-inline).
+        if (enableInlining)
+        {
+            (workingModule, IrOptimizationReport inlineReport) = InlineLeafFunctions(workingModule);
+            totalReport += inlineReport;
+            workingFunctions = workingModule.Functions;
+        }
+
+        // Pass 3: Interprocedural private-helper argument/return summaries (sound only when module roots are known).
+        Dictionary<IrFunction, IrSlotValue[]>? seedArgsByFunction = null;
+        if (hasExplicitRoots)
+        {
+            (workingModule, seedArgsByFunction) = ComputeInterproceduralSummaries(workingModule);
+            workingFunctions = workingModule.Functions;
+        }
+
         Dictionary<IrFunction, IrFunction> functionRemap = new(ReferenceEqualityComparer.Instance);
         List<IrFunction> optimizedFunctions = new(workingFunctions.Count);
         bool anyFunctionRebuilt = false;
 
         foreach (IrFunction fn in workingFunctions)
         {
-            (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunctionCore(fn, maxIterations);
+            IReadOnlyList<IrSlotValue>? seedArgs = seedArgsByFunction is not null && seedArgsByFunction.TryGetValue(fn, out var seeded)
+                ? seeded
+                : null;
+            (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunctionCore(fn, maxIterations, seedArgs);
             optimizedFunctions.Add(optFn);
             functionRemap[fn] = optFn;
             if (!ReferenceEquals(optFn, fn))
@@ -72,8 +108,6 @@ public static class IrOptimizer
             totalReport += fnReport;
         }
 
-        // Clone unchanged functions before remapping cross-function TargetFunction links so the
-        // input IrModule is never mutated in-place (preserving caller reuse and verifier rollback).
         if (anyFunctionRebuilt)
         {
             for (int i = 0; i < optimizedFunctions.Count; i++)
@@ -86,29 +120,17 @@ public static class IrOptimizer
                 }
             }
 
-            foreach (IrFunction fn in optimizedFunctions)
-            {
-                foreach (IrBasicBlock block in fn.BasicBlocks)
-                {
-                    foreach (IrInstruction instruction in block.Instructions)
-                    {
-                        if (instruction.TargetFunction is { } oldTarget && functionRemap.TryGetValue(oldTarget, out IrFunction? newTarget))
-                        {
-                            instruction.TargetFunction = newTarget;
-                        }
-                    }
-                }
-            }
+            RemapTargetFunctions(optimizedFunctions, functionRemap);
         }
 
         IrModule currentModule = new(
-            module.ContractName,
-            module.StaticSlotCount,
+            workingModule.ContractName,
+            workingModule.StaticSlotCount,
             optimizedFunctions,
-            module.StaticFields,
-            module.MethodTokens);
+            workingModule.StaticFields,
+            workingModule.MethodTokens);
 
-        // Final interprocedural sweep in case constant branch folding eliminated the last call to a private helper.
+        // Pass 4: Final interprocedural sweep in case inlining or constant branch folding eliminated the last call to a helper.
         if (hasExplicitRoots)
         {
             IrCallGraph postGraph = currentModule.BuildCallGraph();
@@ -140,7 +162,7 @@ public static class IrOptimizer
         if (maxIterations < 1)
             maxIterations = 1;
 
-        (IrFunction optimized, IrOptimizationReport report) = OptimizeFunctionCore(function, maxIterations);
+        (IrFunction optimized, IrOptimizationReport report) = OptimizeFunctionCore(function, maxIterations, seedArguments: null);
         if (!ReferenceEquals(optimized, function))
         {
             int baselineStaticSlots = InferBaselineStaticSlotCount(function);
@@ -151,7 +173,502 @@ public static class IrOptimizer
         return (optimized, report);
     }
 
-    private static (IrFunction Function, IrOptimizationReport Report) OptimizeFunctionCore(IrFunction function, int maxIterations)
+    private static (IrModule Module, IrOptimizationReport Report) InlineLeafFunctions(IrModule module)
+    {
+        IrCallGraph callGraph = module.BuildCallGraph();
+
+        // Count direct CALL/CALL_L sites and record tail-jump targets across the module.
+        Dictionary<IrFunction, int> directCallCounts = new(ReferenceEqualityComparer.Instance);
+        HashSet<IrFunction> tailJumpTargets = new(ReferenceEqualityComparer.Instance);
+
+        foreach (IrFunction fn in module.Functions)
+        {
+            foreach (IrBasicBlock block in fn.BasicBlocks)
+            {
+                foreach (IrInstruction ins in block.Instructions)
+                {
+                    if (ins.TargetFunction is not { } target)
+                        continue;
+
+                    if (IrOpStackEffect.IsDirectCall(ins.OpCode))
+                    {
+                        directCallCounts[target] = directCallCounts.GetValueOrDefault(target) + 1;
+                    }
+                    else if (IrOpStackEffect.IsUnconditionalBranch(ins.OpCode))
+                    {
+                        tailJumpTargets.Add(target);
+                    }
+                }
+            }
+        }
+
+        // Identify inlinable single-block leaf functions and precompute their inline instruction templates.
+        Dictionary<IrFunction, List<IrInstruction>> inlineTemplates = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction candidate in module.Functions)
+        {
+            if (candidate.Kind == IrFunctionKind.StaticInitializer ||
+                callGraph.IsRecursive(candidate) ||
+                candidate.BasicBlocks.Count != 1 ||
+                candidate.LocalSlotCount != 0)
+            {
+                continue;
+            }
+
+            int callCount = directCallCounts.GetValueOrDefault(candidate);
+            if (callCount == 0)
+                continue;
+
+            bool isSingleCallerPrivate =
+                !candidate.IsExported &&
+                !callGraph.IsAddressTaken(candidate) &&
+                !tailJumpTargets.Contains(candidate) &&
+                callCount == 1;
+
+            if (TryBuildLeafInlineTemplate(candidate, isSingleCallerPrivate, out List<IrInstruction>? template))
+                inlineTemplates[candidate] = template!;
+        }
+
+        if (inlineTemplates.Count == 0)
+            return (module, default);
+
+        int callsInlined = 0;
+        Dictionary<IrFunction, IrFunction> remap = new(ReferenceEqualityComparer.Instance);
+        List<IrFunction> updatedFunctions = new(module.Functions.Count);
+        bool anyChanged = false;
+
+        foreach (IrFunction fn in module.Functions)
+        {
+            bool fnModified = false;
+            List<MutableBlock> blocks = ToMutableBlocks(fn);
+
+            foreach (MutableBlock block in blocks)
+            {
+                List<IrInstruction> src = block.Instructions;
+                List<IrInstruction>? dst = null;
+
+                for (int i = 0; i < src.Count; i++)
+                {
+                    IrInstruction ins = src[i];
+                    if (IrOpStackEffect.IsDirectCall(ins.OpCode) &&
+                        ins.TargetFunction is { } callee &&
+                        !ReferenceEquals(callee, fn) &&
+                        inlineTemplates.TryGetValue(callee, out List<IrInstruction>? template))
+                    {
+                        dst ??= new List<IrInstruction>(src.Count + template.Count);
+                        if (dst.Count == 0 && i > 0)
+                        {
+                            for (int k = 0; k < i; k++)
+                                dst.Add(src[k]);
+                        }
+
+                        foreach (IrInstruction tmpl in template)
+                        {
+                            dst.Add(tmpl.CloneWith(offset: ins.Offset, sourceLocation: ins.SourceLocation, overrideSourceLocation: true));
+                        }
+
+                        callsInlined++;
+                        fnModified = true;
+                        continue;
+                    }
+
+                    dst?.Add(ins);
+                }
+
+                if (dst is not null)
+                {
+                    if (dst.Count == 0)
+                        dst.Add(new IrInstruction(0, src[0].Offset, OpCode.NOP) { SourceLocation = src[0].SourceLocation });
+                    block.Instructions = dst;
+                }
+            }
+
+            if (fnModified)
+            {
+                IrFunction rebuilt = RebuildFunction(fn, blocks, fn.HasInitSlot, fn.LocalSlotCount, fn.Locals);
+                updatedFunctions.Add(rebuilt);
+                remap[fn] = rebuilt;
+                anyChanged = true;
+            }
+            else
+            {
+                updatedFunctions.Add(fn);
+                remap[fn] = fn;
+            }
+        }
+
+        if (!anyChanged)
+            return (module, default);
+
+        for (int i = 0; i < updatedFunctions.Count; i++)
+        {
+            if (ReferenceEquals(updatedFunctions[i], module.Functions[i]))
+            {
+                IrFunction cloned = CloneFunction(updatedFunctions[i]);
+                updatedFunctions[i] = cloned;
+                remap[module.Functions[i]] = cloned;
+            }
+        }
+
+        RemapTargetFunctions(updatedFunctions, remap);
+
+        IrModule updatedModule = new(
+            module.ContractName,
+            module.StaticSlotCount,
+            updatedFunctions,
+            module.StaticFields,
+            module.MethodTokens);
+
+        IrOptimizationReport report = new(
+            UnreachableFunctionsRemoved: 0,
+            UnreachableBlocksRemoved: 0,
+            BlocksCoalesced: 0,
+            BranchesSimplified: 0,
+            InstructionsEliminated: 0,
+            RedundantConversionsRemoved: 0,
+            DeadLocalStoresRemoved: 0,
+            LocalSlotsCompacted: 0,
+            InitSlotsEliminated: 0,
+            CallsInlined: callsInlined);
+
+        return (updatedModule, report);
+    }
+
+    private static bool TryBuildLeafInlineTemplate(
+        IrFunction callee,
+        bool isSingleCallerPrivate,
+        out List<IrInstruction>? template)
+    {
+        template = null;
+        if (callee.EntryStackDepth != callee.ParameterSlotCount)
+            return false;
+        IReadOnlyList<IrInstruction> instructions = callee.BasicBlocks[0].Instructions;
+        if (instructions.Count == 0 || instructions[^1].OpCode != OpCode.RET)
+            return false;
+
+        int start = 0;
+        if (callee.HasInitSlot)
+        {
+            if (instructions[0].OpCode != OpCode.INITSLOT)
+                return false;
+            start = 1;
+        }
+
+        int bodyLength = instructions.Count - 1 - start;
+        if (bodyLength < 0 || bodyLength > MaxSingleCallerInlineInstructions)
+            return false;
+
+        List<IrInstruction> body = new(bodyLength);
+        for (int i = start; i < instructions.Count - 1; i++)
+        {
+            IrInstruction ins = instructions[i];
+            if (ins.OpCode == OpCode.NOP)
+                continue;
+            if (!IsLeafInlineAllowedOp(ins.OpCode))
+                return false;
+            body.Add(ins);
+        }
+
+        List<IrInstruction> result;
+        if (!callee.HasInitSlot)
+        {
+            // No INITSLOT: callee consumes arguments directly from the evaluation stack.
+            foreach (IrInstruction ins in body)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out _, out _) &&
+                    kind is IrSlotKind.Local or IrSlotKind.Argument)
+                {
+                    return false;
+                }
+            }
+            result = body;
+        }
+        else if (callee.ParameterSlotCount == 0)
+        {
+            foreach (IrInstruction ins in body)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out _, out _) &&
+                    kind is IrSlotKind.Local or IrSlotKind.Argument)
+                {
+                    return false;
+                }
+            }
+            result = body;
+        }
+        else if (callee.ParameterSlotCount == 1)
+        {
+            List<int> argPositions = [];
+            for (int i = 0; i < body.Count; i++)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(body[i].OpCode, body[i].Operand.Span, out var kind, out bool isStore, out int slot))
+                {
+                    if (kind == IrSlotKind.Local || (kind == IrSlotKind.Argument && (isStore || slot != 0)))
+                        return false;
+                    if (kind == IrSlotKind.Argument)
+                        argPositions.Add(i);
+                }
+            }
+
+            if (argPositions.Count == 0)
+            {
+                result = [new IrInstruction(0, 0, OpCode.DROP), .. body];
+            }
+            else if (argPositions.Count == 1 && argPositions[0] == 0)
+            {
+                result = body[1..];
+            }
+            else if (argPositions.Count == 2 && argPositions[0] == 0 && argPositions[1] == 1)
+            {
+                result = [new IrInstruction(0, 0, OpCode.DUP), .. body[2..]];
+            }
+            else if (argPositions.Count == 1 && argPositions[0] == 1 && IsReorderablePurePush(body[0].OpCode))
+            {
+                result = [body[0], new IrInstruction(0, 0, OpCode.SWAP), .. body[2..]];
+            }
+            else
+            {
+                return false;
+            }
+        }
+        else if (callee.ParameterSlotCount == 2)
+        {
+            // Caller leaves [arg1, arg0] on the evaluation stack (arg0 on top).
+            List<(int Pos, int Slot)> argReads = [];
+            for (int i = 0; i < body.Count; i++)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(body[i].OpCode, body[i].Operand.Span, out var kind, out bool isStore, out int slot))
+                {
+                    if (kind == IrSlotKind.Local || (kind == IrSlotKind.Argument && (isStore || slot is < 0 or > 1)))
+                        return false;
+                    if (kind == IrSlotKind.Argument)
+                        argReads.Add((i, slot));
+                }
+            }
+
+            if (argReads.Count == 2 && argReads[0] == (0, 1) && argReads[1] == (1, 0))
+            {
+                result = body[2..];
+            }
+            else if (argReads.Count == 2 && argReads[0] == (0, 0) && argReads[1] == (1, 1))
+            {
+                result = [new IrInstruction(0, 0, OpCode.SWAP), .. body[2..]];
+            }
+            else
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        int replacementBytes = 0;
+        foreach (IrInstruction ins in result)
+            replacementBytes += 1 + ins.Operand.Length;
+
+        if (!isSingleCallerPrivate && replacementBytes > MaxInlineReplacementBytes)
+            return false;
+
+        if (result.Count > MaxSingleCallerInlineInstructions)
+            return false;
+
+        template = result;
+        return true;
+    }
+
+    private static bool IsLeafInlineAllowedOp(OpCode op)
+    {
+        if (IrOpStackEffect.IsConditionalBranch(op) ||
+            IrOpStackEffect.IsUnconditionalBranch(op) ||
+            IrOpStackEffect.IsDirectCall(op) ||
+            IrOpStackEffect.IsTry(op) ||
+            IrOpStackEffect.IsEndTry(op))
+        {
+            return false;
+        }
+
+        return op switch
+        {
+            OpCode.INITSLOT or OpCode.INITSSLOT or OpCode.RET or OpCode.ENDFINALLY or
+            OpCode.THROW or OpCode.ABORT or OpCode.ABORTMSG or OpCode.ASSERT or OpCode.ASSERTMSG or
+            OpCode.CALLA or OpCode.CALLT or OpCode.SYSCALL or OpCode.PUSHA or
+            OpCode.DEPTH or OpCode.CLEAR or
+            OpCode.PACK or OpCode.PACKSTRUCT or OpCode.PACKMAP or OpCode.UNPACK or
+            OpCode.PICK or OpCode.ROLL or OpCode.XDROP or OpCode.REVERSEN => false,
+            _ => IrOpStackEffect.TryGetStaticEffect(op, out IrStackEffect eff) && !eff.IsDynamic,
+        };
+    }
+
+    private static (IrModule Module, Dictionary<IrFunction, IrSlotValue[]> SeedArgs) ComputeInterproceduralSummaries(IrModule module)
+    {
+        IrCallGraph callGraph = module.BuildCallGraph();
+
+        // Exclude functions reachable through tail-jumps (e.g. ABI forwarders jumping to the
+        // underlying method with untrusted external arguments) from private argument seeding.
+        HashSet<IrFunction> tailJumpTargets = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction fn in module.Functions)
+        {
+            foreach (IrBasicBlock block in fn.BasicBlocks)
+            {
+                foreach (IrInstruction ins in block.Instructions)
+                {
+                    if (IrOpStackEffect.IsUnconditionalBranch(ins.OpCode) && ins.TargetFunction is { } target)
+                        tailJumpTargets.Add(target);
+                }
+            }
+        }
+
+        HashSet<IrFunction> argSeedEligible = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction fn in callGraph.ReachableFunctions)
+        {
+            if (!fn.IsExported &&
+                fn.Kind != IrFunctionKind.StaticInitializer &&
+                !callGraph.IsAddressTaken(fn) &&
+                !callGraph.IsRecursive(fn) &&
+                !tailJumpTargets.Contains(fn) &&
+                fn.ParameterSlotCount > 0 &&
+                fn.EntryStackDepth == fn.ParameterSlotCount)
+            {
+                argSeedEligible.Add(fn);
+            }
+        }
+
+        // Step A (bottom-up post-order): refine ReturnValueKind for non-recursive reachable helpers
+        // whose Roslyn return type was Unknown (e.g. object / interface helpers returning concrete types).
+        Dictionary<IrFunction, IrValueKind> refinedReturns = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction fn in callGraph.PostOrderFunctions)
+        {
+            if (!fn.ReturnsValue || fn.ReturnValueKind != IrValueKind.Unknown || callGraph.IsRecursive(fn))
+                continue;
+
+            IrFunctionDataFlow fnFlow = fn.AnalyzeDataFlow();
+            IrValueKind inferred = fnFlow.InferReturnValueKind();
+            if (inferred != IrValueKind.Unknown)
+                refinedReturns[fn] = inferred;
+        }
+
+        IrModule workingModule = module;
+        if (refinedReturns.Count > 0)
+        {
+            Dictionary<IrFunction, IrFunction> remap = new(ReferenceEqualityComparer.Instance);
+            List<IrFunction> clonedFunctions = new(module.Functions.Count);
+            foreach (IrFunction fn in module.Functions)
+            {
+                IrValueKind updatedRetKind = refinedReturns.TryGetValue(fn, out IrValueKind r) ? r : fn.ReturnValueKind;
+                IrFunction cloned = CloneFunction(fn, overrideReturnValueKind: updatedRetKind);
+                clonedFunctions.Add(cloned);
+                remap[fn] = cloned;
+            }
+
+            foreach (IrFunction fn in clonedFunctions)
+            {
+                foreach (IrBasicBlock block in fn.BasicBlocks)
+                {
+                    foreach (IrInstruction ins in block.Instructions)
+                    {
+                        if (ins.TargetFunction is { } oldTarget && remap.TryGetValue(oldTarget, out IrFunction? newTarget))
+                        {
+                            ins.TargetFunction = newTarget;
+                            if (ins.CallSignature is { } sig && newTarget.ReturnValueKind != IrValueKind.Unknown && sig.ReturnValueKind == IrValueKind.Unknown)
+                            {
+                                ins.CallSignature = sig with { ReturnValueKind = newTarget.ReturnValueKind };
+                            }
+                        }
+                    }
+                }
+            }
+
+            workingModule = new IrModule(
+                module.ContractName,
+                module.StaticSlotCount,
+                clonedFunctions,
+                module.StaticFields,
+                module.MethodTokens);
+
+            callGraph = workingModule.BuildCallGraph();
+            HashSet<IrFunction> remappedEligible = new(ReferenceEqualityComparer.Instance);
+            foreach (IrFunction oldEligible in argSeedEligible)
+            {
+                if (remap.TryGetValue(oldEligible, out IrFunction? newEligible))
+                    remappedEligible.Add(newEligible);
+            }
+            argSeedEligible = remappedEligible;
+        }
+
+        // Step B (top-down reverse post-order): meet call-site argument summaries into eligible private helpers.
+        Dictionary<IrFunction, IrSlotValue[]> accumulatedArgs = new(ReferenceEqualityComparer.Instance);
+        HashSet<IrFunction> poisoned = new(ReferenceEqualityComparer.Instance);
+
+        for (int i = callGraph.PostOrderFunctions.Count - 1; i >= 0; i--)
+        {
+            IrFunction caller = callGraph.PostOrderFunctions[i];
+            IReadOnlyList<IrSlotValue>? callerSeed = !poisoned.Contains(caller) && accumulatedArgs.TryGetValue(caller, out var acc)
+                ? acc
+                : null;
+            IrFunctionDataFlow callerFlow = IrDataFlow.Analyze(caller, callerSeed);
+
+            foreach (IrBasicBlock block in caller.BasicBlocks)
+            {
+                foreach (IrInstruction ins in block.Instructions)
+                {
+                    if (!IrOpStackEffect.IsDirectCall(ins.OpCode) ||
+                        ins.TargetFunction is not { } callee ||
+                        !argSeedEligible.Contains(callee) ||
+                        poisoned.Contains(callee))
+                    {
+                        continue;
+                    }
+
+                    if (!callerFlow.IsInstructionReachable(ins))
+                        continue;
+
+                    var consumed = callerFlow.GetConsumedValues(ins);
+                    int paramCount = callee.ParameterSlotCount;
+                    if (consumed.Count != paramCount)
+                    {
+                        poisoned.Add(callee);
+                        accumulatedArgs.Remove(callee);
+                        continue;
+                    }
+
+                    if (!accumulatedArgs.TryGetValue(callee, out IrSlotValue[]? summary))
+                    {
+                        summary = new IrSlotValue[paramCount];
+                        for (int p = 0; p < paramCount; p++)
+                        {
+                            // NeoVM calling convention places arg0 at the top of the call's consumed slice.
+                            summary[p] = IrSlotValue.FromStackValue(consumed[paramCount - 1 - p]);
+                        }
+                        accumulatedArgs[callee] = summary;
+                    }
+                    else
+                    {
+                        for (int p = 0; p < paramCount; p++)
+                        {
+                            summary[p] = summary[p].Meet(IrSlotValue.FromStackValue(consumed[paramCount - 1 - p]));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Keep only non-trivial summaries (at least one parameter with known kind or constant).
+        Dictionary<IrFunction, IrSlotValue[]> seedArgs = new(ReferenceEqualityComparer.Instance);
+        foreach (var (fn, summary) in accumulatedArgs)
+        {
+            if (poisoned.Contains(fn))
+                continue;
+            if (summary.Any(static s => s.Kind != IrValueKind.Unknown))
+                seedArgs[fn] = summary;
+        }
+
+        return (workingModule, seedArgs);
+    }
+
+    private static (IrFunction Function, IrOptimizationReport Report) OptimizeFunctionCore(
+        IrFunction function,
+        int maxIterations,
+        IReadOnlyList<IrSlotValue>? seedArguments)
     {
         IrFunction current = function;
         IrOptimizationReport total = default;
@@ -161,11 +678,14 @@ public static class IrOptimizer
             IrFunction iterStart = current;
             IrOptimizationReport iterReport = default;
 
-            (current, IrOptimizationReport peepReport) = OptimizeBlockInstructions(current);
+            (current, IrOptimizationReport peepReport) = OptimizeBlockInstructions(current, seedArguments);
             iterReport += peepReport;
 
-            (current, IrOptimizationReport cfgReport) = SimplifyControlFlow(current);
+            (current, IrOptimizationReport cfgReport) = SimplifyControlFlow(current, seedArguments);
             iterReport += cfgReport;
+
+            (current, IrOptimizationReport deadStoreReport) = EliminateDeadLocalStores(current, seedArguments);
+            iterReport += deadStoreReport;
 
             (current, IrOptimizationReport slotReport) = CompactLocalSlots(current);
             iterReport += slotReport;
@@ -199,9 +719,12 @@ public static class IrOptimizer
         return count;
     }
 
-    private static (IrFunction Function, IrOptimizationReport Report) OptimizeBlockInstructions(IrFunction function)
+    private static (IrFunction Function, IrOptimizationReport Report) OptimizeBlockInstructions(
+        IrFunction function,
+        IReadOnlyList<IrSlotValue>? seedArguments)
     {
-        IrFunctionDataFlow flow = function.AnalyzeDataFlow();
+        IrFunctionDataFlow flow = IrDataFlow.Analyze(function, seedArguments);
+        int[] localReadCounts = CountLocalReads(function);
         List<MutableBlock> blocks = ToMutableBlocks(function);
 
         int instructionsEliminated = 0;
@@ -213,6 +736,7 @@ public static class IrOptimizer
         {
             List<IrInstruction> src = block.Instructions;
             List<IrInstruction> dst = new(src.Count);
+            HashSet<IrInstruction> originalSet = new(src, ReferenceEqualityComparer.Instance);
 
             for (int i = 0; i < src.Count; i++)
             {
@@ -224,6 +748,36 @@ public static class IrOptimizer
                 {
                     instructionsEliminated++;
                     continue;
+                }
+
+                // DataFlow-driven constant materialization for LDLOC/LDARG when no larger than the load itself.
+                if (IrOpStackEffect.TryDecodeSlotAccess(op, ins.Operand.Span, out var loadSlotKind, out bool isLoadStore, out _) &&
+                    !isLoadStore &&
+                    loadSlotKind is IrSlotKind.Local or IrSlotKind.Argument &&
+                    flow.GetProducedValues(ins) is [var producedVal])
+                {
+                    int loadByteSize = 1 + ins.Operand.Length;
+                    if (producedVal.Kind == IrValueKind.Null)
+                    {
+                        dst.Add(ins.CloneWith(opCode: OpCode.PUSHNULL, operand: ReadOnlyMemory<byte>.Empty));
+                        rewritten = true;
+                        continue;
+                    }
+                    if (producedVal.Kind == IrValueKind.Boolean && producedVal.BoolConstant is bool constBool)
+                    {
+                        dst.Add(ins.CloneWith(opCode: constBool ? OpCode.PUSHT : OpCode.PUSHF, operand: ReadOnlyMemory<byte>.Empty));
+                        rewritten = true;
+                        continue;
+                    }
+                    if (producedVal.Kind == IrValueKind.Integer &&
+                        producedVal.IntConstant is BigInteger constInt &&
+                        IrOpStackEffect.TryEncodePushInteger(constInt, out OpCode matPushOp, out ReadOnlyMemory<byte> matOperand) &&
+                        1 + matOperand.Length <= loadByteSize)
+                    {
+                        dst.Add(ins.CloneWith(opCode: matPushOp, operand: matOperand));
+                        rewritten = true;
+                        continue;
+                    }
                 }
 
                 // Type-proven redundant CONVERT / NZ elimination.
@@ -246,6 +800,50 @@ public static class IrOptimizer
                     continue;
                 }
 
+                // DataFlow-driven ISNULL folding when input NeoVM kind is statically known.
+                if (op == OpCode.ISNULL &&
+                    flow.GetConsumedValues(ins) is [{ Kind: var isNullKind }] &&
+                    isNullKind != IrValueKind.Unknown)
+                {
+                    OpCode boolOp = isNullKind == IrValueKind.Null ? OpCode.PUSHT : OpCode.PUSHF;
+                    if (dst.Count >= 1 && CanDropPureProducer(dst[^1].OpCode))
+                    {
+                        dst[^1] = dst[^1].CloneWith(opCode: boolOp, operand: ReadOnlyMemory<byte>.Empty);
+                        instructionsEliminated++;
+                        continue;
+                    }
+                    if (i + 1 < src.Count && IrOpStackEffect.IsSinglePredicateBranch(src[i + 1].OpCode))
+                    {
+                        dst.Add(ins.CloneWith(opCode: OpCode.DROP, operand: ReadOnlyMemory<byte>.Empty));
+                        dst.Add(ins.CloneWith(opCode: boolOp, operand: ReadOnlyMemory<byte>.Empty));
+                        rewritten = true;
+                        continue;
+                    }
+                }
+
+                // DataFlow-driven ISTYPE folding when input NeoVM kind is statically known.
+                if (op == OpCode.ISTYPE &&
+                    ins.Operand.Length >= 1 &&
+                    (StackItemType)ins.Operand.Span[0] != StackItemType.Any &&
+                    flow.GetConsumedValues(ins) is [{ Kind: var isTypeKind }] &&
+                    isTypeKind != IrValueKind.Unknown)
+                {
+                    StackItemType targetType = (StackItemType)ins.Operand.Span[0];
+                    bool matched = isTypeKind != IrValueKind.Null &&
+                        isTypeKind == IrValueKindExtensions.FromStackItemType(targetType);
+                    OpCode boolOp = matched ? OpCode.PUSHT : OpCode.PUSHF;
+                    if (dst.Count >= 1 && CanDropPureProducer(dst[^1].OpCode))
+                    {
+                        dst[^1] = dst[^1].CloneWith(opCode: boolOp, operand: ReadOnlyMemory<byte>.Empty);
+                        instructionsEliminated++;
+                        continue;
+                    }
+                    dst.Add(ins.CloneWith(opCode: OpCode.DROP, operand: ReadOnlyMemory<byte>.Empty));
+                    dst.Add(ins.CloneWith(opCode: boolOp, operand: ReadOnlyMemory<byte>.Empty));
+                    rewritten = true;
+                    continue;
+                }
+
                 // Peephole combinations against already-emitted instructions in dst.
                 if (dst.Count >= 1)
                 {
@@ -262,12 +860,39 @@ public static class IrOptimizer
                         continue;
                     }
 
+                    // Fuse numeric comparisons with trailing JMPIF/JMPIFNOT.
+                    if (i == src.Count - 1 &&
+                        IrOpStackEffect.IsSinglePredicateBranch(op) &&
+                        TryFuseComparisonBranch(prev, op, flow, originalSet.Contains(prev), out OpCode fusedBranch))
+                    {
+                        dst[^1] = ins.CloneWith(opCode: fusedBranch);
+                        branchesSimplified++;
+                        instructionsEliminated++;
+                        continue;
+                    }
+
                     // NOT; NOT on proven Boolean -> cancel both.
                     if (op == OpCode.NOT && prev.OpCode == OpCode.NOT &&
+                        originalSet.Contains(prev) &&
                         flow.GetConsumedValues(prev) is [{ Kind: IrValueKind.Boolean }])
                     {
                         dst.RemoveAt(dst.Count - 1);
                         instructionsEliminated += 2;
+                        continue;
+                    }
+
+                    // EQUAL/NOTEQUAL/NUMEQUAL/NUMNOTEQUAL; NOT -> inverted equality op.
+                    if (op == OpCode.NOT && prev.OpCode is OpCode.EQUAL or OpCode.NOTEQUAL or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL)
+                    {
+                        OpCode invertedEq = prev.OpCode switch
+                        {
+                            OpCode.EQUAL => OpCode.NOTEQUAL,
+                            OpCode.NOTEQUAL => OpCode.EQUAL,
+                            OpCode.NUMEQUAL => OpCode.NUMNOTEQUAL,
+                            _ => OpCode.NUMEQUAL,
+                        };
+                        dst[^1] = prev.CloneWith(opCode: invertedEq);
+                        instructionsEliminated++;
                         continue;
                     }
 
@@ -279,34 +904,105 @@ public static class IrOptimizer
                         continue;
                     }
 
-                    // SWAP; SWAP -> cancel both.
-                    if (op == OpCode.SWAP && prev.OpCode == OpCode.SWAP)
+                    // PUSHNULL; EQUAL -> ISNULL, PUSHNULL; NOTEQUAL -> ISNULL; NOT.
+                    if (prev.OpCode == OpCode.PUSHNULL && op is OpCode.EQUAL or OpCode.NOTEQUAL)
                     {
-                        dst.RemoveAt(dst.Count - 1);
-                        instructionsEliminated += 2;
+                        dst[^1] = prev.CloneWith(opCode: OpCode.ISNULL, operand: ReadOnlyMemory<byte>.Empty);
+                        if (op == OpCode.NOTEQUAL)
+                        {
+                            dst.Add(ins.CloneWith(opCode: OpCode.NOT, operand: ReadOnlyMemory<byte>.Empty));
+                            rewritten = true;
+                        }
+                        else
+                        {
+                            instructionsEliminated++;
+                        }
                         continue;
                     }
 
-                    // DUP; DROP or OVER; DROP or pure single-push producer + DROP -> cancel.
-                    if (op == OpCode.DROP)
+                    // Stack permutation simplifications.
+                    if (op == OpCode.SWAP)
                     {
-                        if (prev.OpCode is OpCode.DUP or OpCode.OVER ||
-                            IrOpStackEffect.IsPureSinglePushProducer(prev.OpCode))
+                        if (prev.OpCode == OpCode.SWAP)
                         {
                             dst.RemoveAt(dst.Count - 1);
                             instructionsEliminated += 2;
                             continue;
                         }
+                        if (prev.OpCode == OpCode.DUP)
+                        {
+                            // DUP; SWAP -> DUP.
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (dst.Count >= 2 &&
+                            IsReorderablePurePush(dst[^2].OpCode) &&
+                            IsReorderablePurePush(dst[^1].OpCode))
+                        {
+                            (dst[^2], dst[^1]) = (dst[^1], dst[^2]);
+                            instructionsEliminated++;
+                            continue;
+                        }
                     }
 
-                    // Intra-block STLOC k; LDLOC k -> DUP; STLOC k (decouples redundant load and exposes dead slots).
+                    if (op == OpCode.OVER && prev.OpCode == OpCode.SWAP)
+                    {
+                        dst[^1] = ins.CloneWith(opCode: OpCode.TUCK);
+                        instructionsEliminated++;
+                        continue;
+                    }
+
+                    if (op == OpCode.TUCK && prev.OpCode == OpCode.SWAP)
+                    {
+                        dst[^1] = ins.CloneWith(opCode: OpCode.OVER);
+                        instructionsEliminated++;
+                        continue;
+                    }
+
+                    // DROP cancellations and stack-op fusions.
+                    if (op == OpCode.DROP)
+                    {
+                        if (CanDropPureProducer(prev.OpCode))
+                        {
+                            dst.RemoveAt(dst.Count - 1);
+                            instructionsEliminated += 2;
+                            continue;
+                        }
+                        if (prev.OpCode == OpCode.SWAP)
+                        {
+                            dst[^1] = ins.CloneWith(opCode: OpCode.NIP);
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (prev.OpCode == OpCode.TUCK)
+                        {
+                            dst[^1] = ins.CloneWith(opCode: OpCode.SWAP);
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (dst.Count >= 2 &&
+                            dst[^2].OpCode == OpCode.DUP &&
+                            IrOpStackEffect.TryDecodeSlotAccess(prev.OpCode, prev.Operand.Span, out _, out bool midIsStore, out _) &&
+                            midIsStore)
+                        {
+                            // DUP; STLOC/STARG/STSFLD; DROP -> STLOC/STARG/STSFLD.
+                            dst.RemoveAt(dst.Count - 2);
+                            instructionsEliminated += 2;
+                            continue;
+                        }
+                    }
+
+                    // Intra-block STLOC k; LDLOC k -> DUP; STLOC k ONLY when it either eliminates the sole read
+                    // of slot k (exposing the whole slot for compaction) or replaces a 2-byte LDLOC (slot >= 7).
                     if (IrOpStackEffect.TryDecodeSlotAccess(prev.OpCode, prev.Operand.Span, out var prevKind, out bool prevStore, out int prevSlot) &&
                         prevKind == IrSlotKind.Local && prevStore &&
                         IrOpStackEffect.TryDecodeSlotAccess(op, ins.Operand.Span, out var curKind, out bool curStore, out int curSlot) &&
                         curKind == IrSlotKind.Local && !curStore && prevSlot == curSlot)
                     {
+                        bool worthForwarding = prevSlot >= 7 ||
+                            (prevSlot >= 0 && prevSlot < localReadCounts.Length && localReadCounts[prevSlot] == 1);
                         bool precededByDupOrDepth = dst.Count >= 2 && dst[^2].OpCode is OpCode.DUP or OpCode.DEPTH;
-                        if (!precededByDupOrDepth)
+                        if (worthForwarding && !precededByDupOrDepth)
                         {
                             dst.RemoveAt(dst.Count - 1);
                             dst.Add(new IrInstruction(0, prev.Offset, OpCode.DUP) { SourceLocation = prev.SourceLocation });
@@ -316,9 +1012,41 @@ public static class IrOptimizer
                         }
                     }
 
-                    // Constant unary folding on integer push.
+                    // Constant unary folding, empty collection opcodes, and binary/algebraic folding on integer push.
                     if (IrOpStackEffect.TryDecodePushInteger(prev.OpCode, prev.Operand.Span, out BigInteger unaryConst))
                     {
+                        if (unaryConst.IsZero)
+                        {
+                            OpCode? emptyCollectionOp = op switch
+                            {
+                                OpCode.PACK or OpCode.NEWARRAY => OpCode.NEWARRAY0,
+                                OpCode.PACKSTRUCT or OpCode.NEWSTRUCT => OpCode.NEWSTRUCT0,
+                                OpCode.PACKMAP => OpCode.NEWMAP,
+                                _ => null,
+                            };
+                            if (emptyCollectionOp.HasValue)
+                            {
+                                dst[^1] = prev.CloneWith(opCode: emptyCollectionOp.Value, operand: ReadOnlyMemory<byte>.Empty);
+                                instructionsEliminated++;
+                                continue;
+                            }
+
+                            if (op == OpCode.NUMNOTEQUAL)
+                            {
+                                dst[^1] = prev.CloneWith(opCode: OpCode.NZ, operand: ReadOnlyMemory<byte>.Empty);
+                                instructionsEliminated++;
+                                continue;
+                            }
+                            if (op == OpCode.NUMEQUAL && i + 1 < src.Count && src[i + 1].OpCode == OpCode.NOT)
+                            {
+                                // PUSH0; NUMEQUAL; NOT -> NZ.
+                                dst[^1] = prev.CloneWith(opCode: OpCode.NZ, operand: ReadOnlyMemory<byte>.Empty);
+                                instructionsEliminated += 2;
+                                i++;
+                                continue;
+                            }
+                        }
+
                         if (op == OpCode.NZ)
                         {
                             dst[^1] = prev.CloneWith(
@@ -378,9 +1106,13 @@ public static class IrOptimizer
                                 OpCode.ADD => leftConst + unaryConst,
                                 OpCode.SUB => leftConst - unaryConst,
                                 OpCode.MUL when leftConst.GetByteCount() + unaryConst.GetByteCount() <= 30 => leftConst * unaryConst,
+                                OpCode.DIV when !unaryConst.IsZero => BigInteger.Divide(leftConst, unaryConst),
+                                OpCode.MOD when !unaryConst.IsZero => BigInteger.Remainder(leftConst, unaryConst),
                                 OpCode.AND => leftConst & unaryConst,
                                 OpCode.OR => leftConst | unaryConst,
                                 OpCode.XOR => leftConst ^ unaryConst,
+                                OpCode.MIN => BigInteger.Min(leftConst, unaryConst),
+                                OpCode.MAX => BigInteger.Max(leftConst, unaryConst),
                                 _ => null,
                             };
 
@@ -395,7 +1127,7 @@ public static class IrOptimizer
                             }
                         }
 
-                        // Type-safe algebraic identities on proven Integer left operand.
+                        // Type-safe algebraic identities and strength reductions on proven Integer left operand.
                         var binInputs = flow.GetConsumedValues(ins);
                         if (binInputs.Count == 2 && binInputs[0].Kind == IrValueKind.Integer)
                         {
@@ -416,6 +1148,19 @@ public static class IrOptimizer
                                 dst[^1] = ins.CloneWith(
                                     opCode: op == OpCode.ADD ? OpCode.INC : OpCode.DEC,
                                     operand: ReadOnlyMemory<byte>.Empty);
+                                instructionsEliminated++;
+                                continue;
+                            }
+                            if (unaryConst == BigInteger.MinusOne && op is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.XOR)
+                            {
+                                OpCode reducedOp = op switch
+                                {
+                                    OpCode.ADD => OpCode.DEC,
+                                    OpCode.SUB => OpCode.INC,
+                                    OpCode.MUL => OpCode.NEGATE,
+                                    _ => OpCode.INVERT,
+                                };
+                                dst[^1] = ins.CloneWith(opCode: reducedOp, operand: ReadOnlyMemory<byte>.Empty);
                                 instructionsEliminated++;
                                 continue;
                             }
@@ -453,7 +1198,9 @@ public static class IrOptimizer
         return (RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
     }
 
-    private static (IrFunction Function, IrOptimizationReport Report) SimplifyControlFlow(IrFunction function)
+    private static (IrFunction Function, IrOptimizationReport Report) SimplifyControlFlow(
+        IrFunction function,
+        IReadOnlyList<IrSlotValue>? seedArguments)
     {
         List<MutableBlock> blocks = ToMutableBlocks(function);
         Dictionary<int, MutableBlock> byId = blocks.ToDictionary(static b => b.Id);
@@ -462,7 +1209,7 @@ public static class IrOptimizer
         int instructionsEliminated = 0;
         IrFunctionDataFlow? flow = null;
 
-        // 1. Fold constant conditional branches & identical-target branches (preserving NeoVM type faults).
+        // 1. Fold constant conditional branches (literal or Stack-SSA DataFlow) & identical-target branches.
         foreach (MutableBlock block in blocks)
         {
             if (block.Instructions.Count == 0)
@@ -492,29 +1239,60 @@ public static class IrOptimizer
                     continue;
                 }
 
-                if (takenId == fallId)
+                flow ??= IrDataFlow.Analyze(function, seedArguments);
+                var consumed = flow.GetConsumedValues(term);
+                if (consumed is [var condVal] && condVal.TryGetTruthiness(out bool flowTruth))
                 {
-                    flow ??= function.AnalyzeDataFlow();
-                    var consumed = flow.GetConsumedValues(term);
-                    if (consumed is [{ Kind: var condKind }] && IsNonFaultingBooleanKind(condKind))
-                    {
-                        block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                        block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
-                        block.PrimaryTargetBlockId = takenId;
-                        block.FallThroughBlockId = null;
-                        branchesSimplified++;
-                        continue;
-                    }
+                    bool takeJump = (op is OpCode.JMPIF or OpCode.JMPIF_L) ? flowTruth : !flowTruth;
+                    int chosenTarget = takeJump ? takenId : fallId;
+                    block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.PrimaryTargetBlockId = chosenTarget;
+                    block.FallThroughBlockId = null;
+                    branchesSimplified++;
+                    continue;
+                }
+
+                if (takenId == fallId && consumed is [{ Kind: var condKind }] && IsNonFaultingBooleanKind(condKind))
+                {
+                    block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.PrimaryTargetBlockId = takenId;
+                    block.FallThroughBlockId = null;
+                    branchesSimplified++;
+                    continue;
                 }
             }
             else if (IrOpStackEffect.IsRelationalBranch(op) &&
                 block.PrimaryTargetBlockId is int relTaken &&
-                block.FallThroughBlockId is int relFall &&
-                relTaken == relFall)
+                block.FallThroughBlockId is int relFall)
             {
-                flow ??= function.AnalyzeDataFlow();
+                flow ??= IrDataFlow.Analyze(function, seedArguments);
                 var consumed = flow.GetConsumedValues(term);
-                if (consumed is [{ Kind: var leftKind }, { Kind: var rightKind }] &&
+                if (consumed is [{ IntConstant: { } leftConst }, { IntConstant: { } rightConst }])
+                {
+                    bool taken = op switch
+                    {
+                        OpCode.JMPEQ or OpCode.JMPEQ_L => leftConst == rightConst,
+                        OpCode.JMPNE or OpCode.JMPNE_L => leftConst != rightConst,
+                        OpCode.JMPLT or OpCode.JMPLT_L => leftConst < rightConst,
+                        OpCode.JMPLE or OpCode.JMPLE_L => leftConst <= rightConst,
+                        OpCode.JMPGT or OpCode.JMPGT_L => leftConst > rightConst,
+                        OpCode.JMPGE or OpCode.JMPGE_L => leftConst >= rightConst,
+                        _ => false,
+                    };
+                    int chosenTarget = taken ? relTaken : relFall;
+                    block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP));
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.PrimaryTargetBlockId = chosenTarget;
+                    block.FallThroughBlockId = null;
+                    branchesSimplified++;
+                    continue;
+                }
+
+                if (relTaken == relFall &&
+                    consumed is [{ Kind: var leftKind }, { Kind: var rightKind }] &&
                     IsNonFaultingIntegerKind(leftKind) && IsNonFaultingIntegerKind(rightKind))
                 {
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
@@ -570,6 +1348,30 @@ public static class IrOptimizer
                 if (threaded != primaryId)
                 {
                     block.PrimaryTargetBlockId = threaded;
+                    branchesSimplified++;
+                }
+            }
+        }
+
+        // 2b. Replace unconditional JMP to a single-RET block with RET directly.
+        foreach (MutableBlock block in blocks)
+        {
+            IrInstruction term = block.Instructions[^1];
+            if (IrOpStackEffect.IsUnconditionalBranch(term.OpCode) &&
+                term.TargetFunction is null &&
+                block.PrimaryTargetBlockId is int targetId &&
+                byId.TryGetValue(targetId, out MutableBlock? targetBlock) &&
+                !targetBlock.IsCatchEntry && !targetBlock.IsFinallyEntry)
+            {
+                IrInstruction[] nonNop = targetBlock.Instructions.Where(static i => i.OpCode != OpCode.NOP).ToArray();
+                if (nonNop.Length == 1 && nonNop[0].OpCode == OpCode.RET)
+                {
+                    block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.RET)
+                    {
+                        SourceLocation = term.SourceLocation ?? nonNop[0].SourceLocation,
+                    };
+                    block.PrimaryTargetBlockId = null;
+                    block.FallThroughBlockId = null;
                     branchesSimplified++;
                 }
             }
@@ -702,6 +1504,172 @@ public static class IrOptimizer
             return (function, default);
 
         return (RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
+    }
+
+    private static (IrFunction Function, IrOptimizationReport Report) EliminateDeadLocalStores(
+        IrFunction function,
+        IReadOnlyList<IrSlotValue>? seedArguments)
+    {
+        if (!function.HasInitSlot || function.LocalSlotCount <= 0 || function.LocalSlotCount > 64)
+            return (function, default);
+
+        int slotCount = function.LocalSlotCount;
+        ulong allLocalsMask = slotCount == 64 ? ulong.MaxValue : ((1UL << slotCount) - 1UL);
+        IrFunctionDataFlow flow = IrDataFlow.Analyze(function, seedArguments);
+
+        Dictionary<int, ulong> liveIn = function.BasicBlocks.ToDictionary(static b => b.Id, static _ => 0UL);
+        Queue<int> worklist = new();
+        HashSet<int> queued = [];
+        foreach (IrBasicBlock b in function.BasicBlocks)
+        {
+            if (queued.Add(b.Id))
+                worklist.Enqueue(b.Id);
+        }
+
+        int budget = Math.Max(128, function.BasicBlocks.Count * 32);
+        while (worklist.TryDequeue(out int blockId) && budget-- > 0)
+        {
+            queued.Remove(blockId);
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
+
+            ulong live = ComputeBlockLiveOut(block, liveIn, allLocalsMask);
+            for (int i = block.Instructions.Count - 1; i >= 0; i--)
+            {
+                live = TransferLivenessBackward(block.Instructions[i], live, slotCount, allLocalsMask, flow);
+            }
+
+            if (live != liveIn[blockId])
+            {
+                liveIn[blockId] = live;
+                foreach (int predId in block.PredecessorBlockIds)
+                {
+                    if (queued.Add(predId))
+                        worklist.Enqueue(predId);
+                }
+            }
+        }
+
+        // If liveness did not converge within budget, skip rewriting conservatively.
+        if (worklist.Count > 0)
+            return (function, default);
+
+        List<MutableBlock> mutableBlocks = ToMutableBlocks(function);
+        int deadStores = 0;
+
+        for (int bIdx = 0; bIdx < function.BasicBlocks.Count; bIdx++)
+        {
+            IrBasicBlock origBlock = function.BasicBlocks[bIdx];
+            MutableBlock mb = mutableBlocks[bIdx];
+            ulong live = ComputeBlockLiveOut(origBlock, liveIn, allLocalsMask);
+
+            for (int i = origBlock.Instructions.Count - 1; i >= 0; i--)
+            {
+                IrInstruction ins = origBlock.Instructions[i];
+                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
+                    kind == IrSlotKind.Local && isStore && slot >= 0 && slot < slotCount)
+                {
+                    ulong bit = 1UL << slot;
+                    if ((live & bit) == 0)
+                    {
+                        mb.Instructions[i] = new IrInstruction(0, ins.Offset, OpCode.DROP) { SourceLocation = ins.SourceLocation };
+                        deadStores++;
+                    }
+                    live &= ~bit;
+                    continue;
+                }
+
+                live = TransferLivenessBackward(ins, live, slotCount, allLocalsMask, flow);
+            }
+        }
+
+        if (deadStores == 0)
+            return (function, default);
+
+        IrOptimizationReport report = new(
+            UnreachableFunctionsRemoved: 0,
+            UnreachableBlocksRemoved: 0,
+            BlocksCoalesced: 0,
+            BranchesSimplified: 0,
+            InstructionsEliminated: 0,
+            RedundantConversionsRemoved: 0,
+            DeadLocalStoresRemoved: deadStores,
+            LocalSlotsCompacted: 0,
+            InitSlotsEliminated: 0);
+
+        return (RebuildFunction(function, mutableBlocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
+    }
+
+    private static ulong ComputeBlockLiveOut(IrBasicBlock block, Dictionary<int, ulong> liveIn, ulong allLocalsMask)
+    {
+        if (block.OutgoingEdges.Count == 0)
+        {
+            return block.Terminator.OpCode == OpCode.RET ? 0UL : allLocalsMask;
+        }
+
+        ulong live = 0UL;
+        foreach (IrControlFlowEdge edge in block.OutgoingEdges)
+        {
+            if (edge.Kind is IrEdgeKind.TryCatch or IrEdgeKind.TryFinally or IrEdgeKind.EndTryResume)
+                return allLocalsMask;
+            if (liveIn.TryGetValue(edge.TargetBlockId, out ulong targetLive))
+                live |= targetLive;
+        }
+        return live;
+    }
+
+    private static ulong TransferLivenessBackward(
+        IrInstruction ins,
+        ulong live,
+        int slotCount,
+        ulong allLocalsMask,
+        IrFunctionDataFlow flow)
+    {
+        if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot))
+        {
+            if (kind == IrSlotKind.Local && slot >= 0 && slot < slotCount)
+            {
+                ulong bit = 1UL << slot;
+                return isStore ? (live & ~bit) : (live | bit);
+            }
+            return live;
+        }
+
+        if (IsLivenessPreservingNonFaulting(ins, flow))
+            return live;
+
+        // Conservatively treat calls, throws, aborts, asserts, exception barriers, and
+        // potentially-faulting instructions as observing all local slots.
+        return allLocalsMask;
+    }
+
+    private static bool IsLivenessPreservingNonFaulting(IrInstruction ins, IrFunctionDataFlow flow)
+    {
+        OpCode op = ins.OpCode;
+        if (op is OpCode.NOP or OpCode.RET or OpCode.INITSLOT or
+            OpCode.JMP or OpCode.JMP_L or
+            OpCode.DUP or OpCode.DROP or OpCode.SWAP or OpCode.OVER or OpCode.NIP or
+            OpCode.ROT or OpCode.TUCK or OpCode.REVERSE3 or OpCode.REVERSE4 or
+            OpCode.ISNULL)
+        {
+            return true;
+        }
+
+        if (IrOpStackEffect.IsPureSinglePushProducer(op))
+            return true;
+
+        if (IrOpStackEffect.IsSinglePredicateBranch(op) || op == OpCode.NOT)
+        {
+            return flow.GetConsumedValues(ins) is [{ Kind: var k }] && IsNonFaultingBooleanKind(k);
+        }
+
+        if (IrOpStackEffect.IsRelationalBranch(op))
+        {
+            return flow.GetConsumedValues(ins) is [{ Kind: var lk }, { Kind: var rk }] &&
+                IsNonFaultingIntegerKind(lk) && IsNonFaultingIntegerKind(rk);
+        }
+
+        return false;
     }
 
     private static (IrFunction Function, IrOptimizationReport Report) CompactLocalSlots(IrFunction function)
@@ -853,6 +1821,77 @@ public static class IrOptimizer
         return (rebuilt, report);
     }
 
+    private static int[] CountLocalReads(IrFunction function)
+    {
+        int count = Math.Max(0, function.LocalSlotCount);
+        int[] reads = new int[count];
+        if (count == 0)
+            return reads;
+
+        foreach (IrBasicBlock block in function.BasicBlocks)
+        {
+            foreach (IrInstruction ins in block.Instructions)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
+                    kind == IrSlotKind.Local && !isStore && slot >= 0 && slot < count)
+                {
+                    reads[slot]++;
+                }
+            }
+        }
+        return reads;
+    }
+
+    private static bool TryFuseComparisonBranch(
+        IrInstruction prev,
+        OpCode branchOp,
+        IrFunctionDataFlow flow,
+        bool prevIsOriginal,
+        out OpCode fused)
+    {
+        bool jumpIfTrue = branchOp is OpCode.JMPIF or OpCode.JMPIF_L;
+        bool isLong = branchOp is OpCode.JMPIF_L or OpCode.JMPIFNOT_L;
+
+        if (prev.OpCode is OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL)
+        {
+            bool eq = (prev.OpCode == OpCode.NUMEQUAL) == jumpIfTrue;
+            fused = eq ? (isLong ? OpCode.JMPEQ_L : OpCode.JMPEQ) : (isLong ? OpCode.JMPNE_L : OpCode.JMPNE);
+            return true;
+        }
+
+        // LT/LE/GT/GE return false on Null whereas JMPLT/JMPLE/JMPGT/JMPGE fault on Null,
+        // so fuse them only when Stack-SSA proves both inputs are non-null Integer/Boolean.
+        if (prevIsOriginal && prev.OpCode is OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE)
+        {
+            var consumed = flow.GetConsumedValues(prev);
+            if (consumed is [{ Kind: var lk }, { Kind: var rk }] &&
+                IsNonFaultingIntegerKind(lk) && IsNonFaultingIntegerKind(rk))
+            {
+                fused = (prev.OpCode, jumpIfTrue, isLong) switch
+                {
+                    (OpCode.LT, true, false) or (OpCode.GE, false, false) => OpCode.JMPLT,
+                    (OpCode.LT, true, true) or (OpCode.GE, false, true) => OpCode.JMPLT_L,
+                    (OpCode.LE, true, false) or (OpCode.GT, false, false) => OpCode.JMPLE,
+                    (OpCode.LE, true, true) or (OpCode.GT, false, true) => OpCode.JMPLE_L,
+                    (OpCode.GT, true, false) or (OpCode.LE, false, false) => OpCode.JMPGT,
+                    (OpCode.GT, true, true) or (OpCode.LE, false, true) => OpCode.JMPGT_L,
+                    (OpCode.GE, true, false) or (OpCode.LT, false, false) => OpCode.JMPGE,
+                    _ => OpCode.JMPGE_L,
+                };
+                return true;
+            }
+        }
+
+        fused = OpCode.NOP;
+        return false;
+    }
+
+    private static bool CanDropPureProducer(OpCode opCode)
+        => opCode is OpCode.DUP or OpCode.OVER || IrOpStackEffect.IsPureSinglePushProducer(opCode);
+
+    private static bool IsReorderablePurePush(OpCode opCode)
+        => opCode != OpCode.DEPTH && IrOpStackEffect.IsPureSinglePushProducer(opCode);
+
     private static bool TryGetConstantBoolean(IrInstruction instruction, out bool value)
     {
         if (instruction.OpCode == OpCode.PUSHT)
@@ -934,7 +1973,27 @@ public static class IrOptimizer
         IrValueKind.Integer or
         IrValueKind.Boolean;
 
-    private static IrFunction CloneFunction(IrFunction function)
+    private static void RemapTargetFunctions(
+        List<IrFunction> functions,
+        Dictionary<IrFunction, IrFunction> functionRemap)
+    {
+        foreach (IrFunction fn in functions)
+        {
+            foreach (IrBasicBlock block in fn.BasicBlocks)
+            {
+                foreach (IrInstruction instruction in block.Instructions)
+                {
+                    if (instruction.TargetFunction is { } oldTarget &&
+                        functionRemap.TryGetValue(oldTarget, out IrFunction? newTarget))
+                    {
+                        instruction.TargetFunction = newTarget;
+                    }
+                }
+            }
+        }
+    }
+
+    private static IrFunction CloneFunction(IrFunction function, IrValueKind? overrideReturnValueKind = null)
     {
         List<IrBasicBlock> clonedBlocks = new(function.BasicBlocks.Count);
         foreach (IrBasicBlock block in function.BasicBlocks)
@@ -977,7 +2036,7 @@ public static class IrOptimizer
             function.IsSafe)
         {
             SourceMethod = function.SourceMethod,
-            ReturnValueKind = function.ReturnValueKind,
+            ReturnValueKind = overrideReturnValueKind ?? function.ReturnValueKind,
             LocalSlotRemap = function.LocalSlotRemap,
         };
     }

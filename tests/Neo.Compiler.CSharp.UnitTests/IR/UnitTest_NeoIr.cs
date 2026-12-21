@@ -1685,6 +1685,466 @@ public class UnitTest_NeoIr
         }
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void IteratorValueAndCurrentSignersVerifyAndExecuteCleanly(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.ComponentModel;
+
+            public class IteratorAndSignersSample : SmartContract
+            {
+                [DisplayName("seedAndCount")]
+                public static int SeedAndCount()
+                {
+                    Storage.Put(Storage.CurrentContext, "p:a", 10);
+                    Storage.Put(Storage.CurrentContext, "p:b", 20);
+                    int sum = 0;
+                    foreach (object item in Storage.Find(Storage.CurrentContext, "p:", FindOptions.ValuesOnly))
+                    {
+                        sum += (int)item;
+                    }
+                    return sum;
+                }
+
+                [DisplayName("signerCount")]
+                public static int SignerCount()
+                {
+                    var signers = Runtime.CurrentSigners();
+                    return signers is null ? -1 : signers.Length;
+                }
+            }
+            """;
+
+        CompilationOptions options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        options.VerifyIr = true;
+        options.OptimizeIr = true;
+
+        CompilationContext context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        Assert.AreEqual(0, context.CreateIrModule().VerifyStack().Count);
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<IteratorAndSignersProxy>(nef, manifest);
+        Assert.AreEqual((BigInteger)30, contract.SeedAndCount());
+        Assert.IsTrue(contract.SignerCount() >= 0);
+    }
+
+    [TestMethod]
+    public void LeafInliningEliminatesCallOverheadRespectsNoInlineAndPreservesArgOrder()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            public class LeafInlineSample : SmartContract
+            {
+                private static readonly int BaseOffset = 5;
+
+                private static int GetOffset() => BaseOffset;
+                private static int Square(int x) => x * x;
+                private static int IgnoreArg(int x) => 42;
+                private static int AddTen(int x) => 10 + x;
+                private static int SubOrdered(int a, int b) => a - b;
+                private static int ReverseSub(int a, int b) => b - a;
+                private static int SingleCallerHelper(int x) => (x + 1) * 3 - 2;
+
+                [DisplayName("compute")]
+                public static int Compute(int a, int b)
+                {
+                    return GetOffset()
+                        + Square(a)
+                        + IgnoreArg(b)
+                        + AddTen(a)
+                        + SubOrdered(a, b)
+                        + ReverseSub(b, a)
+                        + SingleCallerHelper(b);
+                }
+            }
+            """;
+
+        CompilationOptions optOptions = TestHelper.CreateDefaultOptions();
+        optOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+        optOptions.OptimizeIr = true;
+        optOptions.VerifyIr = true;
+
+        CompilationOptions noInlineOptions = TestHelper.CreateDefaultOptions();
+        noInlineOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+        noInlineOptions.OptimizeIr = true;
+        noInlineOptions.NoInline = true;
+        noInlineOptions.VerifyIr = true;
+
+        CompilationContext optContext = TestHelper.CompileSingleContract(source, optOptions);
+        CompilationContext noInlineContext = TestHelper.CompileSingleContract(source, noInlineOptions);
+
+        Assert.IsTrue(optContext.Success, string.Join(Environment.NewLine, optContext.Diagnostics));
+        Assert.IsTrue(noInlineContext.Success, string.Join(Environment.NewLine, noInlineContext.Diagnostics));
+
+        Assert.IsTrue(optContext.LastIrOptimizationReport.HasValue);
+        Assert.IsGreaterThan(0, optContext.LastIrOptimizationReport.Value.CallsInlined);
+        Assert.IsTrue(noInlineContext.LastIrOptimizationReport.HasValue);
+        Assert.AreEqual(0, noInlineContext.LastIrOptimizationReport.Value.CallsInlined);
+
+        var (optNef, optManifest, _) = optContext.CreateResults();
+        var (noInlineNef, noInlineManifest, _) = noInlineContext.CreateResults();
+        Assert.IsLessThan(noInlineNef.Script.Length, optNef.Script.Length);
+
+        var optEngine = new TestEngine(true);
+        var optContract = optEngine.Deploy<LeafInlineProxy>(optNef, optManifest);
+        var noInlineEngine = new TestEngine(true);
+        var noInlineContract = noInlineEngine.Deploy<LeafInlineProxy>(noInlineNef, noInlineManifest);
+
+        foreach (var (a, b) in new[] { (10, 3), (3, 10), (-4, 7), (0, 0) })
+        {
+            BigInteger? expected = noInlineContract.Compute(a, b);
+            long noInlineGas = noInlineEngine.FeeConsumed.Value;
+            BigInteger? actual = optContract.Compute(a, b);
+            long optGas = optEngine.FeeConsumed.Value;
+
+            Assert.AreEqual(expected, actual, $"Mismatch for ({a}, {b})");
+            Assert.IsLessThan(noInlineGas, optGas, $"Expected inlining to save GAS for ({a}, {b})");
+        }
+    }
+
+    [TestMethod]
+    public void InterproceduralSummariesPropagatePrivateHelperTypesAndReturnKindsSoundly()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.ComponentModel;
+
+            public class IpaSample : SmartContract
+            {
+                private static object AlwaysReturnsInt(int a, int b)
+                {
+                    if (a > b)
+                        return a - b;
+                    return b - a;
+                }
+
+                private static int PrivateFoldable(int x, bool mode, int delta)
+                {
+                    if (mode)
+                        return x + delta;
+                    return x - delta;
+                }
+
+                private static int DelegateTarget(int x) => x + 1;
+
+                [DisplayName("runIpa")]
+                public static int RunIpa(int input)
+                {
+                    int v1 = (int)AlwaysReturnsInt(input, 7);
+                    int v2 = PrivateFoldable(v1, true, 1);
+                    int v3 = PrivateFoldable(v2, true, 1);
+                    Func<int, int> fn = DelegateTarget;
+                    return v3 + fn(input);
+                }
+            }
+            """;
+
+        CompilationOptions baseOptions = TestHelper.CreateDefaultOptions();
+        baseOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+
+        CompilationOptions optOptions = TestHelper.CreateDefaultOptions();
+        optOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+        optOptions.OptimizeIr = true;
+        optOptions.VerifyIr = true;
+
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOptions);
+        CompilationContext optCtx = TestHelper.CompileSingleContract(source, optOptions);
+        Assert.IsTrue(baseCtx.Success);
+        Assert.IsTrue(optCtx.Success, string.Join(Environment.NewLine, optCtx.Diagnostics));
+
+        // Return-kind refinement must deduce Integer for AlwaysReturnsInt.
+        IrFunction alwaysIntFn = baseCtx.CreateIrModule().Functions.Single(static f => f.Name.Contains("AlwaysReturnsInt", StringComparison.Ordinal));
+        Assert.AreEqual(IrValueKind.Integer, alwaysIntFn.AnalyzeDataFlow().InferReturnValueKind());
+
+        // Constant boolean arg `mode = true` propagated into PrivateFoldable prunes its dead false branch.
+        IrModule optIr = optCtx.CreateIrModule();
+        Assert.AreEqual(0, optIr.VerifyStack().Count);
+        Assert.IsTrue(optCtx.LastIrOptimizationReport is { HasChanges: true });
+
+        var (baseNef, baseManifest, _) = baseCtx.CreateResults();
+        var (optNef, optManifest, _) = optCtx.CreateResults();
+        Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
+
+        var baseEngine = new TestEngine(true);
+        var baseContract = baseEngine.Deploy<IpaProxy>(baseNef, baseManifest);
+        var optEngine = new TestEngine(true);
+        var optContract = optEngine.Deploy<IpaProxy>(optNef, optManifest);
+
+        foreach (int input in new[] { -5, 0, 7, 25 })
+        {
+            Assert.AreEqual(baseContract.RunIpa(input), optContract.RunIpa(input));
+        }
+    }
+
+    [TestMethod]
+    public void DataFlowDepthNonConstantTypedBranchFusionAndIsTypeFolding()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.ComponentModel;
+
+            public class DepthAndFusionSample : SmartContract
+            {
+                private static int HelperWithTryCatch(bool shouldThrow)
+                {
+                    int acc = 0;
+                    try
+                    {
+                        acc = 11;
+                        if (shouldThrow)
+                            throw new Exception("boom");
+                    }
+                    catch
+                    {
+                        acc = 29;
+                    }
+                    return acc;
+                }
+
+                // Evaluates 100 + HelperWithTryCatch(...) so the caller stack is non-empty when DEPTH runs.
+                [DisplayName("nestedTrySum")]
+                public static int NestedTrySum(bool shouldThrow)
+                {
+                    return 100 + HelperWithTryCatch(shouldThrow);
+                }
+
+                // Nullable comparison must NOT fuse LT+JMPIF into JMPLT because Null < 1 is false, not FAULT.
+                [DisplayName("nullableLessThan")]
+                public static bool NullableLessThan(int? x)
+                {
+                    return x < 10;
+                }
+
+                // Proven integer loop/branch comparison CAN fuse LT+JMPIF into JMPLT safely.
+                [DisplayName("sumTo")]
+                public static int SumTo(int n)
+                {
+                    int total = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        total += i;
+                    }
+                    return total;
+                }
+            }
+            """;
+
+        CompilationOptions options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.Basic;
+        options.OptimizeIr = true;
+        options.VerifyIr = true;
+
+        CompilationContext ctx = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+        Assert.AreEqual(0, ctx.CreateIrModule().VerifyStack().Count);
+
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<DepthAndFusionProxy>(nef, manifest);
+
+        Assert.AreEqual((BigInteger)111, contract.NestedTrySum(false));
+        Assert.AreEqual((BigInteger)129, contract.NestedTrySum(true));
+        Assert.AreEqual(false, contract.NullableLessThan(null));
+        Assert.AreEqual(true, contract.NullableLessThan(5));
+        Assert.AreEqual(false, contract.NullableLessThan(15));
+        Assert.AreEqual((BigInteger)10, contract.SumTo(5));
+
+        // Synthetic IR check: ISTYPE folding, typed LT+JMPIF fusion, PUSHNULL+EQUAL, PUSH0+PACK,
+        // DIV/MOD/MIN/MAX folding, DUP+STLOC+DROP, SWAP pure-push reorder, and JMP->RET.
+        IrBasicBlock entry = new(0, 0, 100, [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+            new IrInstruction(1, 3, OpCode.PUSH10),
+            new IrInstruction(2, 4, OpCode.PUSH3),
+            new IrInstruction(3, 5, OpCode.DIV),             // 3
+            new IrInstruction(4, 6, OpCode.PUSH2),
+            new IrInstruction(5, 7, OpCode.MOD),             // 1
+            new IrInstruction(6, 8, OpCode.PUSH5),
+            new IrInstruction(7, 9, OpCode.MAX),             // 5
+            new IrInstruction(8, 10, OpCode.PUSH4),
+            new IrInstruction(9, 11, OpCode.MIN),            // 4
+            new IrInstruction(10, 12, OpCode.DUP),
+            new IrInstruction(11, 13, OpCode.STLOC0),
+            new IrInstruction(12, 14, OpCode.DROP),          // DUP; STLOC0; DROP -> STLOC0
+            new IrInstruction(13, 15, OpCode.LDLOC0),        // materialized as PUSH4 -> STLOC0 dead!
+            new IrInstruction(14, 16, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Integer }), // folds to PUSHT
+            new IrInstruction(15, 18, OpCode.JMPIF_L, branchTargetOffset: 200),
+        ], isEntryBlock: true);
+        IrBasicBlock deadBlock = new(1, 150, 152, [
+            new IrInstruction(16, 150, OpCode.PUSH0),
+            new IrInstruction(17, 151, OpCode.JMP_L, branchTargetOffset: 300),
+        ]);
+        IrBasicBlock liveBlock = new(2, 200, 205, [
+            new IrInstruction(18, 200, OpCode.PUSH0),
+            new IrInstruction(19, 201, OpCode.PACK),         // -> NEWARRAY0
+            new IrInstruction(20, 202, OpCode.PUSHNULL),
+            new IrInstruction(21, 203, OpCode.EQUAL),        // -> ISNULL -> PUSHF
+            new IrInstruction(22, 204, OpCode.JMP_L, branchTargetOffset: 300), // -> RET
+        ]);
+        IrBasicBlock retBlock = new(3, 300, 300, [
+            new IrInstruction(23, 300, OpCode.RET),
+        ]);
+        IrBuilder.WireBlockEdges([entry, deadBlock, liveBlock, retBlock]);
+
+        IrFunction synthFn = new(
+            "Synthetic.DataFlowFolds()",
+            IrFunctionKind.Ordinary,
+            entryOffset: 0,
+            hasInitSlot: true,
+            localSlotCount: 1,
+            parameterSlotCount: 0,
+            entryStackDepth: 0,
+            returnsValue: true,
+            returnType: ContractParameterType.Boolean,
+            basicBlocks: [entry, deadBlock, liveBlock, retBlock]);
+
+        (IrFunction optSynth, IrOptimizationReport synthReport) = IrOptimizer.OptimizeFunction(synthFn);
+        Assert.IsTrue(synthReport.HasChanges);
+        Assert.AreEqual(0, IrStackVerifier.Verify(optSynth).Count);
+        Assert.AreEqual(1, optSynth.BasicBlocks.Count);
+        CollectionAssert.AreEqual(
+            new[] { OpCode.PUSHF, OpCode.RET },
+            optSynth.BasicBlocks[0].Instructions.Select(static i => i.OpCode).ToArray());
+
+        // Verify DEPTH does NOT carry an IntConstant in IrDataFlow.
+        IrBasicBlock depthBlock = new(0, 0, 2, [
+            new IrInstruction(0, 0, OpCode.DEPTH),
+            new IrInstruction(1, 1, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction depthFn = new("DepthCheck()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [depthBlock]);
+        IrStackValue depthProduced = depthFn.AnalyzeDataFlow().GetProducedValues(depthBlock.Instructions[0])[0];
+        Assert.AreEqual(IrValueKind.Integer, depthProduced.Kind);
+        Assert.IsNull(depthProduced.IntConstant);
+    }
+
+    [TestMethod]
+    public void LivenessDeadStoreEliminationRemovesOverwrittenInitializersAndPreservesTryCatch()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.ComponentModel;
+
+            public class DeadStoreSample : SmartContract
+            {
+                [DisplayName("overwrittenInit")]
+                public static int OverwrittenInit(bool flag, int a, int b)
+                {
+                    int x = 123;
+                    if (flag)
+                        x = a;
+                    else
+                        x = b;
+                    return x;
+                }
+
+                [DisplayName("visibleInCatch")]
+                public static int VisibleInCatch(bool shouldThrow)
+                {
+                    int x = 7;
+                    try
+                    {
+                        if (shouldThrow)
+                            throw new Exception("err");
+                        x = 99;
+                    }
+                    catch
+                    {
+                        return x;
+                    }
+                    return x;
+                }
+            }
+            """;
+
+        CompilationOptions baseOptions = TestHelper.CreateDefaultOptions();
+        baseOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+
+        CompilationOptions optOptions = TestHelper.CreateDefaultOptions();
+        optOptions.Optimize = CompilationOptions.OptimizationType.Basic;
+        optOptions.OptimizeIr = true;
+        optOptions.VerifyIr = true;
+
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOptions);
+        CompilationContext optCtx = TestHelper.CompileSingleContract(source, optOptions);
+        Assert.IsTrue(baseCtx.Success);
+        Assert.IsTrue(optCtx.Success, string.Join(Environment.NewLine, optCtx.Diagnostics));
+        Assert.IsTrue(optCtx.LastIrOptimizationReport is { DeadLocalStoresRemoved: > 0 });
+
+        var (baseNef, baseManifest, _) = baseCtx.CreateResults();
+        var (optNef, optManifest, _) = optCtx.CreateResults();
+        Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
+
+        var optEngine = new TestEngine(true);
+        var contract = optEngine.Deploy<DeadStoreProxy>(optNef, optManifest);
+        Assert.AreEqual((BigInteger)11, contract.OverwrittenInit(true, 11, 22));
+        Assert.AreEqual((BigInteger)22, contract.OverwrittenInit(false, 11, 22));
+        Assert.AreEqual((BigInteger)7, contract.VisibleInCatch(true));
+        Assert.AreEqual((BigInteger)99, contract.VisibleInCatch(false));
+
+        // Verify FormatSummary covers both empty and populated reports.
+        Assert.AreEqual("no changes", default(IrOptimizationReport).FormatSummary());
+        string summary = optCtx.LastIrOptimizationReport.Value.FormatSummary();
+        StringAssert.Contains(summary, "dead store(s)");
+    }
+
+    public abstract class IteratorAndSignersProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("seedAndCount")]
+        public abstract BigInteger? SeedAndCount();
+
+        [DisplayName("signerCount")]
+        public abstract BigInteger? SignerCount();
+    }
+
+    public abstract class LeafInlineProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("compute")]
+        public abstract BigInteger? Compute(BigInteger a, BigInteger b);
+    }
+
+    public abstract class IpaProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("runIpa")]
+        public abstract BigInteger? RunIpa(BigInteger input);
+    }
+
+    public abstract class DepthAndFusionProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("nestedTrySum")]
+        public abstract BigInteger? NestedTrySum(bool shouldThrow);
+
+        [DisplayName("nullableLessThan")]
+        public abstract bool? NullableLessThan(BigInteger? x);
+
+        [DisplayName("sumTo")]
+        public abstract BigInteger? SumTo(BigInteger n);
+    }
+
+    public abstract class DeadStoreProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("overwrittenInit")]
+        public abstract BigInteger? OverwrittenInit(bool flag, BigInteger a, BigInteger b);
+
+        [DisplayName("visibleInCatch")]
+        public abstract BigInteger? VisibleInCatch(bool shouldThrow);
+    }
+
     public abstract class MetadataStructProxy(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
