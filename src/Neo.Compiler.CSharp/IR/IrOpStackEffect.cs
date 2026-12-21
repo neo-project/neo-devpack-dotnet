@@ -16,8 +16,8 @@ using System.Numerics;
 namespace Neo.Compiler.IR;
 
 /// <summary>
-/// Provides NeoVM instruction classification, constant operand decoding, slot decoding,
-/// and evaluation-stack effect specifications for <see cref="IrBuilder"/> and <see cref="IrStackVerifier"/>.
+/// Provides NeoVM instruction classification, constant operand encoding/decoding, slot encoding/decoding,
+/// branch inversion, and evaluation-stack effect specifications for NeoIR passes.
 /// </summary>
 public static class IrOpStackEffect
 {
@@ -33,6 +33,37 @@ public static class IrOpStackEffect
         OpCode.JMPLE or OpCode.JMPLE_L => true,
         _ => false,
     };
+
+    public static bool IsSinglePredicateBranch(OpCode opCode)
+        => opCode is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L;
+
+    public static bool IsRelationalBranch(OpCode opCode)
+        => IsConditionalBranch(opCode) && !IsSinglePredicateBranch(opCode);
+
+    public static bool TryInvertConditionalBranch(OpCode opCode, out OpCode inverted)
+    {
+        inverted = opCode switch
+        {
+            OpCode.JMPIF => OpCode.JMPIFNOT,
+            OpCode.JMPIF_L => OpCode.JMPIFNOT_L,
+            OpCode.JMPIFNOT => OpCode.JMPIF,
+            OpCode.JMPIFNOT_L => OpCode.JMPIF_L,
+            OpCode.JMPEQ => OpCode.JMPNE,
+            OpCode.JMPEQ_L => OpCode.JMPNE_L,
+            OpCode.JMPNE => OpCode.JMPEQ,
+            OpCode.JMPNE_L => OpCode.JMPEQ_L,
+            OpCode.JMPGT => OpCode.JMPLE,
+            OpCode.JMPGT_L => OpCode.JMPLE_L,
+            OpCode.JMPLE => OpCode.JMPGT,
+            OpCode.JMPLE_L => OpCode.JMPGT_L,
+            OpCode.JMPGE => OpCode.JMPLT,
+            OpCode.JMPGE_L => OpCode.JMPLT_L,
+            OpCode.JMPLT => OpCode.JMPGE,
+            OpCode.JMPLT_L => OpCode.JMPGE_L,
+            _ => OpCode.NOP,
+        };
+        return inverted != OpCode.NOP;
+    }
 
     public static bool IsUnconditionalBranch(OpCode opCode)
         => opCode is OpCode.JMP or OpCode.JMP_L;
@@ -59,6 +90,109 @@ public static class IrOpStackEffect
 
     public static bool SplitsBasicBlockAfter(OpCode opCode)
         => TerminatesSequentialFallThrough(opCode) || IsConditionalBranch(opCode) || IsTry(opCode);
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="opCode"/> pops 0 items, pushes 1 item,
+    /// has no side effects, and cannot fault when slot indices are valid.
+    /// </summary>
+    public static bool IsPureSinglePushProducer(OpCode opCode)
+    {
+        if (opCode is >= OpCode.PUSHINT8 and <= OpCode.PUSH16)
+            return true;
+
+        return opCode switch
+        {
+            OpCode.DEPTH or
+            OpCode.NEWARRAY0 or
+            OpCode.NEWSTRUCT0 or
+            OpCode.NEWMAP or
+            >= OpCode.LDSFLD0 and <= OpCode.LDSFLD or
+            >= OpCode.LDLOC0 and <= OpCode.LDLOC or
+            >= OpCode.LDARG0 and <= OpCode.LDARG => true,
+            _ => false,
+        };
+    }
+
+    public static bool TryEncodePushInteger(BigInteger value, out OpCode opCode, out ReadOnlyMemory<byte> operand)
+    {
+        if (value == BigInteger.MinusOne)
+        {
+            opCode = OpCode.PUSHM1;
+            operand = ReadOnlyMemory<byte>.Empty;
+            return true;
+        }
+
+        if (value >= BigInteger.Zero && value <= 16)
+        {
+            opCode = (OpCode)((int)OpCode.PUSH0 + (int)value);
+            operand = ReadOnlyMemory<byte>.Empty;
+            return true;
+        }
+
+        int byteCount = value.GetByteCount(isUnsigned: false);
+        int targetWidth = byteCount switch
+        {
+            <= 1 => 1,
+            <= 2 => 2,
+            <= 4 => 4,
+            <= 8 => 8,
+            <= 16 => 16,
+            <= 32 => 32,
+            _ => 0,
+        };
+
+        if (targetWidth == 0)
+        {
+            opCode = default;
+            operand = default;
+            return false;
+        }
+
+        byte[] buffer = new byte[targetWidth];
+        if (value.Sign < 0)
+            Array.Fill(buffer, (byte)0xFF);
+        value.TryWriteBytes(buffer, out _, isUnsigned: false, isBigEndian: false);
+
+        opCode = targetWidth switch
+        {
+            1 => OpCode.PUSHINT8,
+            2 => OpCode.PUSHINT16,
+            4 => OpCode.PUSHINT32,
+            8 => OpCode.PUSHINT64,
+            16 => OpCode.PUSHINT128,
+            _ => OpCode.PUSHINT256,
+        };
+        operand = buffer;
+        return true;
+    }
+
+    public static (OpCode OpCode, ReadOnlyMemory<byte> Operand) EncodeSlotAccess(IrSlotKind kind, bool isStore, byte slotIndex)
+    {
+        if (slotIndex <= 6)
+        {
+            OpCode compact = (kind, isStore) switch
+            {
+                (IrSlotKind.Local, false) => OpCode.LDLOC0 + slotIndex,
+                (IrSlotKind.Local, true) => OpCode.STLOC0 + slotIndex,
+                (IrSlotKind.Argument, false) => OpCode.LDARG0 + slotIndex,
+                (IrSlotKind.Argument, true) => OpCode.STARG0 + slotIndex,
+                (IrSlotKind.Static, false) => OpCode.LDSFLD0 + slotIndex,
+                _ => OpCode.STSFLD0 + slotIndex,
+            };
+            return (compact, ReadOnlyMemory<byte>.Empty);
+        }
+
+        OpCode wide = (kind, isStore) switch
+        {
+            (IrSlotKind.Local, false) => OpCode.LDLOC,
+            (IrSlotKind.Local, true) => OpCode.STLOC,
+            (IrSlotKind.Argument, false) => OpCode.LDARG,
+            (IrSlotKind.Argument, true) => OpCode.STARG,
+            (IrSlotKind.Static, false) => OpCode.LDSFLD,
+            _ => OpCode.STSFLD,
+        };
+        return (wide, new byte[] { slotIndex });
+    }
 
     public static bool TryDecodePushInteger(OpCode opCode, ReadOnlySpan<byte> operand, out BigInteger value)
     {
@@ -203,7 +337,6 @@ public static class IrOpStackEffect
     {
         switch (opCode)
         {
-            // Constants, literals, zero-input allocations, DEPTH, and slot loads: 0 -> 1
             case OpCode.PUSHINT8:
             case OpCode.PUSHINT16:
             case OpCode.PUSHINT32:
@@ -266,7 +399,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(0, 1);
                 return true;
 
-            // Control/no-stack-delta operations: 0 -> 0
             case OpCode.NOP:
             case OpCode.JMP:
             case OpCode.JMP_L:
@@ -281,7 +413,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(0, 0);
                 return true;
 
-            // Single-consumer void/branch/store operations: 1 -> 0
             case OpCode.JMPIF:
             case OpCode.JMPIF_L:
             case OpCode.JMPIFNOT:
@@ -318,7 +449,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(1, 0);
                 return true;
 
-            // Unary transformations and sized allocations: 1 -> 1
             case OpCode.ISNULL:
             case OpCode.ISTYPE:
             case OpCode.CONVERT:
@@ -342,7 +472,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(1, 1);
                 return true;
 
-            // Stack duplication/permutation primitives
             case OpCode.DUP:
                 effect = new IrStackEffect(1, 2);
                 return true;
@@ -367,7 +496,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(0, 0, ClearsStack: true);
                 return true;
 
-            // Two-consumer void/branch operations: 2 -> 0
             case OpCode.JMPEQ:
             case OpCode.JMPEQ_L:
             case OpCode.JMPNE:
@@ -386,7 +514,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(2, 0);
                 return true;
 
-            // Binary value-producing operations: 2 -> 1
             case OpCode.CAT:
             case OpCode.LEFT:
             case OpCode.RIGHT:
@@ -418,7 +545,6 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(2, 1);
                 return true;
 
-            // Ternary operations
             case OpCode.SETITEM:
                 effect = new IrStackEffect(3, 0);
                 return true;
@@ -429,12 +555,10 @@ public static class IrOpStackEffect
                 effect = new IrStackEffect(3, 1);
                 return true;
 
-            // 5-operand buffer copy: dst, dstOffset, src, srcOffset, count -> void
             case OpCode.MEMCPY:
                 effect = new IrStackEffect(5, 0);
                 return true;
 
-            // Context-dependent or count-dependent opcodes resolved by IrStackVerifier
             case OpCode.INITSLOT:
             case OpCode.CALL:
             case OpCode.CALL_L:

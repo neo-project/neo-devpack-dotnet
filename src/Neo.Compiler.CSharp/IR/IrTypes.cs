@@ -11,6 +11,8 @@
 
 using Neo.SmartContract;
 using Neo.VM;
+using Neo.VM.Types;
+using System.Numerics;
 
 namespace Neo.Compiler.IR;
 
@@ -52,10 +54,115 @@ public enum IrEdgeKind
 }
 
 /// <summary>
+/// Abstract NeoVM evaluation-stack value type lattice used by <see cref="IrDataFlow"/> and <see cref="IrOptimizer"/>.
+/// </summary>
+public enum IrValueKind
+{
+    Unknown = 0,
+    Null,
+    Boolean,
+    Integer,
+    ByteString,
+    Buffer,
+    Array,
+    Struct,
+    Map,
+    Pointer,
+    InteropInterface,
+}
+
+public static class IrValueKindExtensions
+{
+    public static IrValueKind Meet(this IrValueKind left, IrValueKind right)
+        => left == right ? left : IrValueKind.Unknown;
+
+    public static IrValueKind FromStackItemType(StackItemType type) => type switch
+    {
+        StackItemType.Boolean => IrValueKind.Boolean,
+        StackItemType.Integer => IrValueKind.Integer,
+        StackItemType.ByteString => IrValueKind.ByteString,
+        StackItemType.Buffer => IrValueKind.Buffer,
+        StackItemType.Array => IrValueKind.Array,
+        StackItemType.Struct => IrValueKind.Struct,
+        StackItemType.Map => IrValueKind.Map,
+        StackItemType.Pointer => IrValueKind.Pointer,
+        StackItemType.InteropInterface => IrValueKind.InteropInterface,
+        _ => IrValueKind.Unknown,
+    };
+
+    public static IrValueKind FromContractParameterType(ContractParameterType type) => type switch
+    {
+        ContractParameterType.Boolean => IrValueKind.Boolean,
+        ContractParameterType.Integer => IrValueKind.Integer,
+        ContractParameterType.ByteArray or
+        ContractParameterType.String or
+        ContractParameterType.Hash160 or
+        ContractParameterType.Hash256 or
+        ContractParameterType.PublicKey or
+        ContractParameterType.Signature => IrValueKind.ByteString,
+        ContractParameterType.Array => IrValueKind.Array,
+        ContractParameterType.Map => IrValueKind.Map,
+        ContractParameterType.InteropInterface => IrValueKind.InteropInterface,
+        _ => IrValueKind.Unknown,
+    };
+}
+
+/// <summary>
+/// Represents an SSA stack value produced either by an <see cref="IrInstruction"/> or a block-entry stack phi join.
+/// </summary>
+public readonly record struct IrStackValue(
+    int Id,
+    IrValueKind Kind,
+    BigInteger? IntConstant = null,
+    bool? BoolConstant = null,
+    int? DefiningInstructionIndex = null,
+    int? PhiBlockId = null)
+{
+    public bool TryGetTruthiness(out bool truthy)
+    {
+        if (BoolConstant.HasValue)
+        {
+            truthy = BoolConstant.Value;
+            return true;
+        }
+        if (IntConstant.HasValue)
+        {
+            truthy = IntConstant.Value != BigInteger.Zero;
+            return true;
+        }
+        if (Kind == IrValueKind.Null)
+        {
+            truthy = false;
+            return true;
+        }
+        truthy = false;
+        return false;
+    }
+
+    public override string ToString()
+    {
+        string suffix = BoolConstant.HasValue
+            ? $"({(BoolConstant.Value ? "true" : "false")})"
+            : IntConstant.HasValue
+                ? $"({IntConstant.Value})"
+                : string.Empty;
+        return $"%v{Id}:{Kind}{suffix}";
+    }
+}
+
+/// <summary>
+/// Block-entry SSA stack parameter merging stack position <see cref="StackDepthIndex"/> across predecessors.
+/// </summary>
+public readonly record struct IrBlockStackPhi(int BlockId, int StackDepthIndex, IrStackValue Value);
+
+/// <summary>
 /// Describes the evaluation-stack call contract of a direct, interop, token, or indirect call site.
 /// For <see cref="OpCode.CALLA"/>, <see cref="ArgumentCount"/> excludes the target pointer popped from the top of the stack.
 /// </summary>
-public readonly record struct IrCallSignature(int ArgumentCount, bool ReturnsValue);
+public readonly record struct IrCallSignature(
+    int ArgumentCount,
+    bool ReturnsValue,
+    IrValueKind ReturnValueKind = IrValueKind.Unknown);
 
 /// <summary>
 /// Captures symbol-level metadata for a NeoVM parameter, local variable, or static field slot.
@@ -87,4 +194,41 @@ public readonly record struct IrVerificationDiagnostic(
 {
     public override string ToString()
         => $"{FunctionName} [bb{BlockId} @0x{InstructionOffset:X4} {OpCode}]: {Message}";
+}
+
+/// <summary>
+/// Summarizes structural, algebraic, conversion, and slot optimizations applied by <see cref="IrOptimizer"/>.
+/// </summary>
+public readonly record struct IrOptimizationReport(
+    int UnreachableFunctionsRemoved,
+    int UnreachableBlocksRemoved,
+    int BlocksCoalesced,
+    int BranchesSimplified,
+    int InstructionsEliminated,
+    int RedundantConversionsRemoved,
+    int DeadLocalStoresRemoved,
+    int LocalSlotsCompacted,
+    int InitSlotsEliminated)
+{
+    public bool HasChanges =>
+        UnreachableFunctionsRemoved > 0 ||
+        UnreachableBlocksRemoved > 0 ||
+        BlocksCoalesced > 0 ||
+        BranchesSimplified > 0 ||
+        InstructionsEliminated > 0 ||
+        RedundantConversionsRemoved > 0 ||
+        DeadLocalStoresRemoved > 0 ||
+        LocalSlotsCompacted > 0 ||
+        InitSlotsEliminated > 0;
+
+    public static IrOptimizationReport operator +(IrOptimizationReport a, IrOptimizationReport b) => new(
+        a.UnreachableFunctionsRemoved + b.UnreachableFunctionsRemoved,
+        a.UnreachableBlocksRemoved + b.UnreachableBlocksRemoved,
+        a.BlocksCoalesced + b.BlocksCoalesced,
+        a.BranchesSimplified + b.BranchesSimplified,
+        a.InstructionsEliminated + b.InstructionsEliminated,
+        a.RedundantConversionsRemoved + b.RedundantConversionsRemoved,
+        a.DeadLocalStoresRemoved + b.DeadLocalStoresRemoved,
+        a.LocalSlotsCompacted + b.LocalSlotsCompacted,
+        a.InitSlotsEliminated + b.InitSlotsEliminated);
 }

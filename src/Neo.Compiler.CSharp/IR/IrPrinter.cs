@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Neo.VM;
+using Neo.VM.Types;
 using System;
 using System.Linq;
 using System.Text;
@@ -17,11 +18,12 @@ using System.Text;
 namespace Neo.Compiler.IR;
 
 /// <summary>
-/// Produces a deterministic textual dump of an <see cref="IrModule"/> and its <see cref="IrFunction"/> CFGs.
+/// Produces a deterministic textual dump of an <see cref="IrModule"/> and its <see cref="IrFunction"/> CFGs,
+/// optionally annotated with Stack-SSA value definitions, consumed inputs, and inferred NeoVM value types.
 /// </summary>
 public static class IrPrinter
 {
-    public static string Print(IrModule module)
+    public static string Print(IrModule module, bool includeDataFlow = false)
     {
         ArgumentNullException.ThrowIfNull(module);
 
@@ -41,22 +43,24 @@ public static class IrPrinter
         for (int i = 0; i < module.Functions.Count; i++)
         {
             sb.AppendLine();
-            PrintFunction(sb, module.Functions[i]);
+            PrintFunction(sb, module.Functions[i], includeDataFlow);
         }
 
         return sb.ToString();
     }
 
-    public static string Print(IrFunction function)
+    public static string Print(IrFunction function, bool includeDataFlow = false)
     {
         ArgumentNullException.ThrowIfNull(function);
         StringBuilder sb = new();
-        PrintFunction(sb, function);
+        PrintFunction(sb, function, includeDataFlow);
         return sb.ToString();
     }
 
-    private static void PrintFunction(StringBuilder sb, IrFunction function)
+    private static void PrintFunction(StringBuilder sb, IrFunction function, bool includeDataFlow)
     {
+        IrFunctionDataFlow? flow = includeDataFlow ? function.AnalyzeDataFlow() : null;
+
         sb.Append("func @").Append(function.Name).Append('(');
         sb.Append(string.Join(", ", function.Parameters.Select(static p => $"{p.Name}:{p.ParameterType}@arg{p.Index}")));
         sb.Append(") -> ").Append(function.ReturnType);
@@ -85,6 +89,17 @@ public static class IrPrinter
             if (block.IsFinallyHandlerEntry)
                 sb.Append(" [finally]");
 
+            if (flow is not null)
+            {
+                var phis = flow.GetBlockPhis(block.Id);
+                if (phis.Count > 0)
+                {
+                    sb.Append(" phis=(")
+                        .Append(string.Join(", ", phis.Select(static p => $"s{p.StackDepthIndex}={p.Value}")))
+                        .Append(')');
+                }
+            }
+
             if (block.PredecessorBlockIds.Count > 0)
             {
                 sb.Append(" preds=[")
@@ -103,10 +118,31 @@ public static class IrPrinter
 
             foreach (IrInstruction instruction in block.Instructions)
             {
-                sb.Append("    0x").Append(instruction.Offset.ToString("X4")).Append(": ")
-                    .Append(instruction.OpCode);
+                sb.Append("    0x").Append(instruction.Offset.ToString("X4")).Append(": ");
 
+                if (flow is not null)
+                {
+                    var produced = flow.GetProducedValues(instruction);
+                    if (produced.Count > 0)
+                    {
+                        sb.Append(string.Join(", ", produced.Select(static v => v.ToString()))).Append(" = ");
+                    }
+                }
+
+                sb.Append(instruction.OpCode);
                 FormatInstructionAnnotation(sb, function, instruction);
+
+                if (flow is not null)
+                {
+                    var consumed = flow.GetConsumedValues(instruction);
+                    if (consumed.Count > 0)
+                    {
+                        sb.Append("  ; uses(")
+                            .Append(string.Join(", ", consumed.Select(static v => $"%v{v.Id}")))
+                            .Append(')');
+                    }
+                }
+
                 sb.AppendLine();
             }
         }
@@ -126,6 +162,12 @@ public static class IrPrinter
         if (instruction.OpCode == OpCode.INITSSLOT && instruction.Operand.Length >= 1)
         {
             sb.Append(" count=").Append(instruction.Operand.Span[0]);
+            return;
+        }
+
+        if (instruction.OpCode is OpCode.CONVERT or OpCode.ISTYPE or OpCode.NEWARRAY_T && instruction.Operand.Length >= 1)
+        {
+            sb.Append(' ').Append((StackItemType)instruction.Operand.Span[0]);
             return;
         }
 

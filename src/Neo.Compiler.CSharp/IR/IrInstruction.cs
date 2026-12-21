@@ -16,7 +16,8 @@ namespace Neo.Compiler.IR;
 
 /// <summary>
 /// Typed intermediate-representation node for a single NeoVM instruction inside an <see cref="IrBasicBlock"/>.
-/// Preserves resolved branch/exception target offsets, intra-contract call edges, and static call signatures.
+/// Preserves resolved branch/exception target offsets, intra-contract call edges, static call signatures,
+/// and source sequence-point locations for round-trip lowering.
 /// </summary>
 public sealed class IrInstruction
 {
@@ -69,4 +70,34 @@ public sealed class IrInstruction
     /// Resolved interop service name (for <c>SYSCALL</c>) or contract method token name (for <c>CALLT</c>).
     /// </summary>
     public string? InteropMethodName { get; }
+
+    /// <summary>
+    /// Original compiler debug sequence-point information preserved across IR optimizations and lowering.
+    /// </summary>
+    internal LocationInformation? SourceLocation { get; init; }
+
+    internal IrInstruction CloneWith(
+        int? index = null,
+        int? offset = null,
+        OpCode? opCode = null,
+        ReadOnlyMemory<byte>? operand = null,
+        int? branchTargetOffset = null,
+        bool clearBranchTarget = false,
+        int? secondaryBranchTargetOffset = null,
+        bool clearSecondaryBranchTarget = false)
+    {
+        return new IrInstruction(
+            index ?? Index,
+            offset ?? Offset,
+            opCode ?? OpCode,
+            operand ?? Operand,
+            clearBranchTarget ? null : (branchTargetOffset ?? BranchTargetOffset),
+            clearSecondaryBranchTarget ? null : (secondaryBranchTargetOffset ?? SecondaryBranchTargetOffset),
+            CallSignature,
+            InteropMethodName)
+        {
+            TargetFunction = TargetFunction,
+            SourceLocation = SourceLocation,
+        };
+    }
 }

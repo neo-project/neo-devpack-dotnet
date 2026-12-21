@@ -63,6 +63,16 @@ namespace Neo.Compiler
         /// </summary>
         public bool RunAnalyzers { get; set; }
 
+        /// <summary>
+        /// Gets or sets whether compile-time NeoIR stack and slot verification runs after method conversion.
+        /// </summary>
+        public bool VerifyIr { get; set; }
+
+        /// <summary>
+        /// Gets or sets whether multi-pass NeoIR optimizations and IR-to-bytecode lowering run during compilation.
+        /// </summary>
+        public bool OptimizeIr { get; set; }
+
         public CSharpParseOptions GetParseOptions()
         {
             if (parseOptions is null)

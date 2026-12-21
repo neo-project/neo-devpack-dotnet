@@ -121,6 +121,9 @@ namespace Neo.Compiler
             };
             var checkedOption = new Option<bool>("--checked") { Description = "Indicates whether to check for overflow and underflow." };
             var assemblyOption = new Option<bool>("--assembly") { Description = "Indicates whether to generate assembly." };
+            var irOption = new Option<bool>("--ir") { Description = "Emit a Stack-SSA annotated NeoIR dump (.ir.txt)." };
+            var verifyIrOption = new Option<bool>("--verify-ir") { Description = "Run compile-time NeoIR stack and slot verification." };
+            var optimizeIrOption = new Option<bool>("--optimize-ir") { Description = "Run multi-pass NeoIR optimizations and lower back to NEF." };
             var generateArtifactsOption = new Option<Options.GenerateArtifactsKind>("--generate-artifacts") { Description = "Instruct the compiler how to generate artifacts." };
             var securityAnalysisOption = new Option<bool>("--security-analysis") { Description = "Whether to perform security analysis on the compiled contract" };
             var generateInterfaceOption = new Option<bool>("--generate-interface") { Description = "Generate interface file for contracts with the Contract attribute" };
@@ -143,6 +146,9 @@ namespace Neo.Compiler
             rootCommand.Options.Add(nullableOption);
             rootCommand.Options.Add(checkedOption);
             rootCommand.Options.Add(assemblyOption);
+            rootCommand.Options.Add(irOption);
+            rootCommand.Options.Add(verifyIrOption);
+            rootCommand.Options.Add(optimizeIrOption);
             rootCommand.Options.Add(generateArtifactsOption);
             rootCommand.Options.Add(securityAnalysisOption);
             rootCommand.Options.Add(generateInterfaceOption);
@@ -171,6 +177,9 @@ namespace Neo.Compiler
                     Nullable = parseResult.GetValue(nullableOption),
                     Checked = parseResult.GetValue(checkedOption),
                     Assembly = parseResult.GetValue(assemblyOption),
+                    EmitIr = parseResult.GetValue(irOption),
+                    VerifyIr = parseResult.GetValue(verifyIrOption),
+                    OptimizeIr = parseResult.GetValue(optimizeIrOption),
                     GenerateArtifacts = parseResult.GetValue(generateArtifactsOption),
                     SecurityAnalysis = parseResult.GetValue(securityAnalysisOption),
                     GenerateContractInterface = parseResult.GetValue(generateInterfaceOption),
@@ -784,6 +793,15 @@ namespace Neo.Compiler
                     {
                         Console.Error.WriteLine($"Failed to dumpnef: {ex}");
                     }
+                }
+                if (options.EmitIr)
+                {
+                    var irPath = Path.Combine(outputFolder, $"{baseName}.ir.txt");
+                    if (!TryFileOperation("write", irPath, () => File.WriteAllText(irPath, context.CreateIrModule().Dump(includeDataFlow: true))))
+                    {
+                        return 1;
+                    }
+                    WriteInfo(options, $"Created {irPath}");
                 }
                 WriteInfo(options, "Compilation completed successfully.");
 

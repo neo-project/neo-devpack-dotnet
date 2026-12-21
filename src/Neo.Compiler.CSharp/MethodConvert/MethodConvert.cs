@@ -94,6 +94,7 @@ namespace Neo.Compiler
         public IReadOnlyCollection<MethodConvert> Callees => _callees;
 
         public IReadOnlyList<(ILocalSymbol Symbol, byte SlotIndex)> Variables => _variableSymbols;
+        internal JumpTarget StartTarget => _startTarget;
         public bool IsEmpty => _instructions.Count == 0
             || _instructions is [{ OpCode: OpCode.RET }]
             || _instructions is [{ OpCode: OpCode.INITSLOT }, { OpCode: OpCode.RET }];
@@ -102,6 +103,36 @@ namespace Neo.Compiler
         /// captured local variable/parameter symbols when converting current method
         /// </summary>
         public HashSet<ISymbol> CapturedLocalSymbols { get; } = new(SymbolEqualityComparer.Default);
+
+        internal void ApplyLoweredIr(List<Instruction> loweredInstructions, IReadOnlyList<IR.IrSlotDescriptor> updatedLocals)
+        {
+            _instructions.Clear();
+            _instructions.AddRange(loweredInstructions);
+            _startTarget.Instruction = _instructions[0];
+
+            if (_variableSymbols.Count > 0)
+            {
+                List<(ILocalSymbol Symbol, byte SlotIndex)> remapped = new(updatedLocals.Count);
+                bool[] usedDescriptors = new bool[updatedLocals.Count];
+                foreach (var (localSym, _) in _variableSymbols)
+                {
+                    ContractParameterType paramType = localSym.Type.GetContractParameterType();
+                    for (int i = 0; i < updatedLocals.Count; i++)
+                    {
+                        if (!usedDescriptors[i] &&
+                            updatedLocals[i].Name == localSym.Name &&
+                            updatedLocals[i].ParameterType == paramType)
+                        {
+                            usedDescriptors[i] = true;
+                            remapped.Add((localSym, updatedLocals[i].Index));
+                            break;
+                        }
+                    }
+                }
+                _variableSymbols.Clear();
+                _variableSymbols.AddRange(remapped);
+            }
+        }
 
         #endregion
 

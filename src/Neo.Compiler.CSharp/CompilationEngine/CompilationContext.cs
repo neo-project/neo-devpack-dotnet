@@ -113,6 +113,20 @@ namespace Neo.Compiler
         public IR.IrModule CreateIrModule() => IR.IrBuilder.Build(this);
 
         /// <summary>
+        /// Runs multi-pass NeoIR optimizations and lowers the resulting verified IR back into this compilation context.
+        /// </summary>
+        public IR.IrOptimizationReport OptimizeIr(int maxIterations = 4)
+        {
+            IR.IrModule irModule = CreateIrModule();
+            (IR.IrModule optimized, IR.IrOptimizationReport report) = irModule.Optimize(maxIterations);
+            if (report.HasChanges)
+                IR.IrLowerer.ApplyToContext(this, optimized);
+            return report;
+        }
+
+        internal void ApplyIrModule(IR.IrModule module) => IR.IrLowerer.ApplyToContext(this, module);
+
+        /// <summary>
         /// Specify the contract to be compiled.
         /// </summary>
         /// <param name="engine"> CompilationEngine that contains the compilation syntax tree and compiled methods</param>
@@ -252,6 +266,33 @@ namespace Neo.Compiler
                 .Concat(_methodsForward.SelectMany(p => p.Instructions));
         }
 
+        internal void PruneUnreachableMethods(ISet<MethodConvert> survivingMethods)
+        {
+            for (int i = _methodsConverted.Count - 1; i >= 0; i--)
+            {
+                if (!survivingMethods.Contains(_methodsConverted[i]))
+                    _methodsConverted.RemoveAt(i);
+            }
+            _contextualLambdas.RemoveAll(m => !survivingMethods.Contains(m));
+            _methodsByRefAliases.RemoveAll(m => !survivingMethods.Contains(m));
+            for (int i = _methodsForward.Count - 1; i >= 0; i--)
+            {
+                if (!survivingMethods.Contains(_methodsForward[i]))
+                    _methodsForward.RemoveAt(i);
+            }
+        }
+
+        internal void RebuildScriptFromMethods()
+        {
+            _script = null;
+            Instruction[] instructions = GetInstructions().ToArray();
+            instructions.RebuildOffsets();
+            // Jump encoding is a size/canonicalization pass. Even when full optimizations are
+            // disabled, we still prefer short-form jumps when the target is within range.
+            BasicOptimizer.CompressJumps(instructions);
+            instructions.RebuildOperands();
+        }
+
         private int GetAbiOffset(IMethodSymbol method)
         {
             if (!_methodsForward.TryGetValue(method, out MethodConvert? convert))
@@ -311,12 +352,26 @@ namespace Neo.Compiler
             {
                 FinalizeByRefAliasMethods();
                 RemoveEmptyInitialize();
-                Instruction[] instructions = GetInstructions().ToArray();
-                instructions.RebuildOffsets();
-                // Jump encoding is a size/canonicalization pass. Even when full optimizations are
-                // disabled, we still prefer short-form jumps when the target is within range.
-                BasicOptimizer.CompressJumps(instructions);
-                instructions.RebuildOperands();
+                RebuildScriptFromMethods();
+                if (Options.OptimizeIr)
+                {
+                    OptimizeIr();
+                }
+                if (Options.VerifyIr)
+                {
+                    DiagnosticDescriptor irRule = new(
+                        DiagnosticId.IrVerificationFailed,
+                        "NeoIR verification failed",
+                        "{0}",
+                        DiagnosticCategory.Default,
+                        DiagnosticSeverity.Error,
+                        isEnabledByDefault: true);
+                    Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
+                    foreach (IR.IrVerificationDiagnostic irDiag in CreateIrModule().VerifyStack())
+                    {
+                        _diagnostics.Add(Diagnostic.Create(irRule, fallbackLoc, irDiag.ToString()));
+                    }
+                }
             }
             if (Success)
             {

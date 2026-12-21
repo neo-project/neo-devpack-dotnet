@@ -1042,7 +1042,10 @@ internal partial class MethodConvert
         }
         Instruction callInstruction = AddInstruction(OpCode.CALLA);
         int argumentCount = symbol.Parameters.Length + (NeedInstanceConstructor(symbol) ? 1 : 0);
-        callInstruction.IndirectCallSignature = new IR.IrCallSignature(argumentCount, !symbol.ReturnsVoid);
+        IR.IrValueKind retKind = symbol.ReturnsVoid
+            ? IR.IrValueKind.Unknown
+            : IR.IrValueKindExtensions.FromContractParameterType(symbol.ReturnType.GetContractParameterType());
+        callInstruction.IndirectCallSignature = new IR.IrCallSignature(argumentCount, !symbol.ReturnsVoid, retKind);
     }
 
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null)

@@ -101,4 +101,12 @@ public sealed class IrFunction
     public IReadOnlyDictionary<int, IrBasicBlock> BlocksById => _blocksById;
     public IReadOnlyDictionary<int, IrBasicBlock> BlocksByStartOffset => _blocksByStartOffset;
     public IrBasicBlock EntryBlock => BasicBlocks[0];
+
+    internal MethodConvert? SourceMethod { get; init; }
+
+    /// <summary>
+    /// Computes Stack-SSA value definitions, uses, and NeoVM value types across all reachable blocks of this function.
+    /// </summary>
+    public IrFunctionDataFlow AnalyzeDataFlow()
+        => IrDataFlow.Analyze(this);
 }

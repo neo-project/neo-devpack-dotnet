@@ -17,12 +17,13 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 
 namespace Neo.Compiler.IR;
 
 /// <summary>
 /// Lowers a compiled <see cref="CompilationContext"/> into a structured <see cref="IrModule"/>
-/// preserving typed method boundaries, slot descriptors, exception handlers, and call signatures.
+/// preserving typed method boundaries, slot descriptors, exception handlers, call signatures, and sequence points.
 /// </summary>
 internal static class IrBuilder
 {
@@ -91,7 +92,7 @@ internal static class IrBuilder
             staticFields,
             context.MethodTokens);
 
-        // Link intra-contract CALL / CALL_L / PUSHA / ABI-forwarder tail-jump edges and signatures.
+        // Link intra-contract CALL / CALL_L / PUSHA / ABI-forwarder tail-jump edges and typed return signatures.
         foreach (IrFunction function in module.Functions)
         {
             foreach (IrBasicBlock block in function.BasicBlocks)
@@ -105,7 +106,10 @@ internal static class IrBuilder
                         module.FunctionsByEntryOffset.TryGetValue(targetOffset, out IrFunction? callee))
                     {
                         instruction.TargetFunction = callee;
-                        instruction.CallSignature = new IrCallSignature(callee.EntryStackDepth, callee.ReturnsValue);
+                        instruction.CallSignature = new IrCallSignature(
+                            callee.EntryStackDepth,
+                            callee.ReturnsValue,
+                            IrValueKindExtensions.FromContractParameterType(callee.ReturnType));
                     }
                     else if (instruction.OpCode == OpCode.PUSHA &&
                         module.FunctionsByEntryOffset.TryGetValue(targetOffset, out IrFunction? pointerTarget))
@@ -117,7 +121,10 @@ internal static class IrBuilder
                         module.FunctionsByEntryOffset.TryGetValue(targetOffset, out IrFunction? tailTarget))
                     {
                         instruction.TargetFunction = tailTarget;
-                        instruction.CallSignature = new IrCallSignature(tailTarget.EntryStackDepth, tailTarget.ReturnsValue);
+                        instruction.CallSignature = new IrCallSignature(
+                            tailTarget.EntryStackDepth,
+                            tailTarget.ReturnsValue,
+                            IrValueKindExtensions.FromContractParameterType(tailTarget.ReturnType));
                     }
                 }
             }
@@ -205,7 +212,10 @@ internal static class IrBuilder
                 primaryTarget,
                 secondaryTarget,
                 callSig,
-                interopName));
+                interopName)
+            {
+                SourceLocation = raw.Location,
+            });
 
             bool isIntraFunctionBranch = raw.OpCode != OpCode.PUSHA && !IrOpStackEffect.IsDirectCall(raw.OpCode);
             if (isIntraFunctionBranch)
@@ -237,6 +247,36 @@ internal static class IrBuilder
         if (currentSlice.Count > 0)
             blocks.Add(CreateBlock(blocks.Count, currentSlice));
 
+        WireBlockEdges(blocks);
+
+        List<IrSlotDescriptor> parameters = BuildParameterDescriptors(context, method, kind);
+        List<IrSlotDescriptor> locals = method.Variables
+            .Select(static v => new IrSlotDescriptor(v.Symbol.Name, v.SlotIndex, v.Symbol.Type.GetContractParameterType()))
+            .ToList();
+
+        return new IrFunction(
+            functionName,
+            kind,
+            entryOffset,
+            hasInitSlot,
+            localSlotCount,
+            parameterSlotCount,
+            entryStackDepth,
+            returnsValue,
+            returnType,
+            blocks,
+            parameters,
+            locals,
+            exported?.Name,
+            exported is not null,
+            exported?.Safe ?? false)
+        {
+            SourceMethod = method,
+        };
+    }
+
+    internal static void WireBlockEdges(IReadOnlyList<IrBasicBlock> blocks)
+    {
         Dictionary<int, IrBasicBlock> blockByOffset = blocks.ToDictionary(static b => b.StartOffset);
         for (int b = 0; b < blocks.Count; b++)
         {
@@ -275,28 +315,6 @@ internal static class IrBuilder
                 block.AddEdge(new IrControlFlowEdge(blocks[b + 1].Id, IrEdgeKind.FallThrough));
             }
         }
-
-        List<IrSlotDescriptor> parameters = BuildParameterDescriptors(context, method, kind);
-        List<IrSlotDescriptor> locals = method.Variables
-            .Select(static v => new IrSlotDescriptor(v.Symbol.Name, v.SlotIndex, v.Symbol.Type.GetContractParameterType()))
-            .ToList();
-
-        return new IrFunction(
-            functionName,
-            kind,
-            entryOffset,
-            hasInitSlot,
-            localSlotCount,
-            parameterSlotCount,
-            entryStackDepth,
-            returnsValue,
-            returnType,
-            blocks,
-            parameters,
-            locals,
-            exported?.Name,
-            exported is not null,
-            exported?.Safe ?? false);
     }
 
     private static IrBasicBlock CreateBlock(int id, List<IrInstruction> slice)
@@ -351,11 +369,11 @@ internal static class IrBuilder
 
         if (raw.Operand is not null)
         {
-            if ((IrOpStackEffect.IsConditionalBranch(raw.OpCode) ||
-                 IrOpStackEffect.IsUnconditionalBranch(raw.OpCode) ||
-                 IrOpStackEffect.IsDirectCall(raw.OpCode) ||
-                 IrOpStackEffect.IsEndTry(raw.OpCode) ||
-                 raw.OpCode == OpCode.PUSHA))
+            if (IrOpStackEffect.IsConditionalBranch(raw.OpCode) ||
+                IrOpStackEffect.IsUnconditionalBranch(raw.OpCode) ||
+                IrOpStackEffect.IsDirectCall(raw.OpCode) ||
+                IrOpStackEffect.IsEndTry(raw.OpCode) ||
+                raw.OpCode == OpCode.PUSHA)
             {
                 if (raw.Operand.Length == 1)
                     return (raw.Offset + (sbyte)raw.Operand[0], null);
@@ -374,8 +392,10 @@ internal static class IrBuilder
             uint hash = BinaryPrimitives.ReadUInt32LittleEndian(raw.Operand);
             if (ApplicationEngine.Services.TryGetValue(hash, out InteropDescriptor? descriptor))
             {
-                bool returnsValue = descriptor.Handler.ReturnType != typeof(void);
-                return (new IrCallSignature(descriptor.Parameters.Count, returnsValue), descriptor.Name);
+                Type retType = descriptor.Handler.ReturnType;
+                bool returnsValue = retType != typeof(void);
+                IrValueKind returnKind = MapClrReturnTypeToValueKind(retType);
+                return (new IrCallSignature(descriptor.Parameters.Count, returnsValue, returnKind), descriptor.Name);
             }
             return (null, $"0x{hash:X8}");
         }
@@ -397,5 +417,18 @@ internal static class IrBuilder
         }
 
         return (null, null);
+    }
+
+    private static IrValueKind MapClrReturnTypeToValueKind(Type clrType)
+    {
+        if (clrType == typeof(bool))
+            return IrValueKind.Boolean;
+        if (clrType == typeof(BigInteger) || clrType == typeof(int) || clrType == typeof(long) ||
+            clrType == typeof(uint) || clrType == typeof(ulong) || clrType == typeof(byte) ||
+            clrType == typeof(sbyte) || clrType == typeof(short) || clrType == typeof(ushort))
+            return IrValueKind.Integer;
+        if (clrType == typeof(byte[]) || clrType == typeof(string) || clrType == typeof(UInt160) || clrType == typeof(UInt256))
+            return IrValueKind.ByteString;
+        return IrValueKind.Unknown;
     }
 }

@@ -60,8 +60,21 @@ public sealed class IrModule
         => IrStackVerifier.Verify(this);
 
     /// <summary>
+    /// Constructs the interprocedural call and function-pointer reference graph for this module.
+    /// </summary>
+    public IrCallGraph BuildCallGraph()
+        => IrCallGraph.Build(this);
+
+    /// <summary>
+    /// Runs multi-pass NeoIR optimizations (dead-function pruning, type-driven conversion/algebraic peepholes,
+    /// CFG simplification/coalescing, and dead local-slot compaction) and returns a verified optimized module.
+    /// </summary>
+    public (IrModule Module, IrOptimizationReport Report) Optimize(int maxIterations = 4)
+        => IrOptimizer.Optimize(this, maxIterations);
+
+    /// <summary>
     /// Formats a deterministic human-readable representation of the module's functions and CFGs.
     /// </summary>
-    public string Dump()
-        => IrPrinter.Print(this);
+    public string Dump(bool includeDataFlow = false)
+        => IrPrinter.Print(this, includeDataFlow);
 }
