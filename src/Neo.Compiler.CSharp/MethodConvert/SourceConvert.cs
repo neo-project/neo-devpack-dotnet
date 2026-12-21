@@ -75,7 +75,8 @@ internal partial class MethodConvert
             return;
 
         IEnumerable<ArgumentSyntax> arguments = SyntaxNode
-            .DescendantNodesAndSelf(descendIntoChildren: static node =>
+            .DescendantNodesAndSelf(descendIntoChildren: node =>
+                node == SyntaxNode ||
                 node is not LambdaExpressionSyntax and
                     not AnonymousMethodExpressionSyntax and
                     not LocalFunctionStatementSyntax)
@@ -250,6 +251,20 @@ internal partial class MethodConvert
                 else
                 {
                     ConvertStatement(model, syntax.Block);
+                }
+                break;
+            case LocalFunctionStatementSyntax syntax:
+                ValidateLocalFunctionStatement(model, syntax);
+                if (syntax.Body is not null)
+                {
+                    ConvertStatement(model, syntax.Body);
+                }
+                else if (syntax.ExpressionBody is not null)
+                {
+                    ConvertExpression(model, syntax.ExpressionBody.Expression);
+                    CopyStructReturn(model, syntax.ExpressionBody.Expression);
+                    if (Symbol.ReturnsVoid && IsExpressionReturningValue(model, syntax.ExpressionBody.Expression))
+                        AddInstruction(OpCode.DROP);
                 }
                 break;
             case RecordDeclarationSyntax record:
