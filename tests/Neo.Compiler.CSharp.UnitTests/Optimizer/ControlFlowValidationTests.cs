@@ -560,6 +560,120 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             return script;
         }
 
+        [TestMethod]
+        public void SharedFinallyPreservesReachableContinuationAfterAbortContinuation()
+        {
+            //   0: TRY 0, +10        (finally = 10)
+            //   3: PUSH1
+            //   4: JMPIF +4          (to 8)
+            //   6: ENDTRY +6         (to 12 -> ABORT)
+            //   8: ENDTRY +5         (to 13 -> PUSH1; RET)
+            //  10: NOP               (finally)
+            //  11: ENDFINALLY
+            //  12: ABORT
+            //  13: PUSH1
+            //  14: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.ENDTRY, 0x06,
+                (byte)OpCode.ENDTRY, 0x05,
+                (byte)OpCode.NOP,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[10]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[13]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[14]);
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+
+            using (ExecutionEngine originalEngine = new())
+            {
+                originalEngine.LoadScript(new Script(script));
+                Assert.AreEqual(VMState.HALT, originalEngine.Execute());
+                Assert.AreEqual(1, originalEngine.ResultStack.Count);
+                Assert.AreEqual(System.Numerics.BigInteger.One, originalEngine.ResultStack.Pop().GetInteger());
+            }
+
+            using (ExecutionEngine optimizedEngine = new())
+            {
+                optimizedEngine.LoadScript(optimizedNef.Script);
+                Assert.AreEqual(VMState.HALT, optimizedEngine.Execute());
+                Assert.AreEqual(1, optimizedEngine.ResultStack.Count);
+                Assert.AreEqual(System.Numerics.BigInteger.One, optimizedEngine.ResultStack.Pop().GetInteger());
+            }
+        }
+
+        [TestMethod]
+        [DataRow(OpCode.PUSH0, VMState.FAULT)]
+        [DataRow(OpCode.PUSH1, VMState.HALT)]
+        public void SharedMultiBlockFinallyPreservesReachableContinuation(OpCode condition, VMState expectedState)
+        {
+            //   0: TRY 0, +10        (finally = 10)
+            //   3: <condition>
+            //   4: JMPIF +4          (to 8)
+            //   6: ENDTRY +12        (to 18 -> ABORT)
+            //   8: ENDTRY +11        (to 19 -> PUSH2; RET)
+            //  10: PUSH1             (multi-block finally)
+            //  11: JMPIF +4          (to 15)
+            //  13: NOP
+            //  14: NOP
+            //  15: NOP
+            //  16: NOP
+            //  17: ENDFINALLY
+            //  18: ABORT
+            //  19: PUSH2
+            //  20: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x0A,
+                (byte)condition,
+                (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.ENDTRY, 0x0C,
+                (byte)OpCode.ENDTRY, 0x0B,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.NOP,
+                (byte)OpCode.NOP,
+                (byte)OpCode.NOP,
+                (byte)OpCode.NOP,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[10]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[17]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[19]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[20]);
+            Assert.IsTrue(coverage.basicBlockJump[15].Contains(18));
+            Assert.IsTrue(coverage.basicBlockJump[15].Contains(19));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+
+            using ExecutionEngine engine = new();
+            engine.LoadScript(optimizedNef.Script);
+            Assert.AreEqual(expectedState, engine.Execute());
+            if (expectedState == VMState.HALT)
+            {
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
         private static NefFile CreateNefFile(byte[] script)
         {
             return new NefFile
