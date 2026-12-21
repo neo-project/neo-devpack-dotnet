@@ -98,6 +98,137 @@ public class UnitTest_CrossActivationCapture
         Assert.IsTrue(context.Success, string.Join("\n", context.Diagnostics.Select(d => d.ToString())));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void GenericLocalLambdaReentry_ReportsCapture(CompilationOptions.OptimizationType optimization, bool genericType)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(CreateLocalLambdaContract(genericType, true), options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+            string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void GenericNonRecursiveLocalLambda_RemainsSupported(bool genericType)
+    {
+        var context = TestHelper.CompileSingleContract(CreateLocalLambdaContract(genericType, false));
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    private static string CreateLocalLambdaContract(bool genericType, bool reenter)
+    {
+        var outer = genericType ? "Helper<string>.Read" : "Helper.Read<string>";
+        var inner = genericType ? "Helper<int>.Read" : "Helper.Read<int>";
+        var callback = reenter ? $"() => {inner}(100, false)" : "() => 5";
+        return $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => {{outer}}("hello", true).Length;
+            }
+
+            public static class {{(genericType ? "Helper<T>" : "Helper")}}
+            {
+                public static T {{(genericType ? "Read" : "Read<T>")}}(T value, bool recurse)
+                {
+                    Func<T> read = () => value;
+                    Func<int> callback = {{callback}};
+                    if (recurse) callback();
+                    return read();
+                }
+            }
+            """;
+    }
+
+    [TestMethod]
+    public void GenericCallbackAfterIndirectInvocation_RemainsSupported()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => Read(() => 5, 1);
+
+                private static T Read<T>(Func<int> callback, T value)
+                {
+                    Func<T> read = () => value;
+                    Func<int>[] delegates = new Func<int>[] { callback };
+                    delegates[0]();
+                    callback.Invoke();
+                    return read();
+                }
+            }
+            """;
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    public void GenericUnusedDelegateParameter_RemainsSupported()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => Read(() => Read<int>(null, 100), 1);
+
+                private static T Read<T>(Func<int>? callback, T value)
+                {
+                    Func<T> read = () => value;
+                    return read();
+                }
+            }
+            """;
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GenericDelegateParameterInvokedByLocalLambda_ReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Probe() => Read(() => Read<int>(null, 100), "hello").Length;
+
+                private static T Read<T>(Func<int>? callback, T value)
+                {
+                    Func<T> read = () => value;
+                    Func<int> invoke = () => callback!.Invoke();
+                    if (callback is not null) invoke();
+                    return read();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+            string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
     private static string CreateGenericCallbackContract(bool genericType, bool reenter)
     {
         var helperType = genericType ? "Helper<int>" : "Helper";

@@ -169,8 +169,9 @@ internal partial class MethodConvert
         {
             SyntaxNode syntax = reference.GetSyntax();
             SemanticModel methodModel = model.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes(descendIntoChildren: node =>
-                node == syntax || node is not LambdaExpressionSyntax).OfType<InvocationExpressionSyntax>())
+            // Conservatively include calls inside nested anonymous functions:
+            // invoking a local delegate can re-enter a method with shared capture slots.
+            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 if (methodModel.GetSymbolInfo(call).Symbol is not IMethodSymbol callee)
                     continue;
@@ -230,8 +231,8 @@ internal partial class MethodConvert
         {
             SyntaxNode syntax = reference.GetSyntax();
             SemanticModel methodModel = model.Compilation.GetSemanticModel(syntax.SyntaxTree);
-            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes(descendIntoChildren: node =>
-                node == syntax || node is not AnonymousFunctionExpressionSyntax).OfType<InvocationExpressionSyntax>())
+            // A delegate parameter can also be invoked by a nested lambda.
+            foreach (InvocationExpressionSyntax call in syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 ExpressionSyntax target = call.Expression is MemberAccessExpressionSyntax member &&
                     member.Name.Identifier.ValueText == "Invoke" ? member.Expression : call.Expression;
