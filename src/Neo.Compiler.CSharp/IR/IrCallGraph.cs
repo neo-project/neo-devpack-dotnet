@@ -28,6 +28,7 @@ public sealed class IrCallGraph
     private readonly HashSet<IrFunction> _reachableSet;
     private readonly HashSet<IrFunction> _addressTakenFunctions;
     private readonly HashSet<IrFunction> _recursiveFunctions;
+    private readonly HashSet<IrFunction> _noReturnFunctions;
 
     private IrCallGraph(
         IReadOnlyList<IrFunction> rootFunctions,
@@ -39,7 +40,8 @@ public sealed class IrCallGraph
         Dictionary<IrFunction, IReadOnlyList<IrFunction>> allOutgoing,
         Dictionary<IrFunction, IReadOnlyList<IrFunction>> incomingCallers,
         HashSet<IrFunction> addressTakenFunctions,
-        HashSet<IrFunction> recursiveFunctions)
+        HashSet<IrFunction> recursiveFunctions,
+        HashSet<IrFunction> noReturnFunctions)
     {
         RootFunctions = rootFunctions;
         ReachableFunctions = reachableFunctions;
@@ -52,6 +54,7 @@ public sealed class IrCallGraph
         _reachableSet = [.. reachableFunctions];
         _addressTakenFunctions = addressTakenFunctions;
         _recursiveFunctions = recursiveFunctions;
+        _noReturnFunctions = noReturnFunctions;
     }
 
     public IReadOnlyList<IrFunction> RootFunctions { get; }
@@ -62,6 +65,7 @@ public sealed class IrCallGraph
     public bool IsReachable(IrFunction function) => _reachableSet.Contains(function);
     public bool IsAddressTaken(IrFunction function) => _addressTakenFunctions.Contains(function);
     public bool IsRecursive(IrFunction function) => _recursiveFunctions.Contains(function);
+    public bool IsNoReturn(IrFunction function) => _noReturnFunctions.Contains(function);
 
     public IReadOnlyList<IrFunction> DirectCalleesOf(IrFunction function)
         => _directCallees.TryGetValue(function, out var list) ? list : [];
@@ -209,6 +213,8 @@ public sealed class IrCallGraph
                 recursive.Add(start);
         }
 
+        HashSet<IrFunction> noReturn = ComputeNoReturnFunctions(module.Functions);
+
         return new IrCallGraph(
             roots,
             reachable,
@@ -219,7 +225,81 @@ public sealed class IrCallGraph
             outgoingMap.ToDictionary<KeyValuePair<IrFunction, List<IrFunction>>, IrFunction, IReadOnlyList<IrFunction>>(static kv => kv.Key, static kv => kv.Value.ToArray(), ReferenceEqualityComparer.Instance),
             callersMap.ToDictionary<KeyValuePair<IrFunction, List<IrFunction>>, IrFunction, IReadOnlyList<IrFunction>>(static kv => kv.Key, static kv => kv.Value.ToArray(), ReferenceEqualityComparer.Instance),
             addressTakenSet,
-            recursive);
+            recursive,
+            noReturn);
+    }
+
+    private static HashSet<IrFunction> ComputeNoReturnFunctions(IReadOnlyList<IrFunction> functions)
+    {
+        HashSet<IrFunction> canReturn = new(ReferenceEqualityComparer.Instance);
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (IrFunction fn in functions)
+            {
+                if (!canReturn.Contains(fn) && CanFunctionReturn(fn, canReturn))
+                {
+                    canReturn.Add(fn);
+                    changed = true;
+                }
+            }
+        }
+
+        HashSet<IrFunction> noReturn = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction fn in functions)
+        {
+            if (!canReturn.Contains(fn))
+                noReturn.Add(fn);
+        }
+        return noReturn;
+    }
+
+    private static bool CanFunctionReturn(IrFunction function, HashSet<IrFunction> canReturn)
+    {
+        HashSet<int> visited = [function.EntryBlock.Id];
+        Queue<int> queue = new();
+        queue.Enqueue(function.EntryBlock.Id);
+
+        while (queue.TryDequeue(out int blockId))
+        {
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
+
+            bool terminatedByNoReturnCall = false;
+            foreach (IrInstruction ins in block.Instructions)
+            {
+                if (ins.OpCode == OpCode.RET)
+                    return true;
+
+                if (IrOpStackEffect.IsUnconditionalBranch(ins.OpCode) && ins.TargetFunction is { } tailTarget)
+                {
+                    if (canReturn.Contains(tailTarget))
+                        return true;
+                    terminatedByNoReturnCall = true;
+                    break;
+                }
+
+                if (IrOpStackEffect.IsDirectCall(ins.OpCode) &&
+                    ins.TargetFunction is { } callee &&
+                    !canReturn.Contains(callee))
+                {
+                    terminatedByNoReturnCall = true;
+                    break;
+                }
+            }
+
+            if (terminatedByNoReturnCall)
+                continue;
+
+            foreach (IrControlFlowEdge edge in block.OutgoingEdges)
+            {
+                if (visited.Add(edge.TargetBlockId))
+                    queue.Enqueue(edge.TargetBlockId);
+            }
+        }
+
+        return false;
     }
 
     private static bool CanReachNonEmpty(

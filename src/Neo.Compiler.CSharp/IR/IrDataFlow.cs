@@ -112,36 +112,63 @@ public sealed class IrFunctionDataFlow
 }
 
 /// <summary>
-/// Abstract type and constant summary held in a local or argument slot during <see cref="IrDataFlow"/> analysis.
+/// Abstract type, constant, and signed-integer range summary held in a local or argument slot during <see cref="IrDataFlow"/> analysis.
 /// </summary>
 internal readonly record struct IrSlotValue(
     IrValueKind Kind,
     BigInteger? IntConstant = null,
-    bool? BoolConstant = null)
+    bool? BoolConstant = null,
+    IrIntRange? IntRange = null,
+    bool KnownNonNull = false,
+    IrByteStringConstant? ByteStringConstant = null)
 {
     public static readonly IrSlotValue Unknown = new(IrValueKind.Unknown);
     public static readonly IrSlotValue Null = new(IrValueKind.Null);
 
-    public static IrSlotValue FromStackValue(IrStackValue value) => new(
-        value.Kind,
-        value.Kind == IrValueKind.Integer ? value.IntConstant : null,
-        value.Kind == IrValueKind.Boolean ? value.BoolConstant : null);
+    public bool IsKnownNonNull => KnownNonNull || (Kind != IrValueKind.Unknown && Kind != IrValueKind.Null);
 
-    public IrSlotValue Meet(IrSlotValue other)
+    public IrIntRange? EffectiveIntRange => IntConstant.HasValue ? IrIntRange.Exact(IntConstant.Value) : IntRange;
+
+    public static IrSlotValue FromStackValue(IrStackValue value)
+    {
+        BigInteger? intConst = value.Kind == IrValueKind.Integer ? value.IntConstant : null;
+        IrIntRange? intRange = value.Kind == IrValueKind.Integer && !intConst.HasValue ? value.IntRange : null;
+        bool? boolConst = value.Kind == IrValueKind.Boolean ? value.BoolConstant : null;
+        IrByteStringConstant? bsConst = value.Kind == IrValueKind.ByteString ? value.ByteStringConstant : null;
+        bool nonNull = value.Kind == IrValueKind.Unknown && value.IsKnownNonNull;
+        return new IrSlotValue(value.Kind, intConst, boolConst, intRange, nonNull, bsConst);
+    }
+
+    public IrSlotValue Meet(IrSlotValue other, bool widen = false)
     {
         IrValueKind metKind = Kind.Meet(other.Kind);
         BigInteger? metInt = metKind == IrValueKind.Integer && IntConstant.HasValue && IntConstant == other.IntConstant
             ? IntConstant
             : null;
+        IrIntRange? metRange = null;
+        if (metKind == IrValueKind.Integer && !metInt.HasValue &&
+            EffectiveIntRange is { } r1 && other.EffectiveIntRange is { } r2)
+        {
+            IrIntRange joined = widen ? r1.WidenJoin(r2) : r1.Join(r2);
+            if (joined.IsConstant)
+                metInt = joined.Min;
+            else
+                metRange = joined;
+        }
         bool? metBool = metKind == IrValueKind.Boolean && BoolConstant.HasValue && BoolConstant == other.BoolConstant
             ? BoolConstant
             : null;
-        return new IrSlotValue(metKind, metInt, metBool);
+        IrByteStringConstant? metBs = metKind == IrValueKind.ByteString && ByteStringConstant.HasValue && ByteStringConstant == other.ByteStringConstant
+            ? ByteStringConstant
+            : null;
+        bool metNonNull = metKind == IrValueKind.Unknown && IsKnownNonNull && other.IsKnownNonNull;
+        return new IrSlotValue(metKind, metInt, metBool, metRange, metNonNull, metBs);
     }
 }
 
 /// <summary>
-/// Reconstructs explicit Stack-SSA value flow, Def-Use chains, and abstract NeoVM <see cref="IrValueKind"/> types over an <see cref="IrFunction"/>.
+/// Reconstructs explicit Stack-SSA value flow, Def-Use chains, abstract NeoVM <see cref="IrValueKind"/> types,
+/// signed integer intervals, and path-sensitive branch narrowings over an <see cref="IrFunction"/>.
 /// </summary>
 public static class IrDataFlow
 {
@@ -153,6 +180,7 @@ public static class IrDataFlow
         public ImmutableDictionary<int, int> SavedDepths = ImmutableDictionary<int, int>.Empty;
         public int[]? PhiValueIds;
         public bool IsDynamicDepth;
+        public int MergeCount;
     }
 
     public static IrFunctionDataFlow Analyze(IrFunction function)
@@ -175,7 +203,18 @@ public static class IrDataFlow
         }
 
         IrStackValue NewEntryValue(IrSlotValue slotVal, int phiBlock)
-            => new(nextValueId++, slotVal.Kind, slotVal.IntConstant, slotVal.BoolConstant, null, phiBlock);
+            => new(
+                nextValueId++,
+                slotVal.Kind,
+                slotVal.IntConstant,
+                slotVal.BoolConstant,
+                null,
+                phiBlock,
+                slotVal.IntRange,
+                slotVal.KnownNonNull)
+            {
+                ByteStringConstant = slotVal.ByteStringConstant,
+            };
 
         int localCount = Math.Max(0, function.LocalSlotCount);
         int paramCount = Math.Max(0, function.ParameterSlotCount);
@@ -277,6 +316,8 @@ public static class IrDataFlow
             List<IrStackValue> stack = [.. inState.EntryStack];
             IrSlotValue[] locals = inState.EntryLocals.ToArray();
             IrSlotValue[] args = inState.EntryArgs.ToArray();
+            int[] localGen = new int[locals.Length];
+            int[] argGen = new int[args.Length];
             ImmutableDictionary<int, int> savedDepths = inState.SavedDepths;
             bool isDynamic = inState.IsDynamicDepth;
             int? topSavedDepth = null;
@@ -289,6 +330,8 @@ public static class IrDataFlow
                     stack,
                     locals,
                     args,
+                    localGen,
+                    argGen,
                     ref isDynamic,
                     ref topSavedDepth,
                     ref savedDepths,
@@ -297,9 +340,18 @@ public static class IrDataFlow
                     AllocateStableId);
             }
 
-            ImmutableArray<IrStackValue> outStack = [.. stack];
+            ImmutableArray<IrStackValue> outStack = StripStackMetadata(stack);
             ImmutableArray<IrSlotValue> outLocals = [.. locals];
             ImmutableArray<IrSlotValue> outArgs = [.. args];
+
+            IrInstruction terminator = block.Terminator;
+            bool hasConditionalBranch =
+                block.OutgoingEdges.Count > 0 &&
+                IrOpStackEffect.IsConditionalBranch(terminator.OpCode) &&
+                consumedMap.ContainsKey(terminator.Index);
+            bool? provenBranchTaken = hasConditionalBranch
+                ? TryEvaluateStaticBranchTaken(terminator.OpCode, consumedMap[terminator.Index])
+                : null;
 
             foreach (IrControlFlowEdge edge in block.OutgoingEdges)
             {
@@ -356,6 +408,36 @@ public static class IrDataFlow
                             break;
                         }
 
+                    case IrEdgeKind.ConditionalTrue or IrEdgeKind.ConditionalFalse when hasConditionalBranch:
+                        {
+                            bool isTakenEdge = edge.Kind == IrEdgeKind.ConditionalTrue;
+                            if (provenBranchTaken.HasValue && provenBranchTaken.Value != isTakenEdge)
+                                break;
+
+                            (ImmutableArray<IrStackValue> edgeStack, ImmutableArray<IrSlotValue> edgeLocals, ImmutableArray<IrSlotValue> edgeArgs) =
+                                NarrowBranchEdge(
+                                    terminator.OpCode,
+                                    consumedMap[terminator.Index],
+                                    isTakenEdge,
+                                    outStack,
+                                    outLocals,
+                                    outArgs,
+                                    localGen,
+                                    argGen);
+                            MergeIntoSuccessor(
+                                function,
+                                edge.TargetBlockId,
+                                edgeStack,
+                                edgeLocals,
+                                edgeArgs,
+                                savedDepths,
+                                isDynamic,
+                                blockStates,
+                                Enqueue,
+                                ref nextValueId);
+                            break;
+                        }
+
                     default:
                         MergeIntoSuccessor(
                             function,
@@ -396,6 +478,8 @@ public static class IrDataFlow
                 List<IrStackValue> stack = [];
                 IrSlotValue[] locals = unknownLocals.ToArray();
                 IrSlotValue[] args = unknownArgs.ToArray();
+                int[] localGen = new int[locals.Length];
+                int[] argGen = new int[args.Length];
                 ImmutableDictionary<int, int> savedDepths = ImmutableDictionary<int, int>.Empty;
                 bool isDynamic = true;
                 int? topSavedDepth = null;
@@ -408,6 +492,8 @@ public static class IrDataFlow
                         stack,
                         locals,
                         args,
+                        localGen,
+                        argGen,
                         ref isDynamic,
                         ref topSavedDepth,
                         ref savedDepths,
@@ -598,14 +684,16 @@ public static class IrDataFlow
         Action<int> enqueue,
         ref int nextValueId)
     {
-        if (!function.BlocksById.ContainsKey(targetBlockId))
+        if (!function.BlocksById.TryGetValue(targetBlockId, out IrBasicBlock? targetBlock))
             return;
+
+        ImmutableArray<IrStackValue> cleanIncomingStack = StripStackMetadata(incomingStack);
 
         if (!blockStates.TryGetValue(targetBlockId, out BlockFlowState? existing))
         {
             blockStates[targetBlockId] = new BlockFlowState
             {
-                EntryStack = incomingStack,
+                EntryStack = cleanIncomingStack,
                 EntryLocals = incomingLocals,
                 EntryArgs = incomingArgs,
                 SavedDepths = incomingSavedDepths,
@@ -615,12 +703,42 @@ public static class IrDataFlow
             return;
         }
 
+        // Single-predecessor non-entry blocks (e.g. loop bodies and if/else arms) are not CFG join points:
+        // propagate the single predecessor's narrowed edge state directly instead of widening across re-visits.
+        bool isSinglePredecessorBlock =
+            targetBlockId != function.EntryBlock.Id &&
+            targetBlock.PredecessorBlockIds.Count == 1 &&
+            targetBlock.PredecessorBlockIds[0] != targetBlockId;
+
+        if (isSinglePredecessorBlock)
+        {
+            ImmutableArray<IrStackValue> nextStack = isDynamic ? ImmutableArray<IrStackValue>.Empty : cleanIncomingStack;
+            bool singleChanged =
+                existing.IsDynamicDepth != isDynamic ||
+                !existing.EntryLocals.SequenceEqual(incomingLocals) ||
+                !existing.EntryArgs.SequenceEqual(incomingArgs) ||
+                !SavedDepthsEqual(existing.SavedDepths, incomingSavedDepths) ||
+                !existing.EntryStack.SequenceEqual(nextStack);
+
+            if (singleChanged)
+            {
+                existing.IsDynamicDepth = isDynamic;
+                existing.EntryStack = nextStack;
+                existing.EntryLocals = incomingLocals;
+                existing.EntryArgs = incomingArgs;
+                existing.SavedDepths = incomingSavedDepths;
+                enqueue(targetBlockId);
+            }
+            return;
+        }
+
         bool changed = false;
+        bool widen = existing.MergeCount >= 2;
 
         var mergedLocals = existing.EntryLocals.ToBuilder();
         for (int i = 0; i < mergedLocals.Count && i < incomingLocals.Length; i++)
         {
-            IrSlotValue met = mergedLocals[i].Meet(incomingLocals[i]);
+            IrSlotValue met = mergedLocals[i].Meet(incomingLocals[i], widen);
             if (met != mergedLocals[i])
             {
                 mergedLocals[i] = met;
@@ -631,7 +749,7 @@ public static class IrDataFlow
         var mergedArgs = existing.EntryArgs.ToBuilder();
         for (int i = 0; i < mergedArgs.Count && i < incomingArgs.Length; i++)
         {
-            IrSlotValue met = mergedArgs[i].Meet(incomingArgs[i]);
+            IrSlotValue met = mergedArgs[i].Meet(incomingArgs[i], widen);
             if (met != mergedArgs[i])
             {
                 mergedArgs[i] = met;
@@ -661,13 +779,10 @@ public static class IrDataFlow
             for (int i = 0; i < stackBuilder.Count; i++)
             {
                 IrStackValue cur = stackBuilder[i];
-                IrStackValue inc = incomingStack[i];
+                IrStackValue inc = incomingStack[i].StripBlockLocalMetadata();
                 if (cur.Id == inc.Id)
                 {
-                    IrValueKind metKind = cur.Kind.Meet(inc.Kind);
-                    BigInteger? metInt = metKind == IrValueKind.Integer && cur.IntConstant.HasValue && cur.IntConstant == inc.IntConstant ? cur.IntConstant : null;
-                    bool? metBool = metKind == IrValueKind.Boolean && cur.BoolConstant.HasValue && cur.BoolConstant == inc.BoolConstant ? cur.BoolConstant : null;
-                    IrStackValue updatedVal = cur with { Kind = metKind, IntConstant = metInt, BoolConstant = metBool };
+                    IrStackValue updatedVal = MeetStackValues(cur, inc, cur.Id, cur.DefiningInstructionIndex, cur.PhiBlockId, widen);
                     if (cur != updatedVal)
                     {
                         stackBuilder[i] = updatedVal;
@@ -688,11 +803,7 @@ public static class IrDataFlow
                     phiId = cur.Id;
                 }
 
-                IrValueKind phiKind = cur.Kind.Meet(inc.Kind);
-                BigInteger? phiInt = phiKind == IrValueKind.Integer && cur.IntConstant.HasValue && cur.IntConstant == inc.IntConstant ? cur.IntConstant : null;
-                bool? phiBool = phiKind == IrValueKind.Boolean && cur.BoolConstant.HasValue && cur.BoolConstant == inc.BoolConstant ? cur.BoolConstant : null;
-
-                IrStackValue mergedVal = new(phiId, phiKind, phiInt, phiBool, PhiBlockId: targetBlockId);
+                IrStackValue mergedVal = MeetStackValues(cur, inc, phiId, definingInstructionIndex: null, phiBlockId: targetBlockId, widen);
                 if (cur != mergedVal)
                 {
                     stackBuilder[i] = mergedVal;
@@ -706,7 +817,396 @@ public static class IrDataFlow
         existing.EntryArgs = mergedArgs.ToImmutable();
 
         if (changed)
+        {
+            existing.MergeCount++;
             enqueue(targetBlockId);
+        }
+    }
+
+    private static IrStackValue MeetStackValues(
+        IrStackValue cur,
+        IrStackValue inc,
+        int id,
+        int? definingInstructionIndex,
+        int? phiBlockId,
+        bool widen)
+    {
+        IrValueKind metKind = cur.Kind.Meet(inc.Kind);
+        BigInteger? metInt = metKind == IrValueKind.Integer && cur.IntConstant.HasValue && cur.IntConstant == inc.IntConstant
+            ? cur.IntConstant
+            : null;
+        IrIntRange? metRange = null;
+        if (metKind == IrValueKind.Integer && !metInt.HasValue &&
+            cur.EffectiveIntRange is { } r1 && inc.EffectiveIntRange is { } r2)
+        {
+            IrIntRange joined = widen ? r1.WidenJoin(r2) : r1.Join(r2);
+            if (joined.IsConstant)
+                metInt = joined.Min;
+            else
+                metRange = joined;
+        }
+        bool? metBool = metKind == IrValueKind.Boolean && cur.BoolConstant.HasValue && cur.BoolConstant == inc.BoolConstant
+            ? cur.BoolConstant
+            : null;
+        IrByteStringConstant? metBs = metKind == IrValueKind.ByteString && cur.ByteStringConstant.HasValue && cur.ByteStringConstant == inc.ByteStringConstant
+            ? cur.ByteStringConstant
+            : null;
+        bool metNonNull = metKind == IrValueKind.Unknown && cur.IsKnownNonNull && inc.IsKnownNonNull;
+        return new IrStackValue(id, metKind, metInt, metBool, definingInstructionIndex, phiBlockId, metRange, metNonNull)
+        {
+            ByteStringConstant = metBs,
+        };
+    }
+
+    private static ImmutableArray<IrStackValue> StripStackMetadata(ImmutableArray<IrStackValue> stack)
+    {
+        if (stack.IsEmpty)
+            return ImmutableArray<IrStackValue>.Empty;
+        ImmutableArray<IrStackValue>.Builder? builder = null;
+        for (int i = 0; i < stack.Length; i++)
+        {
+            IrStackValue stripped = stack[i].StripBlockLocalMetadata();
+            if (stripped != stack[i])
+            {
+                builder ??= stack.ToBuilder();
+                builder[i] = stripped;
+            }
+        }
+        return builder is null ? stack : builder.ToImmutable();
+    }
+
+    private static bool SavedDepthsEqual(ImmutableDictionary<int, int> left, ImmutableDictionary<int, int> right)
+    {
+        if (left.Count != right.Count)
+            return false;
+        foreach (var (k, v) in left)
+        {
+            if (!right.TryGetValue(k, out int rv) || rv != v)
+                return false;
+        }
+        return true;
+    }
+
+    private static ImmutableArray<IrStackValue> StripStackMetadata(List<IrStackValue> stack)
+    {
+        if (stack.Count == 0)
+            return ImmutableArray<IrStackValue>.Empty;
+        var builder = ImmutableArray.CreateBuilder<IrStackValue>(stack.Count);
+        for (int i = 0; i < stack.Count; i++)
+            builder.Add(stack[i].StripBlockLocalMetadata());
+        return builder.MoveToImmutable();
+    }
+
+    private static bool? TryEvaluateStaticBranchTaken(OpCode branchOp, IReadOnlyList<IrStackValue> consumed)
+    {
+        if (IrOpStackEffect.IsSinglePredicateBranch(branchOp) &&
+            consumed is [var cond] &&
+            cond.TryGetTruthiness(out bool truthy))
+        {
+            return (branchOp is OpCode.JMPIF or OpCode.JMPIF_L) ? truthy : !truthy;
+        }
+
+        if (IrOpStackEffect.IsRelationalBranch(branchOp) &&
+            consumed is [{ Kind: IrValueKind.Integer or IrValueKind.Boolean, EffectiveIntRange: { } lr },
+            { Kind: IrValueKind.Integer or IrValueKind.Boolean, EffectiveIntRange: { } rr }])
+        {
+            return TryEvaluateRelationalComparison(branchOp, lr, rr);
+        }
+
+        return null;
+    }
+
+    private static (ImmutableArray<IrStackValue> Stack, ImmutableArray<IrSlotValue> Locals, ImmutableArray<IrSlotValue> Args) NarrowBranchEdge(
+        OpCode branchOp,
+        IReadOnlyList<IrStackValue> consumed,
+        bool isTakenEdge,
+        ImmutableArray<IrStackValue> outStack,
+        ImmutableArray<IrSlotValue> outLocals,
+        ImmutableArray<IrSlotValue> outArgs,
+        int[] localGen,
+        int[] argGen)
+    {
+        ImmutableArray<IrStackValue>.Builder? stackBuilder = null;
+        ImmutableArray<IrSlotValue>.Builder? localsBuilder = null;
+        ImmutableArray<IrSlotValue>.Builder? argsBuilder = null;
+
+        bool SlotGenerationValid(IrSlotRef slot) => slot.Kind switch
+        {
+            IrSlotKind.Local => slot.Index >= 0 && slot.Index < localGen.Length && localGen[slot.Index] == slot.Generation,
+            IrSlotKind.Argument => slot.Index >= 0 && slot.Index < argGen.Length && argGen[slot.Index] == slot.Generation,
+            _ => false,
+        };
+
+        void NarrowSlot(IrSlotRef? slotRef, Func<IrSlotValue, IrSlotValue> transform)
+        {
+            if (slotRef is not { } slot || !SlotGenerationValid(slot))
+                return;
+
+            if (slot.Kind == IrSlotKind.Local)
+            {
+                IrSlotValue cur = localsBuilder is not null ? localsBuilder[slot.Index] : outLocals[slot.Index];
+                IrSlotValue next = transform(cur);
+                if (next != cur)
+                {
+                    localsBuilder ??= outLocals.ToBuilder();
+                    localsBuilder[slot.Index] = next;
+                }
+            }
+            else if (slot.Kind == IrSlotKind.Argument)
+            {
+                IrSlotValue cur = argsBuilder is not null ? argsBuilder[slot.Index] : outArgs[slot.Index];
+                IrSlotValue next = transform(cur);
+                if (next != cur)
+                {
+                    argsBuilder ??= outArgs.ToBuilder();
+                    argsBuilder[slot.Index] = next;
+                }
+            }
+        }
+
+        void NarrowStackValueId(int? valueId, Func<IrStackValue, IrStackValue> transform)
+        {
+            if (valueId is not int id || outStack.IsEmpty)
+                return;
+
+            for (int i = 0; i < outStack.Length; i++)
+            {
+                IrStackValue cur = stackBuilder is not null ? stackBuilder[i] : outStack[i];
+                if (cur.Id != id)
+                    continue;
+                IrStackValue next = transform(cur);
+                if (next != cur)
+                {
+                    stackBuilder ??= outStack.ToBuilder();
+                    stackBuilder[i] = next;
+                }
+            }
+        }
+
+        void ApplyPredicate(IrBranchPredicate predicate)
+        {
+            switch (predicate.Kind)
+            {
+                case IrBranchPredicateKind.IsNull:
+                    NarrowSlot(predicate.TargetSlot, static s => s.Kind is IrValueKind.Unknown or IrValueKind.Null ? IrSlotValue.Null : s);
+                    NarrowStackValueId(predicate.TargetValueId, static v => v.Kind is IrValueKind.Unknown or IrValueKind.Null
+                        ? v with { Kind = IrValueKind.Null, IntConstant = null, BoolConstant = null, IntRange = null, KnownNonNull = false, ByteStringConstant = null }
+                        : v);
+                    break;
+
+                case IrBranchPredicateKind.IsNotNull:
+                    NarrowSlot(predicate.TargetSlot, static s => s.Kind == IrValueKind.Unknown && !s.KnownNonNull ? s with { KnownNonNull = true } : s);
+                    NarrowStackValueId(predicate.TargetValueId, static v => v.Kind == IrValueKind.Unknown && !v.KnownNonNull ? v with { KnownNonNull = true } : v);
+                    break;
+
+                default:
+                    if (predicate.CompareRange is not { } cmpRange)
+                        break;
+
+                    if (predicate.CompareToSize)
+                    {
+                        IrIntRange? boundFromSize = TryDeriveIntRangeFromSizeConstraint(predicate.Kind, cmpRange);
+                        if (boundFromSize is { } sizeBound)
+                        {
+                            NarrowSlot(predicate.TargetSlot, s => IntersectSlotIntRange(s, sizeBound));
+                            NarrowStackValueId(predicate.TargetValueId, v => IntersectStackIntRange(v, sizeBound));
+                        }
+                    }
+                    else
+                    {
+                        NarrowSlot(predicate.TargetSlot, s => ApplyRelationalRangeConstraintToSlot(s, predicate.Kind, cmpRange));
+                        NarrowStackValueId(predicate.TargetValueId, v => ApplyRelationalRangeConstraintToStack(v, predicate.Kind, cmpRange));
+                    }
+                    break;
+            }
+        }
+
+        if (IrOpStackEffect.IsSinglePredicateBranch(branchOp) && consumed is [var cond])
+        {
+            bool condIsTruthy = (branchOp is OpCode.JMPIF or OpCode.JMPIF_L) == isTakenEdge;
+            if (cond.Predicate is { } pred)
+            {
+                ApplyPredicate(condIsTruthy ? pred : pred.Negate());
+            }
+            else
+            {
+                NarrowSlot(cond.SourceSlot, s =>
+                {
+                    if (s.Kind == IrValueKind.Boolean)
+                        return s with { BoolConstant = condIsTruthy };
+                    if (s.Kind == IrValueKind.Integer && !condIsTruthy)
+                        return new IrSlotValue(IrValueKind.Integer, IntConstant: BigInteger.Zero);
+                    if (s.Kind == IrValueKind.Unknown && condIsTruthy && !s.KnownNonNull)
+                        return s with { KnownNonNull = true };
+                    return s;
+                });
+                NarrowStackValueId(cond.Id, v =>
+                {
+                    if (v.Kind == IrValueKind.Boolean)
+                        return v with { BoolConstant = condIsTruthy };
+                    if (v.Kind == IrValueKind.Integer && !condIsTruthy)
+                        return v with { IntConstant = BigInteger.Zero, IntRange = null };
+                    if (v.Kind == IrValueKind.Unknown && condIsTruthy && !v.KnownNonNull)
+                        return v with { KnownNonNull = true };
+                    return v;
+                });
+            }
+        }
+        else if (IrOpStackEffect.IsRelationalBranch(branchOp) && consumed is [var left, var right])
+        {
+            IrBranchPredicateKind relKind = branchOp switch
+            {
+                OpCode.JMPEQ or OpCode.JMPEQ_L => IrBranchPredicateKind.IntEqual,
+                OpCode.JMPNE or OpCode.JMPNE_L => IrBranchPredicateKind.IntNotEqual,
+                OpCode.JMPLT or OpCode.JMPLT_L => IrBranchPredicateKind.IntLessThan,
+                OpCode.JMPLE or OpCode.JMPLE_L => IrBranchPredicateKind.IntLessOrEqual,
+                OpCode.JMPGT or OpCode.JMPGT_L => IrBranchPredicateKind.IntGreaterThan,
+                _ => IrBranchPredicateKind.IntGreaterOrEqual,
+            };
+
+            if (!isTakenEdge)
+                relKind = NegateRelationalKind(relKind);
+
+            if (right.EffectiveIntRange is { } rightRange)
+            {
+                if (left.SizeOfValueId is not null || left.SizeOfSlot is not null)
+                    ApplyPredicate(new IrBranchPredicate(relKind, left.SizeOfSlot, left.SizeOfValueId, rightRange, CompareToSize: true));
+                ApplyPredicate(new IrBranchPredicate(relKind, left.SourceSlot, left.Id, rightRange, CompareToSize: false));
+            }
+
+            if (left.EffectiveIntRange is { } leftRange)
+            {
+                IrBranchPredicateKind flipped = FlipRelationalKind(relKind);
+                if (right.SizeOfValueId is not null || right.SizeOfSlot is not null)
+                    ApplyPredicate(new IrBranchPredicate(flipped, right.SizeOfSlot, right.SizeOfValueId, leftRange, CompareToSize: true));
+                ApplyPredicate(new IrBranchPredicate(flipped, right.SourceSlot, right.Id, leftRange, CompareToSize: false));
+            }
+        }
+
+        return (
+            stackBuilder is null ? outStack : stackBuilder.ToImmutable(),
+            localsBuilder is null ? outLocals : localsBuilder.ToImmutable(),
+            argsBuilder is null ? outArgs : argsBuilder.ToImmutable());
+    }
+
+    private static IrBranchPredicateKind NegateRelationalKind(IrBranchPredicateKind kind) => kind switch
+    {
+        IrBranchPredicateKind.IntEqual => IrBranchPredicateKind.IntNotEqual,
+        IrBranchPredicateKind.IntNotEqual => IrBranchPredicateKind.IntEqual,
+        IrBranchPredicateKind.IntLessThan => IrBranchPredicateKind.IntGreaterOrEqual,
+        IrBranchPredicateKind.IntLessOrEqual => IrBranchPredicateKind.IntGreaterThan,
+        IrBranchPredicateKind.IntGreaterThan => IrBranchPredicateKind.IntLessOrEqual,
+        _ => IrBranchPredicateKind.IntLessThan,
+    };
+
+    private static IrBranchPredicateKind FlipRelationalKind(IrBranchPredicateKind kind) => kind switch
+    {
+        IrBranchPredicateKind.IntLessThan => IrBranchPredicateKind.IntGreaterThan,
+        IrBranchPredicateKind.IntLessOrEqual => IrBranchPredicateKind.IntGreaterOrEqual,
+        IrBranchPredicateKind.IntGreaterThan => IrBranchPredicateKind.IntLessThan,
+        IrBranchPredicateKind.IntGreaterOrEqual => IrBranchPredicateKind.IntLessOrEqual,
+        _ => kind,
+    };
+
+    private static IrIntRange? TryDeriveIntRangeFromSizeConstraint(IrBranchPredicateKind kind, IrIntRange rhsSizeRange)
+    {
+        BigInteger maxAllowedBytes = kind switch
+        {
+            IrBranchPredicateKind.IntLessOrEqual => rhsSizeRange.Max,
+            IrBranchPredicateKind.IntLessThan => rhsSizeRange.Max - BigInteger.One,
+            IrBranchPredicateKind.IntEqual => rhsSizeRange.Max,
+            _ => -1,
+        };
+        if (maxAllowedBytes < BigInteger.Zero)
+            return null;
+        int clamped = maxAllowedBytes > 32 ? 32 : (int)maxAllowedBytes;
+        return IrIntRange.FromMaxByteSize(clamped);
+    }
+
+    private static IrIntRange? NarrowIntRangeByRelation(IrIntRange current, IrBranchPredicateKind kind, IrIntRange rhs)
+    {
+        switch (kind)
+        {
+            case IrBranchPredicateKind.IntEqual:
+                return current.Intersect(rhs);
+
+            case IrBranchPredicateKind.IntNotEqual:
+                if (rhs.IsConstant)
+                {
+                    if (current.Min == rhs.Min && current.Min < current.Max)
+                        return new IrIntRange(current.Min + BigInteger.One, current.Max);
+                    if (current.Max == rhs.Max && current.Min < current.Max)
+                        return new IrIntRange(current.Min, current.Max - BigInteger.One);
+                }
+                return current;
+
+            case IrBranchPredicateKind.IntLessThan:
+                if (rhs.Max <= IrIntRange.NeoVmMin)
+                    return null;
+                return current.Intersect(new IrIntRange(IrIntRange.NeoVmMin, rhs.Max - BigInteger.One));
+
+            case IrBranchPredicateKind.IntLessOrEqual:
+                return current.Intersect(new IrIntRange(IrIntRange.NeoVmMin, rhs.Max));
+
+            case IrBranchPredicateKind.IntGreaterThan:
+                if (rhs.Min >= IrIntRange.NeoVmMax)
+                    return null;
+                return current.Intersect(new IrIntRange(rhs.Min + BigInteger.One, IrIntRange.NeoVmMax));
+
+            case IrBranchPredicateKind.IntGreaterOrEqual:
+                return current.Intersect(new IrIntRange(rhs.Min, IrIntRange.NeoVmMax));
+
+            default:
+                return current;
+        }
+    }
+
+    private static IrSlotValue IntersectSlotIntRange(IrSlotValue slot, IrIntRange bound)
+    {
+        if (slot.Kind != IrValueKind.Integer)
+            return slot;
+        IrIntRange current = slot.EffectiveIntRange ?? IrIntRange.Full;
+        if (current.Intersect(bound) is not { } narrowed)
+            return slot;
+        return narrowed.IsConstant
+            ? new IrSlotValue(IrValueKind.Integer, IntConstant: narrowed.Min)
+            : new IrSlotValue(IrValueKind.Integer, IntRange: narrowed);
+    }
+
+    private static IrStackValue IntersectStackIntRange(IrStackValue value, IrIntRange bound)
+    {
+        if (value.Kind != IrValueKind.Integer)
+            return value;
+        IrIntRange current = value.EffectiveIntRange ?? IrIntRange.Full;
+        if (current.Intersect(bound) is not { } narrowed)
+            return value;
+        return narrowed.IsConstant
+            ? value with { IntConstant = narrowed.Min, IntRange = null }
+            : value with { IntConstant = null, IntRange = narrowed };
+    }
+
+    private static IrSlotValue ApplyRelationalRangeConstraintToSlot(IrSlotValue slot, IrBranchPredicateKind kind, IrIntRange rhs)
+    {
+        if (slot.Kind != IrValueKind.Integer)
+            return slot;
+        IrIntRange current = slot.EffectiveIntRange ?? IrIntRange.Full;
+        if (NarrowIntRangeByRelation(current, kind, rhs) is not { } narrowed)
+            return slot;
+        return narrowed.IsConstant
+            ? new IrSlotValue(IrValueKind.Integer, IntConstant: narrowed.Min)
+            : new IrSlotValue(IrValueKind.Integer, IntRange: narrowed);
+    }
+
+    private static IrStackValue ApplyRelationalRangeConstraintToStack(IrStackValue value, IrBranchPredicateKind kind, IrIntRange rhs)
+    {
+        if (value.Kind != IrValueKind.Integer)
+            return value;
+        IrIntRange current = value.EffectiveIntRange ?? IrIntRange.Full;
+        if (NarrowIntRangeByRelation(current, kind, rhs) is not { } narrowed)
+            return value;
+        return narrowed.IsConstant
+            ? value with { IntConstant = narrowed.Min, IntRange = null }
+            : value with { IntConstant = null, IntRange = narrowed };
     }
 
     private static void ExecuteInstruction(
@@ -715,6 +1215,8 @@ public static class IrDataFlow
         List<IrStackValue> stack,
         IrSlotValue[] locals,
         IrSlotValue[] args,
+        int[] localGen,
+        int[] argGen,
         ref bool isDynamic,
         ref int? topSavedDepth,
         ref ImmutableDictionary<int, int> savedDepths,
@@ -730,6 +1232,8 @@ public static class IrDataFlow
             stack,
             locals,
             args,
+            localGen,
+            argGen,
             ref isDynamic,
             ref topSavedDepth,
             ref savedDepths,
@@ -744,6 +1248,8 @@ public static class IrDataFlow
         List<IrStackValue> stack,
         IrSlotValue[] locals,
         IrSlotValue[] args,
+        int[] localGen,
+        int[] argGen,
         ref bool isDynamic,
         ref int? topSavedDepth,
         ref ImmutableDictionary<int, int> savedDepths,
@@ -756,8 +1262,15 @@ public static class IrDataFlow
         int? previousSavedDepth = topSavedDepth;
         topSavedDepth = null;
 
-        IrStackValue Fresh(IrValueKind kind, BigInteger? intConst = null, bool? boolConst = null)
-            => new(allocateId(), kind, intConst, boolConst, DefiningInstructionIndex: defIdx);
+        IrStackValue Fresh(IrValueKind kind, BigInteger? intConst = null, bool? boolConst = null, IrIntRange? intRange = null)
+        {
+            if (kind == IrValueKind.Integer && !intConst.HasValue && intRange is { IsConstant: true } exactRange)
+            {
+                intConst = exactRange.Min;
+                intRange = null;
+            }
+            return new IrStackValue(allocateId(), kind, intConst, boolConst, DefiningInstructionIndex: defIdx, IntRange: intRange);
+        }
 
         IrStackValue PopOne()
         {
@@ -850,7 +1363,10 @@ public static class IrDataFlow
 
         if (op is OpCode.PUSHDATA1 or OpCode.PUSHDATA2 or OpCode.PUSHDATA4)
         {
-            IrStackValue val = Fresh(IrValueKind.ByteString);
+            IrByteStringConstant? bsConst = IrOpStackEffect.TryDecodePushData(op, instruction.Operand, out ReadOnlyMemory<byte> payload)
+                ? new IrByteStringConstant(payload)
+                : null;
+            IrStackValue val = Fresh(IrValueKind.ByteString) with { ByteStringConstant = bsConst };
             stack.Add(val);
             consumedMap[defIdx] = [];
             producedMap[defIdx] = [val];
@@ -865,7 +1381,10 @@ public static class IrDataFlow
                 if (slotKind == IrSlotKind.Local)
                 {
                     if (slotIndex >= 0 && slotIndex < locals.Length)
+                    {
                         locals[slotIndex] = IrSlotValue.FromStackValue(stored);
+                        localGen[slotIndex]++;
+                    }
                     savedDepths = previousSavedDepth is int sd
                         ? savedDepths.SetItem(slotIndex, sd)
                         : savedDepths.Remove(slotIndex);
@@ -873,6 +1392,7 @@ public static class IrDataFlow
                 else if (slotKind == IrSlotKind.Argument && slotIndex >= 0 && slotIndex < args.Length)
                 {
                     args[slotIndex] = IrSlotValue.FromStackValue(stored);
+                    argGen[slotIndex]++;
                 }
 
                 consumedMap[defIdx] = [stored];
@@ -886,7 +1406,24 @@ public static class IrDataFlow
                     IrSlotKind.Argument when slotIndex >= 0 && slotIndex < args.Length => args[slotIndex],
                     _ => IrSlotValue.Unknown,
                 };
-                IrStackValue loaded = Fresh(loadedSlot.Kind, loadedSlot.IntConstant, loadedSlot.BoolConstant);
+                IrSlotRef? sourceSlot = slotKind switch
+                {
+                    IrSlotKind.Local when slotIndex >= 0 && slotIndex < localGen.Length => new IrSlotRef(IrSlotKind.Local, slotIndex, localGen[slotIndex]),
+                    IrSlotKind.Argument when slotIndex >= 0 && slotIndex < argGen.Length => new IrSlotRef(IrSlotKind.Argument, slotIndex, argGen[slotIndex]),
+                    _ => null,
+                };
+                IrStackValue loaded = new(
+                    allocateId(),
+                    loadedSlot.Kind,
+                    loadedSlot.IntConstant,
+                    loadedSlot.BoolConstant,
+                    DefiningInstructionIndex: defIdx,
+                    IntRange: loadedSlot.IntRange,
+                    KnownNonNull: loadedSlot.KnownNonNull)
+                {
+                    ByteStringConstant = loadedSlot.ByteStringConstant,
+                    SourceSlot = sourceSlot,
+                };
                 stack.Add(loaded);
                 consumedMap[defIdx] = [];
                 producedMap[defIdx] = [loaded];
@@ -1131,7 +1668,7 @@ public static class IrDataFlow
     private static IrStackValue EvaluateResultValue(
         IrInstruction instruction,
         IrStackValue[] inputs,
-        Func<IrValueKind, BigInteger?, bool?, IrStackValue> fresh)
+        Func<IrValueKind, BigInteger?, bool?, IrIntRange?, IrStackValue> fresh)
     {
         OpCode op = instruction.OpCode;
         switch (op)
@@ -1141,21 +1678,21 @@ public static class IrDataFlow
             case OpCode.NEWARRAY_T:
             case OpCode.KEYS:
             case OpCode.VALUES:
-                return fresh(IrValueKind.Array, null, null);
+                return fresh(IrValueKind.Array, null, null, null);
 
             case OpCode.NEWSTRUCT0:
             case OpCode.NEWSTRUCT:
-                return fresh(IrValueKind.Struct, null, null);
+                return fresh(IrValueKind.Struct, null, null, null);
 
             case OpCode.NEWMAP:
-                return fresh(IrValueKind.Map, null, null);
+                return fresh(IrValueKind.Map, null, null, null);
 
             case OpCode.NEWBUFFER:
             case OpCode.CAT:
             case OpCode.SUBSTR:
             case OpCode.LEFT:
             case OpCode.RIGHT:
-                return fresh(IrValueKind.Buffer, null, null);
+                return fresh(IrValueKind.Buffer, null, null, null);
 
             case OpCode.CONVERT:
                 if (instruction.Operand.Length >= 1)
@@ -1163,29 +1700,61 @@ public static class IrDataFlow
                     StackItemType targetType = (StackItemType)instruction.Operand.Span[0];
                     IrValueKind kind = IrValueKindExtensions.FromStackItemType(targetType);
                     if (kind == IrValueKind.Boolean && inputs.Length == 1 && inputs[0].TryGetTruthiness(out bool truthy))
-                        return fresh(IrValueKind.Boolean, null, truthy);
-                    if (kind == IrValueKind.Integer && inputs.Length == 1 && inputs[0].IntConstant.HasValue)
-                        return fresh(IrValueKind.Integer, inputs[0].IntConstant, null);
-                    return fresh(kind, null, null);
+                        return fresh(IrValueKind.Boolean, null, truthy, null);
+                    if (kind == IrValueKind.Integer && inputs.Length == 1)
+                    {
+                        if (inputs[0].IntConstant.HasValue)
+                            return fresh(IrValueKind.Integer, inputs[0].IntConstant, null, null);
+                        if (inputs[0].Kind == IrValueKind.Integer && inputs[0].IntRange is { } convRange)
+                            return fresh(IrValueKind.Integer, null, null, convRange);
+                        if (inputs[0].Kind == IrValueKind.Boolean)
+                        {
+                            return inputs[0].BoolConstant is bool convBool
+                                ? fresh(IrValueKind.Integer, convBool ? BigInteger.One : BigInteger.Zero, null, null)
+                                : fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Zero, BigInteger.One));
+                        }
+                    }
+                    if (kind == IrValueKind.ByteString && inputs.Length == 1 &&
+                        inputs[0].Kind == IrValueKind.ByteString && inputs[0].ByteStringConstant is { } bs)
+                    {
+                        return fresh(IrValueKind.ByteString, null, null, null) with { ByteStringConstant = bs };
+                    }
+                    return fresh(kind, null, null, null);
                 }
-                return fresh(IrValueKind.Unknown, null, null);
+                return fresh(IrValueKind.Unknown, null, null, null);
 
             case OpCode.ISNULL:
-                if (inputs.Length == 1 && inputs[0].Kind != IrValueKind.Unknown)
-                    return fresh(IrValueKind.Boolean, null, inputs[0].Kind == IrValueKind.Null);
-                return fresh(IrValueKind.Boolean, null, null);
+                if (inputs.Length == 1)
+                {
+                    if (inputs[0].Kind == IrValueKind.Null)
+                        return fresh(IrValueKind.Boolean, null, true, null);
+                    if (inputs[0].IsKnownNonNull)
+                        return fresh(IrValueKind.Boolean, null, false, null);
+                    return fresh(IrValueKind.Boolean, null, null, null) with
+                    {
+                        Predicate = new IrBranchPredicate(IrBranchPredicateKind.IsNull, inputs[0].SourceSlot, inputs[0].Id),
+                    };
+                }
+                return fresh(IrValueKind.Boolean, null, null, null);
 
             case OpCode.NOT:
-                if (inputs.Length == 1 && inputs[0].TryGetTruthiness(out bool inTruth))
-                    return fresh(IrValueKind.Boolean, null, !inTruth);
-                return fresh(IrValueKind.Boolean, null, null);
+                if (inputs.Length == 1)
+                {
+                    if (inputs[0].TryGetTruthiness(out bool inTruth))
+                        return fresh(IrValueKind.Boolean, null, !inTruth, null);
+                    if (inputs[0].Predicate is { } innerPred)
+                        return fresh(IrValueKind.Boolean, null, null, null) with { Predicate = innerPred.Negate() };
+                }
+                return fresh(IrValueKind.Boolean, null, null, null);
 
             case OpCode.NZ:
                 if (inputs is [{ IntConstant: { } nzConst }])
-                    return fresh(IrValueKind.Boolean, null, nzConst != BigInteger.Zero);
+                    return fresh(IrValueKind.Boolean, null, nzConst != BigInteger.Zero, null);
                 if (inputs is [{ BoolConstant: { } nzBool }])
-                    return fresh(IrValueKind.Boolean, null, nzBool);
-                return fresh(IrValueKind.Boolean, null, null);
+                    return fresh(IrValueKind.Boolean, null, nzBool, null);
+                if (inputs is [{ IntRange: { } nzRange }] && (nzRange.Min > BigInteger.Zero || nzRange.Max < BigInteger.Zero))
+                    return fresh(IrValueKind.Boolean, null, true, null);
+                return fresh(IrValueKind.Boolean, null, null, null);
 
             case OpCode.ISTYPE:
                 if (instruction.Operand.Length >= 1 &&
@@ -1197,10 +1766,10 @@ public static class IrDataFlow
                     {
                         bool matched = isTypeKind != IrValueKind.Null &&
                             isTypeKind == IrValueKindExtensions.FromStackItemType(targetType);
-                        return fresh(IrValueKind.Boolean, null, matched);
+                        return fresh(IrValueKind.Boolean, null, matched, null);
                     }
                 }
-                return fresh(IrValueKind.Boolean, null, null);
+                return fresh(IrValueKind.Boolean, null, null, null);
 
             case OpCode.BOOLAND:
             case OpCode.BOOLOR:
@@ -1217,60 +1786,297 @@ public static class IrDataFlow
                 return EvaluateComparisonOrBoolean(op, inputs, fresh);
 
             case OpCode.INC:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } inc }] ? CheckedNeoVmInteger(inc + 1) : null, null);
+                if (inputs is [{ IntConstant: { } inc }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(inc + 1), null, null);
+                if (inputs is [{ EffectiveIntRange: { } incR }])
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(incR.Min + 1, incR.Max + 1));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.DEC:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } dec }] ? CheckedNeoVmInteger(dec - 1) : null, null);
+                if (inputs is [{ IntConstant: { } dec }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(dec - 1), null, null);
+                if (inputs is [{ EffectiveIntRange: { } decR }])
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(decR.Min - 1, decR.Max - 1));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.NEGATE:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } neg }] ? CheckedNeoVmInteger(-neg) : null, null);
+                if (inputs is [{ IntConstant: { } neg }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(-neg), null, null);
+                if (inputs is [{ EffectiveIntRange: { } negR }])
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(-negR.Max, -negR.Min));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.ABS:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } abs }] ? CheckedNeoVmInteger(BigInteger.Abs(abs)) : null, null);
+                if (inputs is [{ IntConstant: { } abs }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(BigInteger.Abs(abs)), null, null);
+                if (inputs is [{ EffectiveIntRange: { } absR }])
+                {
+                    IrIntRange? absOut = absR.Min >= BigInteger.Zero
+                        ? absR
+                        : absR.Max <= BigInteger.Zero
+                            ? IrIntRange.ClampToNeoVm(-absR.Max, -absR.Min)
+                            : IrIntRange.ClampToNeoVm(BigInteger.Zero, BigInteger.Max(-absR.Min, absR.Max));
+                    return fresh(IrValueKind.Integer, null, null, absOut);
+                }
+                return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Zero, IrIntRange.NeoVmMax));
+
             case OpCode.SIGN:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } sgn }] ? sgn.Sign : null, null);
+                if (inputs is [{ IntConstant: { } sgn }])
+                    return fresh(IrValueKind.Integer, sgn.Sign, null, null);
+                if (inputs is [{ EffectiveIntRange: { } sgnR }])
+                    return fresh(IrValueKind.Integer, null, null, new IrIntRange(sgnR.Min.Sign, sgnR.Max.Sign));
+                return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.MinusOne, BigInteger.One));
+
             case OpCode.INVERT:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } inv }] ? CheckedNeoVmInteger(~inv) : null, null);
+                if (inputs is [{ IntConstant: { } inv }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(~inv), null, null);
+                if (inputs is [{ EffectiveIntRange: { } invR }])
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(-invR.Max - 1, -invR.Min - 1));
+                return fresh(IrValueKind.Integer, null, null, null);
 
             case OpCode.ADD:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a1 }, { IntConstant: { } b1 }] ? CheckedNeoVmInteger(a1 + b1) : null, null);
+                if (inputs is [{ IntConstant: { } a1 }, { IntConstant: { } b1 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(a1 + b1), null, null);
+                if (inputs is [{ EffectiveIntRange: { } ar1 }, { EffectiveIntRange: { } br1 }])
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(ar1.Min + br1.Min, ar1.Max + br1.Max));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.SUB:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a2 }, { IntConstant: { } b2 }] ? CheckedNeoVmInteger(a2 - b2) : null, null);
+                if (inputs is [{ IntConstant: { } a2 }, { IntConstant: { } b2 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(a2 - b2), null, null);
+                if (inputs is [{ EffectiveIntRange: { } ar2 }, { EffectiveIntRange: { } br2 }])
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(ar2.Min - br2.Max, ar2.Max - br2.Min));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.MUL:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a3 }, { IntConstant: { } b3 }] &&
-                    a3.GetByteCount() + b3.GetByteCount() <= 33 ? CheckedNeoVmInteger(a3 * b3) : null, null);
+                if (inputs is [{ IntConstant: { } a3 }, { IntConstant: { } b3 }] &&
+                    a3.GetByteCount() + b3.GetByteCount() <= 33)
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(a3 * b3), null, null);
+                if (inputs is [{ EffectiveIntRange: { } ar3 }, { EffectiveIntRange: { } br3 }])
+                    return fresh(IrValueKind.Integer, null, null, EvaluateMulRange(ar3, br3));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.DIV:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } d1 }, { IntConstant: { } d2 }] && !d2.IsZero
-                    ? CheckedNeoVmInteger(BigInteger.Divide(d1, d2)) : null, null);
+                if (inputs is [{ IntConstant: { } d1 }, { IntConstant: { } d2 }] && !d2.IsZero)
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(BigInteger.Divide(d1, d2)), null, null);
+                if (inputs is [{ EffectiveIntRange: { } dr1 }, { EffectiveIntRange: { } dr2 }])
+                    return fresh(IrValueKind.Integer, null, null, EvaluateDivRange(dr1, dr2));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.MOD:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } m1 }, { IntConstant: { } m2 }] && !m2.IsZero
-                    ? CheckedNeoVmInteger(BigInteger.Remainder(m1, m2)) : null, null);
+                if (inputs is [{ IntConstant: { } m1 }, { IntConstant: { } m2 }] && !m2.IsZero)
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(BigInteger.Remainder(m1, m2)), null, null);
+                if (inputs.Length == 2 && inputs[1].EffectiveIntRange is { } mr2)
+                    return fresh(IrValueKind.Integer, null, null, EvaluateModRange(inputs[0].EffectiveIntRange, mr2));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.AND:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a4 }, { IntConstant: { } b4 }] ? CheckedNeoVmInteger(a4 & b4) : null, null);
+                if (inputs is [{ IntConstant: { } a4 }, { IntConstant: { } b4 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(a4 & b4), null, null);
+                if (inputs.Length == 2)
+                    return fresh(IrValueKind.Integer, null, null, EvaluateBitwiseAndRange(inputs[0].EffectiveIntRange, inputs[1].EffectiveIntRange));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.OR:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a5 }, { IntConstant: { } b5 }] ? CheckedNeoVmInteger(a5 | b5) : null, null);
+                if (inputs is [{ IntConstant: { } a5 }, { IntConstant: { } b5 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(a5 | b5), null, null);
+                if (inputs is [{ EffectiveIntRange: { } or1 }, { EffectiveIntRange: { } or2 }] &&
+                    or1.Min >= BigInteger.Zero && or2.Min >= BigInteger.Zero)
+                {
+                    return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Max(or1.Min, or2.Min), NextBitMaskBound(BigInteger.Max(or1.Max, or2.Max))));
+                }
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.XOR:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a6 }, { IntConstant: { } b6 }] ? CheckedNeoVmInteger(a6 ^ b6) : null, null);
+                if (inputs is [{ IntConstant: { } a6 }, { IntConstant: { } b6 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(a6 ^ b6), null, null);
+                if (inputs is [{ EffectiveIntRange: { } xr1 }, { EffectiveIntRange: { } xr2 }] &&
+                    xr1.Min >= BigInteger.Zero && xr2.Min >= BigInteger.Zero)
+                {
+                    return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Zero, NextBitMaskBound(BigInteger.Max(xr1.Max, xr2.Max))));
+                }
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.MIN:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } min1 }, { IntConstant: { } min2 }] ? CheckedNeoVmInteger(BigInteger.Min(min1, min2)) : null, null);
+                if (inputs is [{ IntConstant: { } min1 }, { IntConstant: { } min2 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(BigInteger.Min(min1, min2)), null, null);
+                if (inputs is [{ EffectiveIntRange: { } minr1 }, { EffectiveIntRange: { } minr2 }])
+                    return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Min(minr1.Min, minr2.Min), BigInteger.Min(minr1.Max, minr2.Max)));
+                return fresh(IrValueKind.Integer, null, null, null);
+
             case OpCode.MAX:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } max1 }, { IntConstant: { } max2 }] ? CheckedNeoVmInteger(BigInteger.Max(max1, max2)) : null, null);
+                if (inputs is [{ IntConstant: { } max1 }, { IntConstant: { } max2 }])
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(BigInteger.Max(max1, max2)), null, null);
+                if (inputs is [{ EffectiveIntRange: { } maxr1 }, { EffectiveIntRange: { } maxr2 }])
+                    return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Max(maxr1.Min, maxr2.Min), BigInteger.Max(maxr1.Max, maxr2.Max)));
+                return fresh(IrValueKind.Integer, null, null, null);
+
+            case OpCode.SHL:
+                if (inputs is [{ IntConstant: { } shlVal }, { IntConstant: { } shlAmt }] &&
+                    shlAmt >= BigInteger.Zero && shlAmt <= 256)
+                {
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(shlVal << (int)shlAmt), null, null);
+                }
+                if (inputs is [{ EffectiveIntRange: { } shlr }, { EffectiveIntRange: { } shlShift }] &&
+                    shlShift.Min >= BigInteger.Zero && shlShift.Max <= 256)
+                {
+                    int sMin = (int)shlShift.Min;
+                    int sMax = (int)shlShift.Max;
+                    BigInteger lo = shlr.Min < BigInteger.Zero ? (shlr.Min << sMax) : (shlr.Min << sMin);
+                    BigInteger hi = shlr.Max < BigInteger.Zero ? (shlr.Max << sMin) : (shlr.Max << sMax);
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(lo, hi));
+                }
+                return fresh(IrValueKind.Integer, null, null, null);
+
+            case OpCode.SHR:
+                if (inputs is [{ IntConstant: { } shrVal }, { IntConstant: { } shrAmt }] &&
+                    shrAmt >= BigInteger.Zero && shrAmt <= 256)
+                {
+                    return fresh(IrValueKind.Integer, CheckedNeoVmInteger(shrVal >> (int)shrAmt), null, null);
+                }
+                if (inputs is [{ EffectiveIntRange: { } shrr }, { EffectiveIntRange: { } shrShift }] &&
+                    shrShift.Min >= BigInteger.Zero && shrShift.Max <= 256)
+                {
+                    int sMin = (int)shrShift.Min;
+                    int sMax = (int)shrShift.Max;
+                    BigInteger lo = shrr.Min < BigInteger.Zero ? (shrr.Min >> sMin) : (shrr.Min >> sMax);
+                    BigInteger hi = shrr.Max < BigInteger.Zero ? (shrr.Max >> sMax) : (shrr.Max >> sMin);
+                    return fresh(IrValueKind.Integer, null, null, IrIntRange.ClampToNeoVm(lo, hi));
+                }
+                return fresh(IrValueKind.Integer, null, null, null);
 
             case OpCode.SIZE:
+                if (inputs.Length == 1)
+                {
+                    if (inputs[0].IntConstant is { } intSizeVal)
+                        return fresh(IrValueKind.Integer, IrOpStackEffect.GetSignedIntegerByteSize(intSizeVal), null, null);
+                    if (inputs[0].ByteStringConstant is { } bsSizeVal)
+                        return fresh(IrValueKind.Integer, bsSizeVal.Length, null, null);
+                    if (inputs[0].Kind == IrValueKind.Integer)
+                    {
+                        IrIntRange sizeRange = inputs[0].IntRange is { } ir
+                            ? ir.ToByteSizeRange()
+                            : new IrIntRange(BigInteger.Zero, 32);
+                        return fresh(IrValueKind.Integer, null, null, sizeRange) with
+                        {
+                            SizeOfValueId = inputs[0].Id,
+                            SizeOfSlot = inputs[0].SourceSlot,
+                        };
+                    }
+                }
+                return fresh(IrValueKind.Integer, null, null, IrIntRange.NonNegativeInt32);
+
             case OpCode.SQRT:
+                if (inputs is [{ EffectiveIntRange: { } sqrtR }] && sqrtR.Max >= BigInteger.Zero)
+                    return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Zero, sqrtR.Max));
+                return fresh(IrValueKind.Integer, null, null, new IrIntRange(BigInteger.Zero, IrIntRange.NeoVmMax));
+
             case OpCode.POW:
-            case OpCode.SHL:
-            case OpCode.SHR:
             case OpCode.MODMUL:
             case OpCode.MODPOW:
-                return fresh(IrValueKind.Integer, null, null);
+                return fresh(IrValueKind.Integer, null, null, null);
 
             default:
-                return fresh(IrValueKind.Unknown, null, null);
+                return fresh(IrValueKind.Unknown, null, null, null);
         }
     }
+
+    private static IrIntRange? EvaluateMulRange(IrIntRange left, IrIntRange right)
+    {
+        int maxLeftBytes = Math.Max(left.Min.GetByteCount(), left.Max.GetByteCount());
+        int maxRightBytes = Math.Max(right.Min.GetByteCount(), right.Max.GetByteCount());
+        if (maxLeftBytes + maxRightBytes > 34)
+            return null;
+
+        BigInteger p1 = left.Min * right.Min;
+        BigInteger p2 = left.Min * right.Max;
+        BigInteger p3 = left.Max * right.Min;
+        BigInteger p4 = left.Max * right.Max;
+        BigInteger lo = BigInteger.Min(BigInteger.Min(p1, p2), BigInteger.Min(p3, p4));
+        BigInteger hi = BigInteger.Max(BigInteger.Max(p1, p2), BigInteger.Max(p3, p4));
+        return IrIntRange.ClampToNeoVm(lo, hi);
+    }
+
+    private static IrIntRange? EvaluateDivRange(IrIntRange left, IrIntRange right)
+    {
+        if (right.Min > BigInteger.Zero || right.Max < BigInteger.Zero)
+        {
+            BigInteger q1 = BigInteger.Divide(left.Min, right.Min);
+            BigInteger q2 = BigInteger.Divide(left.Min, right.Max);
+            BigInteger q3 = BigInteger.Divide(left.Max, right.Min);
+            BigInteger q4 = BigInteger.Divide(left.Max, right.Max);
+            BigInteger lo = BigInteger.Min(BigInteger.Min(q1, q2), BigInteger.Min(q3, q4));
+            BigInteger hi = BigInteger.Max(BigInteger.Max(q1, q2), BigInteger.Max(q3, q4));
+            return IrIntRange.ClampToNeoVm(lo, hi);
+        }
+        return null;
+    }
+
+    private static IrIntRange? EvaluateModRange(IrIntRange? left, IrIntRange right)
+    {
+        BigInteger maxAbsY = BigInteger.Max(BigInteger.Abs(right.Min), BigInteger.Abs(right.Max));
+        if (maxAbsY <= BigInteger.Zero)
+            return null;
+        BigInteger bound = maxAbsY - BigInteger.One;
+        if (left is { } lr)
+        {
+            if (lr.Min >= BigInteger.Zero)
+                return new IrIntRange(BigInteger.Zero, BigInteger.Min(lr.Max, bound));
+            if (lr.Max <= BigInteger.Zero)
+                return new IrIntRange(BigInteger.Max(lr.Min, -bound), BigInteger.Zero);
+            return new IrIntRange(BigInteger.Max(lr.Min, -bound), BigInteger.Min(lr.Max, bound));
+        }
+        return new IrIntRange(-bound, bound);
+    }
+
+    private static IrIntRange? EvaluateBitwiseAndRange(IrIntRange? left, IrIntRange? right)
+    {
+        if (left is { } l && l.Min >= BigInteger.Zero && right is { } r && r.Min >= BigInteger.Zero)
+            return new IrIntRange(BigInteger.Zero, BigInteger.Min(l.Max, r.Max));
+        if (right is { } rNonNeg && rNonNeg.Min >= BigInteger.Zero)
+            return new IrIntRange(BigInteger.Zero, rNonNeg.Max);
+        if (left is { } lNonNeg && lNonNeg.Min >= BigInteger.Zero)
+            return new IrIntRange(BigInteger.Zero, lNonNeg.Max);
+        return null;
+    }
+
+    private static BigInteger NextBitMaskBound(BigInteger value)
+    {
+        if (value <= BigInteger.Zero)
+            return BigInteger.Zero;
+        long bitLen = value.GetBitLength();
+        if (bitLen >= 255)
+            return IrIntRange.NeoVmMax;
+        return (BigInteger.One << (int)bitLen) - BigInteger.One;
+    }
+
+    internal static bool? TryEvaluateRelationalComparison(OpCode op, IrIntRange left, IrIntRange right) => op switch
+    {
+        OpCode.NUMEQUAL or OpCode.EQUAL or OpCode.JMPEQ or OpCode.JMPEQ_L =>
+            left.IsConstant && right.IsConstant && left.Min == right.Min ? true :
+            (left.Max < right.Min || right.Max < left.Min) ? false : null,
+        OpCode.NUMNOTEQUAL or OpCode.NOTEQUAL or OpCode.JMPNE or OpCode.JMPNE_L =>
+            left.IsConstant && right.IsConstant && left.Min == right.Min ? false :
+            (left.Max < right.Min || right.Max < left.Min) ? true : null,
+        OpCode.LT or OpCode.JMPLT or OpCode.JMPLT_L =>
+            left.Max < right.Min ? true :
+            left.Min >= right.Max ? false : null,
+        OpCode.LE or OpCode.JMPLE or OpCode.JMPLE_L =>
+            left.Max <= right.Min ? true :
+            left.Min > right.Max ? false : null,
+        OpCode.GT or OpCode.JMPGT or OpCode.JMPGT_L =>
+            left.Min > right.Max ? true :
+            left.Max <= right.Min ? false : null,
+        OpCode.GE or OpCode.JMPGE or OpCode.JMPGE_L =>
+            left.Min >= right.Max ? true :
+            left.Max < right.Min ? false : null,
+        _ => null,
+    };
 
     private static IrStackValue EvaluateComparisonOrBoolean(
         OpCode op,
         IrStackValue[] inputs,
-        Func<IrValueKind, BigInteger?, bool?, IrStackValue> fresh)
+        Func<IrValueKind, BigInteger?, bool?, IrIntRange?, IrStackValue> fresh)
     {
         if (inputs is [{ IntConstant: { } l }, { IntConstant: { } r }])
         {
@@ -1285,38 +2091,118 @@ public static class IrDataFlow
                 _ => null,
             };
             if (folded.HasValue)
-                return fresh(IrValueKind.Boolean, null, folded);
+                return fresh(IrValueKind.Boolean, null, folded, null);
+        }
+
+        if (inputs is [{ Kind: IrValueKind.Integer, EffectiveIntRange: { } lr }, { Kind: IrValueKind.Integer, EffectiveIntRange: { } rr }])
+        {
+            bool? rangeCmp = TryEvaluateRelationalComparison(op, lr, rr);
+            if (rangeCmp.HasValue)
+                return fresh(IrValueKind.Boolean, null, rangeCmp.Value, null);
         }
 
         if (inputs is [{ BoolConstant: { } bl }, { BoolConstant: { } br }])
         {
             if (op == OpCode.EQUAL)
-                return fresh(IrValueKind.Boolean, null, bl == br);
+                return fresh(IrValueKind.Boolean, null, bl == br, null);
             if (op == OpCode.NOTEQUAL)
-                return fresh(IrValueKind.Boolean, null, bl != br);
+                return fresh(IrValueKind.Boolean, null, bl != br, null);
         }
 
-        if (inputs.Length == 2 &&
-            inputs[0].Kind != IrValueKind.Unknown &&
-            inputs[1].Kind != IrValueKind.Unknown &&
-            (inputs[0].Kind == IrValueKind.Null || inputs[1].Kind == IrValueKind.Null))
+        if (inputs is [{ ByteStringConstant: { } bsl }, { ByteStringConstant: { } bsr }])
         {
-            bool bothNull = inputs[0].Kind == IrValueKind.Null && inputs[1].Kind == IrValueKind.Null;
             if (op == OpCode.EQUAL)
-                return fresh(IrValueKind.Boolean, null, bothNull);
+                return fresh(IrValueKind.Boolean, null, bsl == bsr, null);
             if (op == OpCode.NOTEQUAL)
-                return fresh(IrValueKind.Boolean, null, !bothNull);
+                return fresh(IrValueKind.Boolean, null, bsl != bsr, null);
+        }
+
+        if (inputs.Length == 2 && (inputs[0].Kind == IrValueKind.Null || inputs[1].Kind == IrValueKind.Null))
+        {
+            if (inputs[0].Kind == IrValueKind.Null && inputs[1].Kind == IrValueKind.Null)
+            {
+                if (op == OpCode.EQUAL) return fresh(IrValueKind.Boolean, null, true, null);
+                if (op == OpCode.NOTEQUAL) return fresh(IrValueKind.Boolean, null, false, null);
+            }
+            else if (inputs[0].IsKnownNonNull || inputs[1].IsKnownNonNull)
+            {
+                if (op == OpCode.EQUAL) return fresh(IrValueKind.Boolean, null, false, null);
+                if (op == OpCode.NOTEQUAL) return fresh(IrValueKind.Boolean, null, true, null);
+            }
+            else if (op is OpCode.EQUAL or OpCode.NOTEQUAL)
+            {
+                IrStackValue other = inputs[0].Kind == IrValueKind.Null ? inputs[1] : inputs[0];
+                IrBranchPredicateKind nullPred = op == OpCode.EQUAL
+                    ? IrBranchPredicateKind.IsNull
+                    : IrBranchPredicateKind.IsNotNull;
+                return fresh(IrValueKind.Boolean, null, null, null) with
+                {
+                    Predicate = new IrBranchPredicate(nullPred, other.SourceSlot, other.Id),
+                };
+            }
         }
 
         if (inputs.Length == 2 && inputs[0].TryGetTruthiness(out bool b0) && inputs[1].TryGetTruthiness(out bool b1))
         {
             if (op == OpCode.BOOLAND)
-                return fresh(IrValueKind.Boolean, null, b0 && b1);
+                return fresh(IrValueKind.Boolean, null, b0 && b1, null);
             if (op == OpCode.BOOLOR)
-                return fresh(IrValueKind.Boolean, null, b0 || b1);
+                return fresh(IrValueKind.Boolean, null, b0 || b1, null);
         }
 
-        return fresh(IrValueKind.Boolean, null, null);
+        if (inputs.Length == 2 &&
+            inputs[0].Kind == IrValueKind.Integer &&
+            inputs[1].Kind == IrValueKind.Integer &&
+            op is OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL)
+        {
+            IrBranchPredicateKind predKind = op switch
+            {
+                OpCode.LT => IrBranchPredicateKind.IntLessThan,
+                OpCode.LE => IrBranchPredicateKind.IntLessOrEqual,
+                OpCode.GT => IrBranchPredicateKind.IntGreaterThan,
+                OpCode.GE => IrBranchPredicateKind.IntGreaterOrEqual,
+                OpCode.NUMEQUAL => IrBranchPredicateKind.IntEqual,
+                _ => IrBranchPredicateKind.IntNotEqual,
+            };
+
+            if (inputs[1].EffectiveIntRange is { } rhsRange)
+            {
+                if (inputs[0].SizeOfValueId is not null || inputs[0].SizeOfSlot is not null)
+                {
+                    return fresh(IrValueKind.Boolean, null, null, null) with
+                    {
+                        Predicate = new IrBranchPredicate(predKind, inputs[0].SizeOfSlot, inputs[0].SizeOfValueId, rhsRange, CompareToSize: true),
+                    };
+                }
+                if (inputs[0].SourceSlot is not null)
+                {
+                    return fresh(IrValueKind.Boolean, null, null, null) with
+                    {
+                        Predicate = new IrBranchPredicate(predKind, inputs[0].SourceSlot, inputs[0].Id, rhsRange, CompareToSize: false),
+                    };
+                }
+            }
+            if (inputs[0].EffectiveIntRange is { } lhsRange)
+            {
+                IrBranchPredicateKind flipped = FlipRelationalKind(predKind);
+                if (inputs[1].SizeOfValueId is not null || inputs[1].SizeOfSlot is not null)
+                {
+                    return fresh(IrValueKind.Boolean, null, null, null) with
+                    {
+                        Predicate = new IrBranchPredicate(flipped, inputs[1].SizeOfSlot, inputs[1].SizeOfValueId, lhsRange, CompareToSize: true),
+                    };
+                }
+                if (inputs[1].SourceSlot is not null)
+                {
+                    return fresh(IrValueKind.Boolean, null, null, null) with
+                    {
+                        Predicate = new IrBranchPredicate(flipped, inputs[1].SourceSlot, inputs[1].Id, lhsRange, CompareToSize: false),
+                    };
+                }
+            }
+        }
+
+        return fresh(IrValueKind.Boolean, null, null, null);
     }
 
     private static bool TryMatchRestoreLoop(

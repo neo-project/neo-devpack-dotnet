@@ -54,6 +54,11 @@ public sealed class IrModule
     public IReadOnlyDictionary<int, IrFunction> FunctionsByEntryOffset => _functionsByEntryOffset;
 
     /// <summary>
+    /// Optional mapping from original static slot indices to compacted static slot indices after optimization.
+    /// </summary>
+    internal IReadOnlyDictionary<byte, byte>? StaticSlotRemap { get; init; }
+
+    /// <summary>
     /// Runs abstract evaluation-stack and slot-bounds verification across every function in the module.
     /// </summary>
     public IReadOnlyList<IrVerificationDiagnostic> VerifyStack()

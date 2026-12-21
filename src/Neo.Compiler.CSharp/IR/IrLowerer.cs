@@ -40,6 +40,9 @@ internal static class IrLowerer
         // Prune unreachable MethodConvert units removed by IrOptimizer.
         context.PruneUnreachableMethods(survivingMethods);
 
+        if (module.StaticSlotRemap is { } staticSlotRemap)
+            context.ApplyStaticSlotRemap(staticSlotRemap);
+
         // Materialize lowered Instruction lists per IrFunction while tracking block leader instructions.
         Dictionary<IrFunction, List<Instruction>> loweredByFunction = new(ReferenceEqualityComparer.Instance);
         Dictionary<(IrFunction Function, int BlockStartOffset), JumpTarget> blockTargets = [];

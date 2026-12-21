@@ -213,12 +213,8 @@ public static class IrStackVerifier
                 verifiedRestoreDropBlocks.Add(dropBlockId);
                 if (!state.IsLowerBound && state.Depth < restoredDepth)
                 {
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        block.StartOffset,
-                        block.Instructions[0].OpCode,
-                        $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop."));
+                    AddDiagnostic(diagnostics, function, block, block.Instructions[0],
+                        $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop.");
                     continue;
                 }
 
@@ -248,12 +244,8 @@ public static class IrStackVerifier
                     (state.IsLowerBound && state.Depth > expectedReturnDepth))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        term.Offset,
-                        term.OpCode,
-                        $"Expected evaluation stack depth {expectedReturnDepth} at RET, but found {foundDesc}."));
+                    AddDiagnostic(diagnostics, function, block, term,
+                        $"Expected evaluation stack depth {expectedReturnDepth} at RET, but found {foundDesc}.");
                 }
                 continue;
             }
@@ -266,12 +258,8 @@ public static class IrStackVerifier
                     (state.IsLowerBound && state.Depth > tailTarget.EntryStackDepth))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        term.Offset,
-                        term.OpCode,
-                        $"Expected evaluation stack depth {tailTarget.EntryStackDepth} for tail jump to '{tailTarget.Name}', but found {foundDesc}."));
+                    AddDiagnostic(diagnostics, function, block, term,
+                        $"Expected evaluation stack depth {tailTarget.EntryStackDepth} for tail jump to '{tailTarget.Name}', but found {foundDesc}.");
                 }
                 continue;
             }
@@ -365,12 +353,8 @@ public static class IrStackVerifier
                 verifiedRestoreDropBlocks.Add(dropBlockId);
                 if (!state.IsLowerBound && state.Depth < restoredDepth)
                 {
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        block.StartOffset,
-                        block.Instructions[0].OpCode,
-                        $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop."));
+                    AddDiagnostic(diagnostics, function, block, block.Instructions[0],
+                        $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop.");
                     continue;
                 }
 
@@ -400,12 +384,8 @@ public static class IrStackVerifier
                     (state.IsLowerBound && state.Depth > 0))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        term.Offset,
-                        term.OpCode,
-                        $"Expected net evaluation stack delta 0 at ENDFINALLY, but found {foundDesc}."));
+                    AddDiagnostic(diagnostics, function, block, term,
+                        $"Expected net evaluation stack delta 0 at ENDFINALLY, but found {foundDesc}.");
                 }
                 continue;
             }
@@ -476,12 +456,8 @@ public static class IrStackVerifier
         {
             if (state.ActiveFinallyIds.IsEmpty)
             {
-                diagnostics.Add(new IrVerificationDiagnostic(
-                    function.Name,
-                    block.Id,
-                    term.Offset,
-                    term.OpCode,
-                    "ENDTRY encountered with an empty exception-handler stack."));
+                AddDiagnostic(diagnostics, function, block, term,
+                    "ENDTRY encountered with an empty exception-handler stack.");
                 return;
             }
 
@@ -527,7 +503,7 @@ public static class IrStackVerifier
             {
                 if (instruction.Operand.Length < 2)
                 {
-                    diagnostics.Add(new IrVerificationDiagnostic(function.Name, block.Id, instruction.Offset, op, "Malformed INITSLOT operand."));
+                    AddDiagnostic(diagnostics, function, block, instruction, "Malformed INITSLOT operand.");
                     return false;
                 }
 
@@ -536,12 +512,8 @@ public static class IrStackVerifier
                     (state.IsLowerBound && state.Depth > paramCount))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        instruction.Offset,
-                        op,
-                        $"INITSLOT expects {paramCount} argument item(s) on entry stack, but found {foundDesc}."));
+                    AddDiagnostic(diagnostics, function, block, instruction,
+                        $"INITSLOT expects {paramCount} argument item(s) on entry stack, but found {foundDesc}.");
                     return false;
                 }
 
@@ -712,12 +684,7 @@ public static class IrStackVerifier
                 {
                     if (pickIdx < 0 || pickIdx > int.MaxValue - 2)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid stack index {pickIdx} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid stack index {pickIdx} for {op}.");
                         faulted = true;
                         return true;
                     }
@@ -740,12 +707,7 @@ public static class IrStackVerifier
                 {
                     if (rollIdx < 0 || rollIdx > int.MaxValue - 2)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid stack index {rollIdx} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid stack index {rollIdx} for {op}.");
                         faulted = true;
                         return true;
                     }
@@ -770,12 +732,7 @@ public static class IrStackVerifier
                 {
                     if (dropIdx < 0 || dropIdx > int.MaxValue - 2)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid stack index {dropIdx} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid stack index {dropIdx} for {op}.");
                         faulted = true;
                         return true;
                     }
@@ -797,12 +754,7 @@ public static class IrStackVerifier
                 {
                     if (revCount < 0 || revCount > int.MaxValue - 1)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid count {revCount} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid count {revCount} for {op}.");
                         faulted = true;
                         return true;
                     }
@@ -881,12 +833,7 @@ public static class IrStackVerifier
                     effect = new IrStackEffect(directSig.ArgumentCount, directSig.ReturnsValue ? 1 : 0);
                     return true;
                 }
-                diagnostics.Add(new IrVerificationDiagnostic(
-                    function.Name,
-                    block.Id,
-                    instruction.Offset,
-                    op,
-                    $"Missing call signature metadata for {op}."));
+                AddDiagnostic(diagnostics, function, block, instruction, $"Missing call signature metadata for {op}.");
                 return false;
 
             case OpCode.CALLA:
@@ -911,12 +858,7 @@ public static class IrStackVerifier
                 {
                     if (packCount < 0 || packCount > int.MaxValue - 1)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid count {packCount} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid count {packCount} for {op}.");
                         effect = default;
                         return false;
                     }
@@ -938,12 +880,7 @@ public static class IrStackVerifier
                 {
                     if (pairCount < 0 || pairCount > (int.MaxValue - 1) / 2)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid pair count {pairCount} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid pair count {pairCount} for {op}.");
                         effect = default;
                         return false;
                     }
@@ -984,12 +921,7 @@ public static class IrStackVerifier
                 {
                     if (revCount < 0 || revCount > int.MaxValue - 1)
                     {
-                        diagnostics.Add(new IrVerificationDiagnostic(
-                            function.Name,
-                            block.Id,
-                            instruction.Offset,
-                            op,
-                            $"Invalid count {revCount} for {op}."));
+                        AddDiagnostic(diagnostics, function, block, instruction, $"Invalid count {revCount} for {op}.");
                         effect = default;
                         return false;
                     }
@@ -1008,12 +940,7 @@ public static class IrStackVerifier
                 return true;
 
             default:
-                diagnostics.Add(new IrVerificationDiagnostic(
-                    function.Name,
-                    block.Id,
-                    instruction.Offset,
-                    op,
-                    $"Unrecognized NeoVM opcode {op}."));
+                AddDiagnostic(diagnostics, function, block, instruction, $"Unrecognized NeoVM opcode {op}.");
                 return false;
         }
     }
@@ -1067,12 +994,8 @@ public static class IrStackVerifier
     {
         if (!function.BlocksById.ContainsKey(targetBlockId))
         {
-            diagnostics.Add(new IrVerificationDiagnostic(
-                function.Name,
-                sourceBlock.Id,
-                sourceInstruction.Offset,
-                sourceInstruction.OpCode,
-                $"Control-flow edge targets missing block bb{targetBlockId}."));
+            AddDiagnostic(diagnostics, function, sourceBlock, sourceInstruction,
+                $"Control-flow edge targets missing block bb{targetBlockId}.");
             return;
         }
 
@@ -1085,12 +1008,8 @@ public static class IrStackVerifier
 
         if (!FinallyStacksEqual(existing.ActiveFinallyIds, incoming.ActiveFinallyIds))
         {
-            diagnostics.Add(new IrVerificationDiagnostic(
-                function.Name,
-                sourceBlock.Id,
-                sourceInstruction.Offset,
-                sourceInstruction.OpCode,
-                $"Inconsistent active exception-handler stack at join block bb{targetBlockId}."));
+            AddDiagnostic(diagnostics, function, sourceBlock, sourceInstruction,
+                $"Inconsistent active exception-handler stack at join block bb{targetBlockId}.");
             return;
         }
 
@@ -1101,12 +1020,8 @@ public static class IrStackVerifier
         {
             if (existing.Depth != incoming.Depth)
             {
-                diagnostics.Add(new IrVerificationDiagnostic(
-                    function.Name,
-                    sourceBlock.Id,
-                    sourceInstruction.Offset,
-                    sourceInstruction.OpCode,
-                    $"Inconsistent stack depth at join block bb{targetBlockId}: expected {existing.Depth}, but incoming edge has {incoming.Depth}."));
+                AddDiagnostic(diagnostics, function, sourceBlock, sourceInstruction,
+                    $"Inconsistent stack depth at join block bb{targetBlockId}: expected {existing.Depth}, but incoming edge has {incoming.Depth}.");
                 return;
             }
 
@@ -1213,36 +1128,24 @@ public static class IrStackVerifier
             case IrSlotKind.Local:
                 if (!function.HasInitSlot || slotIndex < 0 || slotIndex >= function.LocalSlotCount)
                 {
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        instruction.Offset,
-                        instruction.OpCode,
-                        $"Local slot index {slotIndex} is out of bounds (hasInitSlot={function.HasInitSlot}, localSlots={function.LocalSlotCount})."));
+                    AddDiagnostic(diagnostics, function, block, instruction,
+                        $"Local slot index {slotIndex} is out of bounds (hasInitSlot={function.HasInitSlot}, localSlots={function.LocalSlotCount}).");
                 }
                 break;
 
             case IrSlotKind.Argument:
                 if (!function.HasInitSlot || slotIndex < 0 || slotIndex >= function.ParameterSlotCount)
                 {
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        instruction.Offset,
-                        instruction.OpCode,
-                        $"Argument slot index {slotIndex} is out of bounds (hasInitSlot={function.HasInitSlot}, parameterSlots={function.ParameterSlotCount})."));
+                    AddDiagnostic(diagnostics, function, block, instruction,
+                        $"Argument slot index {slotIndex} is out of bounds (hasInitSlot={function.HasInitSlot}, parameterSlots={function.ParameterSlotCount}).");
                 }
                 break;
 
             case IrSlotKind.Static:
                 if (slotIndex < 0 || slotIndex >= effectiveStaticSlots)
                 {
-                    diagnostics.Add(new IrVerificationDiagnostic(
-                        function.Name,
-                        block.Id,
-                        instruction.Offset,
-                        instruction.OpCode,
-                        $"Static slot index {slotIndex} is out of bounds (staticSlots={effectiveStaticSlots})."));
+                    AddDiagnostic(diagnostics, function, block, instruction,
+                        $"Static slot index {slotIndex} is out of bounds (staticSlots={effectiveStaticSlots}).");
                 }
                 break;
         }
@@ -1258,11 +1161,38 @@ public static class IrStackVerifier
         List<IrVerificationDiagnostic> diagnostics)
     {
         string scope = isFinallyRelativePass ? "finally-relative evaluation stack" : "evaluation stack";
+        AddDiagnostic(diagnostics, function, block, instruction,
+            $"Stack underflow on {scope}: {instruction.OpCode} requires {required} item(s), but only {actual} available.");
+    }
+
+    private static void AddDiagnostic(
+        List<IrVerificationDiagnostic> diagnostics,
+        IrFunction function,
+        IrBasicBlock block,
+        IrInstruction instruction,
+        string message)
+    {
+        LocationInformation? location = instruction.SourceLocation;
+        if (location?.Source is null)
+        {
+            foreach (IrInstruction candidate in block.Instructions)
+            {
+                if (candidate.SourceLocation?.Source is not null)
+                {
+                    location = candidate.SourceLocation;
+                    break;
+                }
+            }
+        }
+
         diagnostics.Add(new IrVerificationDiagnostic(
             function.Name,
             block.Id,
             instruction.Offset,
             instruction.OpCode,
-            $"Stack underflow on {scope}: {instruction.OpCode} requires {required} item(s), but only {actual} available."));
+            message)
+        {
+            SourceLocation = location,
+        });
     }
 }

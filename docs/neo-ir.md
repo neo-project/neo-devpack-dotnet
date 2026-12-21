@@ -62,32 +62,33 @@ dotnet run --project src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj -- \
 
 ## Measured Benchmarks
 
-Across the repository's 118 `TestContracts` and 16 `examples/Example.SmartContract.*` contracts (134/134 compiling and passing `NC5002` verification with 0 regressions):
+Across the repository's 117 compilable `TestContracts` and 16 `examples/Example.SmartContract.*` contracts (133/133 compiling and passing `NC5002` verification with 0 regressions):
 
-| Suite | `Basic` -> `Basic + NeoIR` | `All` -> `All + NeoIR` | `VerifyIr` (`NC5002`) |
-|---|---:|---:|---:|
-| 118 `TestContracts` | 118,881 -> 106,363 B (**-10.53%**, 111/0) | 109,506 -> 105,853 B (**-3.34%**, 70/0) | **118 / 118 PASS** |
-| 16 `examples/` contracts | 18,083 -> 15,577 B (**-13.86%**, 16/0) | 15,792 -> 15,460 B (**-2.10%**, 10/0) | **16 / 16 PASS** |
+| Suite | `Basic` -> `Basic + NeoIR` | `All` -> `All + NeoIR` | Static Opcode GAS (`Basic`) | `VerifyIr` (`NC5002`) |
+|---|---:|---:|---:|---:|
+| 117 `TestContracts` | 118,090 -> 102,072 B (**-13.56%**, 110/0) | 108,790 -> 101,971 B (**-6.27%**, 71/0) | **-13.93%** (-2,282,512 datoshi) | **117 / 117 PASS** |
+| 16 `examples/` contracts | 18,083 -> 15,179 B (**-16.06%**, 16/0) | 15,792 -> 15,171 B (**-3.93%**, 11/0) | **-1,845,294 datoshi** | **16 / 16 PASS** |
 
-In both suites, `Basic + NeoIR` alone produces smaller scripts than classic `--optimize=All` while preserving exact debug info and zero regressions, and `All + NeoIR` delivers additional size and GAS reductions on top of the post-NEF optimizer.
+In both suites, `Basic + NeoIR` alone produces significantly smaller scripts than classic `--optimize=All` (6,718 B smaller on `TestContracts`, 613 B smaller on `examples/`) while coming within 0.1% of `All + NeoIR` and preserving exact debug info with zero regressions.
 
 ## Components (`Neo.Compiler.IR`)
 
 - **`IrModule` / `IrFunction` / `IrBasicBlock` / `IrInstruction`**: Typed contract IR preserving static fields, method tokens, ABI export flags, basic-block edges (`FallThrough`, `UnconditionalBranch`, `ConditionalTrue`, `ConditionalFalse`, `TryCatch`, `TryFinally`, `EndTryResume`), and source locations.
 - **`IrBuilder`**: Lowers compiled `CompilationContext` method units into `IrModule`, resolving direct calls, `PUSHA` pointers, ABI forwarder tail jumps, `SYSCALL` / `CALLT` / `CALLA` signatures, and sound non-null Roslyn return kinds.
-- **`IrStackVerifier` (`NC5002`)**: Abstractly checks evaluation-stack height balance, underflow, join-point depth consistency, `RET` return arity, `ENDFINALLY` net zero stack delta, nested `TRY`/`ENDTRY` exception scopes, and static/local/argument slot bounds.
-- **`IrCallGraph`**: Computes module root reachability, post-order traversal, address-taken (`PUSHA`) targets, and direct/indirect (`CALLA`) recursion.
-- **`IrDataFlow`**: Reconstructs Stack-SSA value identities, block-entry stack phis, Def-Use chains, NeoVM value-kind lattice (`IrValueKind`), and intra-procedural local/argument type and constant flow. External ABI parameters remain conservatively `Unknown`.
+- **`IrStackVerifier` (`NC5002`)**: Abstractly checks evaluation-stack height balance, underflow, join-point depth consistency, `RET` return arity, `ENDFINALLY` net zero stack delta, nested `TRY`/`ENDTRY` exception scopes, and static/local/argument slot bounds, reporting exact C# source locations when available.
+- **`IrCallGraph`**: Computes module root reachability, post-order traversal, address-taken (`PUSHA`) targets, direct/indirect (`CALLA`) recursion, and interprocedural `NoReturn` functions (`IsNoReturn`).
+- **`IrDataFlow`**: Reconstructs Stack-SSA value identities, block-entry stack phis, Def-Use chains, NeoVM value-kind lattice (`IrValueKind`), `ByteString` constants, signed integer interval ranges (`IrIntRange`) with landmark widening at join points, and SCCP-style provably-dead edge pruning with path-sensitive branch-edge narrowing. External ABI parameters remain conservatively `Unknown`.
 - **`IrOptimizer`**:
   - Interprocedural unreachable function elimination (plus `MethodToken` and inferred permission compaction on lowering).
+  - Read-only static-field constant propagation, static-slot compaction (preserving `.nefdbgnfo` `static-variables`), and empty `_initialize` elimination.
   - Small single-block leaf-function inlining (respecting `--no-inline`, guarding against code bloat and recursion).
-  - Interprocedural argument and return kind/constant propagation for non-exported, non-address-taken, non-recursive private helpers.
-  - DataFlow-driven constant materialization, `CONVERT`/`NZ` elimination, `ISNULL`/`ISTYPE` folding, typed comparison-branch fusion (`LT`/`LE`/`GT`/`GE` + `JMPIF`/`JMPIFNOT`), algebraic and stack peepholes.
-  - Constant branch folding (single-predicate and relational), jump threading, jump-to-`RET` replacement, unreachable block pruning, and linear block coalescing.
+  - Interprocedural argument and return kind/constant/range propagation for non-exported, non-address-taken, non-recursive private helpers.
+  - DataFlow-driven constant materialization, `CONVERT`/`NZ` elimination, `ISNULL`/`ISTYPE`/`SIZE`/`SHL`/`SHR`/`ByteString` equality folding, unconditional NeoVM strength reductions (`INC`/`DEC`/`NEGATE`/`INVERT`), typed comparison-branch fusion (`LT`/`LE`/`GT`/`GE` + `JMPIF`/`JMPIFNOT`), and stack peepholes (including post-increment `DUP; INC/DEC; ST*; DROP`).
+  - Range- and constant-driven conditional branch folding (automatically eliminating provably safe 32-bit/64-bit integer wraparound guards while preserving true overflow behavior), interprocedural `NoReturn` dead-tail pruning, jump threading, adjacent-return collapse, unreachable block pruning, and linear block coalescing.
   - Backward live-local dead-store elimination and hot local-slot compaction (preserving debug slot mappings and eliminating unused `INITSLOT 0, 0`).
   - Automatic `IrStackVerifier` rollback guard so an invalid transformation is never emitted.
-- **`IrLowerer`**: Materializes optimized IR back into `MethodConvert` streams, rebuilds jump targets and `_callees`, preserves `.nefdbgnfo` local slot indices and sequence points, and relaxes jumps.
-- **`IrComparisonReporter`**: Benchmarks compiled contracts across `Basic`, `Basic+NeoIR`, `All`, and `All+NeoIR` without mutating the original `CompilationContext`.
+- **`IrLowerer`**: Materializes optimized IR back into `MethodConvert` streams, rebuilds jump targets and `_callees`, preserves `.nefdbgnfo` static/local slot indices and sequence points, and relaxes jumps.
+- **`IrComparisonReporter`**: Benchmarks compiled contracts across `Basic`, `Basic+NeoIR`, `All`, and `All+NeoIR` (bytes, instructions, method tokens, static opcode GAS via `ApplicationEngine.OpCodePriceTable`, and `NC5002` verification) without mutating the original `CompilationContext`.
 - **`IrPrinter`**: Emits deterministic textual dumps with optional Stack-SSA definitions, phis, and use annotations.
 
 ## Programmatic API

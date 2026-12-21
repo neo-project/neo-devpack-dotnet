@@ -160,6 +160,148 @@ public static class IrValueKindExtensions
 }
 
 /// <summary>
+/// Closed signed integer interval <c>[Min, Max]</c> within NeoVM's 32-byte signed integer domain.
+/// </summary>
+public readonly record struct IrIntRange(BigInteger Min, BigInteger Max)
+{
+    public static readonly BigInteger NeoVmMin = -(BigInteger.One << 255);
+    public static readonly BigInteger NeoVmMax = (BigInteger.One << 255) - BigInteger.One;
+    public static readonly IrIntRange Full = new(NeoVmMin, NeoVmMax);
+    public static readonly IrIntRange Int32 = new(int.MinValue, int.MaxValue);
+    public static readonly IrIntRange NonNegativeInt32 = new(BigInteger.Zero, int.MaxValue);
+
+    public bool IsConstant => Min == Max;
+
+    public static IrIntRange Exact(BigInteger value) => new(value, value);
+
+    public static IrIntRange? ClampToNeoVm(BigInteger min, BigInteger max)
+    {
+        BigInteger lo = BigInteger.Max(min, NeoVmMin);
+        BigInteger hi = BigInteger.Min(max, NeoVmMax);
+        return lo <= hi ? new IrIntRange(lo, hi) : null;
+    }
+
+    public IrIntRange Join(IrIntRange other)
+        => new(BigInteger.Min(Min, other.Min), BigInteger.Max(Max, other.Max));
+
+    public IrIntRange WidenJoin(IrIntRange incoming)
+    {
+        BigInteger nextMin = incoming.Min < Min ? WidenDown(incoming.Min) : Min;
+        BigInteger nextMax = incoming.Max > Max ? WidenUp(incoming.Max) : Max;
+        return new IrIntRange(nextMin, nextMax);
+    }
+
+    public IrIntRange? Intersect(IrIntRange other)
+    {
+        BigInteger lo = BigInteger.Max(Min, other.Min);
+        BigInteger hi = BigInteger.Min(Max, other.Max);
+        return lo <= hi ? new IrIntRange(lo, hi) : null;
+    }
+
+    public IrIntRange ToByteSizeRange()
+    {
+        int minBytes = IrOpStackEffect.GetSignedIntegerByteSize(Min);
+        int maxBytes = IrOpStackEffect.GetSignedIntegerByteSize(Max);
+        int lo = (Min <= BigInteger.Zero && Max >= BigInteger.Zero) ? 0 : Math.Min(minBytes, maxBytes);
+        int hi = Math.Max(minBytes, maxBytes);
+        return new IrIntRange(lo, hi);
+    }
+
+    public static IrIntRange? FromMaxByteSize(int maxBytes)
+    {
+        if (maxBytes < 0)
+            return null;
+        if (maxBytes == 0)
+            return new IrIntRange(BigInteger.Zero, BigInteger.Zero);
+        if (maxBytes >= 32)
+            return Full;
+        BigInteger limit = BigInteger.One << (maxBytes * 8 - 1);
+        return new IrIntRange(-limit, limit - BigInteger.One);
+    }
+
+    private static BigInteger WidenDown(BigInteger value)
+    {
+        if (value >= BigInteger.Zero) return BigInteger.Zero;
+        if (value >= int.MinValue) return int.MinValue;
+        if (value >= long.MinValue) return long.MinValue;
+        return NeoVmMin;
+    }
+
+    private static BigInteger WidenUp(BigInteger value)
+    {
+        if (value <= BigInteger.Zero) return BigInteger.Zero;
+        if (value <= int.MaxValue) return int.MaxValue;
+        if (value <= long.MaxValue) return long.MaxValue;
+        return NeoVmMax;
+    }
+
+    public override string ToString() => $"[{Min}..{Max}]";
+}
+
+internal readonly struct IrByteStringConstant : IEquatable<IrByteStringConstant>
+{
+    private readonly ReadOnlyMemory<byte> _bytes;
+    private readonly int _hashCode;
+
+    public IrByteStringConstant(ReadOnlyMemory<byte> bytes)
+    {
+        _bytes = bytes;
+        HashCode hc = new();
+        hc.Add(bytes.Length);
+        hc.AddBytes(bytes.Span);
+        _hashCode = hc.ToHashCode();
+    }
+
+    public ReadOnlyMemory<byte> Bytes => _bytes;
+    public int Length => _bytes.Length;
+
+    public bool Equals(IrByteStringConstant other)
+        => _hashCode == other._hashCode && _bytes.Span.SequenceEqual(other._bytes.Span);
+
+    public override bool Equals(object? obj) => obj is IrByteStringConstant other && Equals(other);
+    public override int GetHashCode() => _hashCode;
+    public static bool operator ==(IrByteStringConstant left, IrByteStringConstant right) => left.Equals(right);
+    public static bool operator !=(IrByteStringConstant left, IrByteStringConstant right) => !left.Equals(right);
+}
+
+internal readonly record struct IrSlotRef(IrSlotKind Kind, int Index, int Generation);
+
+internal enum IrBranchPredicateKind
+{
+    IsNull,
+    IsNotNull,
+    IntEqual,
+    IntNotEqual,
+    IntLessThan,
+    IntLessOrEqual,
+    IntGreaterThan,
+    IntGreaterOrEqual,
+}
+
+internal readonly record struct IrBranchPredicate(
+    IrBranchPredicateKind Kind,
+    IrSlotRef? TargetSlot,
+    int? TargetValueId,
+    IrIntRange? CompareRange = null,
+    bool CompareToSize = false)
+{
+    public IrBranchPredicate Negate() => this with
+    {
+        Kind = Kind switch
+        {
+            IrBranchPredicateKind.IsNull => IrBranchPredicateKind.IsNotNull,
+            IrBranchPredicateKind.IsNotNull => IrBranchPredicateKind.IsNull,
+            IrBranchPredicateKind.IntEqual => IrBranchPredicateKind.IntNotEqual,
+            IrBranchPredicateKind.IntNotEqual => IrBranchPredicateKind.IntEqual,
+            IrBranchPredicateKind.IntLessThan => IrBranchPredicateKind.IntGreaterOrEqual,
+            IrBranchPredicateKind.IntLessOrEqual => IrBranchPredicateKind.IntGreaterThan,
+            IrBranchPredicateKind.IntGreaterThan => IrBranchPredicateKind.IntLessOrEqual,
+            _ => IrBranchPredicateKind.IntLessThan,
+        }
+    };
+}
+
+/// <summary>
 /// Represents an SSA stack value produced either by an <see cref="IrInstruction"/> or a block-entry stack phi join.
 /// </summary>
 public readonly record struct IrStackValue(
@@ -168,8 +310,33 @@ public readonly record struct IrStackValue(
     BigInteger? IntConstant = null,
     bool? BoolConstant = null,
     int? DefiningInstructionIndex = null,
-    int? PhiBlockId = null)
+    int? PhiBlockId = null,
+    IrIntRange? IntRange = null,
+    bool KnownNonNull = false)
 {
+    internal IrByteStringConstant? ByteStringConstant { get; init; }
+    internal IrSlotRef? SourceSlot { get; init; }
+    internal int? SizeOfValueId { get; init; }
+    internal IrSlotRef? SizeOfSlot { get; init; }
+    internal IrBranchPredicate? Predicate { get; init; }
+
+    public bool IsKnownNonNull => KnownNonNull || (Kind != IrValueKind.Unknown && Kind != IrValueKind.Null);
+
+    public IrIntRange? EffectiveIntRange => IntConstant.HasValue ? IrIntRange.Exact(IntConstant.Value) : IntRange;
+
+    internal IrStackValue StripBlockLocalMetadata()
+    {
+        if (SourceSlot is null && SizeOfValueId is null && SizeOfSlot is null && Predicate is null)
+            return this;
+        return this with
+        {
+            SourceSlot = null,
+            SizeOfValueId = null,
+            SizeOfSlot = null,
+            Predicate = null,
+        };
+    }
+
     public bool TryGetTruthiness(out bool truthy)
     {
         if (BoolConstant.HasValue)
@@ -180,6 +347,11 @@ public readonly record struct IrStackValue(
         if (IntConstant.HasValue)
         {
             truthy = IntConstant.Value != BigInteger.Zero;
+            return true;
+        }
+        if (IntRange is { } range && (range.Min > BigInteger.Zero || range.Max < BigInteger.Zero))
+        {
+            truthy = true;
             return true;
         }
         if (Kind == IrValueKind.Null)
@@ -197,7 +369,9 @@ public readonly record struct IrStackValue(
             ? $"({(BoolConstant.Value ? "true" : "false")})"
             : IntConstant.HasValue
                 ? $"({IntConstant.Value})"
-                : string.Empty;
+                : IntRange.HasValue
+                    ? IntRange.Value.ToString()
+                    : string.Empty;
         return $"%v{Id}:{Kind}{suffix}";
     }
 }
@@ -244,6 +418,8 @@ public readonly record struct IrVerificationDiagnostic(
     OpCode OpCode,
     string Message)
 {
+    internal LocationInformation? SourceLocation { get; init; }
+
     public override string ToString()
         => $"{FunctionName} [bb{BlockId} @0x{InstructionOffset:X4} {OpCode}]: {Message}";
 }

@@ -340,6 +340,39 @@ namespace Neo.Compiler
                 if (!survivingMethods.Contains(_methodsForward[i]))
                     _methodsForward.RemoveAt(i);
             }
+            _methodsExported.RemoveAll(e => !_methodsConverted.Contains(e.Symbol) && !_methodsForward.Contains(e.Symbol));
+        }
+
+        internal void ApplyStaticSlotRemap(IReadOnlyDictionary<byte, byte> staticSlotRemap)
+        {
+            Dictionary<IFieldSymbol, byte> remappedFields = new(SymbolEqualityComparer.Default);
+            foreach (var (field, oldSlot) in _staticFields)
+            {
+                if (staticSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                    remappedFields[field] = newSlot;
+            }
+            _staticFields.Clear();
+            foreach (var (field, newSlot) in remappedFields)
+                _staticFields[field] = newSlot;
+
+            System.Collections.Generic.List<byte> remappedAnon = new(_anonymousStaticFields.Count);
+            foreach (byte oldSlot in _anonymousStaticFields)
+            {
+                if (staticSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                    remappedAnon.Add(newSlot);
+            }
+            _anonymousStaticFields.Clear();
+            _anonymousStaticFields.AddRange(remappedAnon);
+
+            Dictionary<ITypeSymbol, byte> remappedVtables = new(SymbolEqualityComparer.Default);
+            foreach (var (type, oldSlot) in _vtables)
+            {
+                if (staticSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                    remappedVtables[type] = newSlot;
+            }
+            _vtables.Clear();
+            foreach (var (type, newSlot) in remappedVtables)
+                _vtables[type] = newSlot;
         }
 
         internal void CompactMethodTokensAndPermissions()
@@ -488,7 +521,10 @@ namespace Neo.Compiler
                     Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
                     foreach (IR.IrVerificationDiagnostic irDiag in CreateIrModule().VerifyStack())
                     {
-                        _diagnostics.Add(Diagnostic.Create(irRule, fallbackLoc, irDiag.ToString()));
+                        Location diagLoc = irDiag.SourceLocation?.Source?.Location is { IsInSource: true } exactLoc
+                            ? exactLoc
+                            : fallbackLoc;
+                        _diagnostics.Add(Diagnostic.Create(irRule, diagLoc, irDiag.ToString()));
                     }
                 }
             }

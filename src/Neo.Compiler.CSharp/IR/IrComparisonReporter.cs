@@ -41,10 +41,16 @@ public readonly record struct IrComparisonEntry(
     int AllNeoIrInstructions,
     int AllNeoIrTokens,
     int VerificationDiagnosticsCount,
-    IrOptimizationReport Report)
+    IrOptimizationReport Report,
+    long BasicOpcodeGas = 0,
+    long BasicNeoIrOpcodeGas = 0,
+    long AllOpcodeGas = 0,
+    long AllNeoIrOpcodeGas = 0)
 {
     public int BasicBytesSaved => BasicBytes - BasicNeoIrBytes;
     public int AllBytesSaved => AllBytes - AllNeoIrBytes;
+    public long BasicOpcodeGasSaved => BasicOpcodeGas - BasicNeoIrOpcodeGas;
+    public long AllOpcodeGasSaved => AllOpcodeGas - AllNeoIrOpcodeGas;
     public bool VerificationPassed => VerificationDiagnosticsCount == 0;
 }
 
@@ -68,6 +74,10 @@ public sealed class IrComparisonSummary
     public int TotalBasicNeoIrInstructions => Entries.Sum(static e => e.BasicNeoIrInstructions);
     public int TotalAllInstructions => Entries.Sum(static e => e.AllInstructions);
     public int TotalAllNeoIrInstructions => Entries.Sum(static e => e.AllNeoIrInstructions);
+    public long TotalBasicOpcodeGas => Entries.Sum(static e => e.BasicOpcodeGas);
+    public long TotalBasicNeoIrOpcodeGas => Entries.Sum(static e => e.BasicNeoIrOpcodeGas);
+    public long TotalAllOpcodeGas => Entries.Sum(static e => e.AllOpcodeGas);
+    public long TotalAllNeoIrOpcodeGas => Entries.Sum(static e => e.AllNeoIrOpcodeGas);
     public int BasicImprovedCount => Entries.Count(static e => e.BasicNeoIrBytes < e.BasicBytes);
     public int BasicRegressedCount => Entries.Count(static e => e.BasicNeoIrBytes > e.BasicBytes);
     public int AllImprovedCount => Entries.Count(static e => e.AllNeoIrBytes < e.AllBytes);
@@ -123,22 +133,31 @@ public static class IrComparisonReporter
             (JObject?)basicIrDebug.Clone(),
             CompilationOptions.OptimizationType.All);
 
+        (int basicInstrs, long basicGas) = MeasureScript(basicNef);
+        (int basicIrInstrs, long basicIrGas) = MeasureScript(basicIrNef);
+        (int allInstrs, long allGas) = MeasureScript(allNef);
+        (int allIrInstrs, long allIrGas) = MeasureScript(allIrNef);
+
         return new IrComparisonEntry(
             ContractName: freshBasic.ContractName ?? freshBasic.TargetContract.Name,
             BasicBytes: basicNef.Script.Length,
-            BasicInstructions: CountInstructions(basicNef),
+            BasicInstructions: basicInstrs,
             BasicTokens: basicNef.Tokens.Length,
             BasicNeoIrBytes: basicIrNef.Script.Length,
-            BasicNeoIrInstructions: CountInstructions(basicIrNef),
+            BasicNeoIrInstructions: basicIrInstrs,
             BasicNeoIrTokens: basicIrNef.Tokens.Length,
             AllBytes: allNef.Script.Length,
-            AllInstructions: CountInstructions(allNef),
+            AllInstructions: allInstrs,
             AllTokens: allNef.Tokens.Length,
             AllNeoIrBytes: allIrNef.Script.Length,
-            AllNeoIrInstructions: CountInstructions(allIrNef),
+            AllNeoIrInstructions: allIrInstrs,
             AllNeoIrTokens: allIrNef.Tokens.Length,
             VerificationDiagnosticsCount: verifyCount,
-            Report: report);
+            Report: report,
+            BasicOpcodeGas: basicGas,
+            BasicNeoIrOpcodeGas: basicIrGas,
+            AllOpcodeGas: allGas,
+            AllNeoIrOpcodeGas: allIrGas);
     }
 
     public static void Print(IrComparisonSummary summary, TextWriter output)
@@ -227,9 +246,21 @@ public static class IrComparisonReporter
                 ? "; Basic+NeoIR matches classic All size"
                 : string.Empty;
 
+        string gasNote = string.Empty;
+        if (summary.TotalBasicOpcodeGas > 0)
+        {
+            long basicGasDelta = summary.TotalBasicNeoIrOpcodeGas - summary.TotalBasicOpcodeGas;
+            double basicGasPct = 100.0 * basicGasDelta / summary.TotalBasicOpcodeGas;
+            gasNote = string.Format(
+                CultureInfo.InvariantCulture,
+                "; Static opcode GAS {0:+#;-#;0} datoshi ({1:+0.00;-0.00;0.00}%)",
+                basicGasDelta,
+                basicGasPct);
+        }
+
         output.WriteLine(string.Format(
             CultureInfo.InvariantCulture,
-            "Summary: Basic+NeoIR {0:+#;-#;0} B ({1:+0.00;-0.00;0.00}%, {2} improved, {3} regressed){4}; All+NeoIR {5:+#;-#;0} B ({6:+0.00;-0.00;0.00}%, {7} improved, {8} regressed); Verify {9}/{10} PASS.",
+            "Summary: Basic+NeoIR {0:+#;-#;0} B ({1:+0.00;-0.00;0.00}%, {2} improved, {3} regressed){4}; All+NeoIR {5:+#;-#;0} B ({6:+0.00;-0.00;0.00}%, {7} improved, {8} regressed){9}; Verify {10}/{11} PASS.",
             basicDelta,
             basicPct,
             summary.BasicImprovedCount,
@@ -239,6 +270,7 @@ public static class IrComparisonReporter
             allPct,
             summary.AllImprovedCount,
             summary.AllRegressedCount,
+            gasNote,
             summary.VerifiedPassCount,
             ordered.Count));
     }
@@ -273,16 +305,21 @@ public static class IrComparisonReporter
     }
 
     internal static int CountInstructions(NefFile nef)
+        => MeasureScript(nef).InstructionCount;
+
+    internal static (int InstructionCount, long OpcodeGas) MeasureScript(NefFile nef)
     {
         Script script = new(nef.Script);
         int count = 0;
+        long opcodeGas = 0;
         int ip = 0;
         while (ip < script.Length)
         {
             VM.Instruction ins = script.GetInstruction(ip);
             count++;
+            opcodeGas += ApplicationEngine.OpCodePriceTable[(byte)ins.OpCode];
             ip += ins.Size;
         }
-        return count;
+        return (count, opcodeGas);
     }
 }

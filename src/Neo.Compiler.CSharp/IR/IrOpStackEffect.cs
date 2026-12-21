@@ -11,6 +11,7 @@
 
 using Neo.VM;
 using System;
+using System.Buffers.Binary;
 using System.Numerics;
 
 namespace Neo.Compiler.IR;
@@ -45,6 +46,58 @@ public static class IrOpStackEffect
     /// </summary>
     internal static bool FitsNeoVmInteger(BigInteger value)
         => value.GetByteCount() <= 32;
+
+    /// <summary>
+    /// Returns the NeoVM <c>SIZE</c> (two's-complement byte length) of signed integer <paramref name="value"/>.
+    /// Zero has size 0; non-zero integers have size <c>value.GetByteCount(isUnsigned: false)</c>.
+    /// </summary>
+    internal static int GetSignedIntegerByteSize(BigInteger value)
+        => value.IsZero ? 0 : value.GetByteCount(isUnsigned: false);
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="opCode"/> pushes an immutable primitive literal
+    /// (integer, boolean, null, or byte string) that can be safely duplicated without allocation aliasing.
+    /// </summary>
+    internal static bool IsImmutableLiteralPush(OpCode opCode)
+        => (opCode is >= OpCode.PUSHINT8 and <= OpCode.PUSH16) && opCode != OpCode.PUSHA;
+
+    /// <summary>
+    /// Decodes the raw byte payload of a <c>PUSHDATA1</c>, <c>PUSHDATA2</c>, or <c>PUSHDATA4</c> instruction operand.
+    /// </summary>
+    public static bool TryDecodePushData(OpCode opCode, ReadOnlyMemory<byte> operand, out ReadOnlyMemory<byte> payload)
+    {
+        int prefixLength;
+        int declaredLength;
+        ReadOnlySpan<byte> span = operand.Span;
+
+        switch (opCode)
+        {
+            case OpCode.PUSHDATA1 when span.Length >= 1:
+                prefixLength = 1;
+                declaredLength = span[0];
+                break;
+            case OpCode.PUSHDATA2 when span.Length >= 2:
+                prefixLength = 2;
+                declaredLength = BinaryPrimitives.ReadUInt16LittleEndian(span);
+                break;
+            case OpCode.PUSHDATA4 when span.Length >= 4:
+                prefixLength = 4;
+                declaredLength = BinaryPrimitives.ReadInt32LittleEndian(span);
+                break;
+            default:
+                payload = default;
+                return false;
+        }
+
+        if (declaredLength < 0 || span.Length - prefixLength != declaredLength)
+        {
+            payload = default;
+            return false;
+        }
+
+        payload = operand[prefixLength..];
+        return true;
+    }
 
     public static bool TryInvertConditionalBranch(OpCode opCode, out OpCode inverted)
     {
