@@ -215,7 +215,8 @@ internal partial class MethodConvert
             IMethodSymbol invoke = type.DelegateInvokeMethod!;
             PrepareArgumentsForMethod(model, invoke, arguments);
             AccessSlot(OpCode.LDLOC, targetSlot);
-            AddInstruction(OpCode.CALLA);
+            Instruction callInstruction = AddInstruction(OpCode.CALLA);
+            _delegateCallSignatures[callInstruction] = (invoke.Parameters.Length, !invoke.ReturnsVoid);
             EmitOutStaticFieldSync(invoke.Parameters);
         }
         finally

@@ -59,8 +59,11 @@ namespace Neo.Compiler
         private readonly List<Instruction> _instructions = new();
         private readonly HashSet<MethodConvert> _callees = new();
         private readonly HashSet<MethodConvert> _delegateTargets = new();
+        private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
+        private readonly Dictionary<Instruction, MethodConvert> _directCallTargets = new();
+        private readonly Dictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> _delegateCallSignatures = new();
         private readonly List<(INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCalls = new();
-        private readonly HashSet<Instruction> _virtualCallInstructions = new();
+        private readonly Dictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCallInstructions = new();
         private bool _hasExternalDelegateSource;
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
         private readonly JumpTarget _startTarget = new();
@@ -105,10 +108,32 @@ namespace Neo.Compiler
         /// </summary>
         public IReadOnlyList<(INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCalls => _virtualCalls;
 
+        internal CallingConvention CallingConvention => _callingConvention;
+
+        /// <summary>
+        /// Maps non-vtable <c>PUSHA</c> instructions to their target methods.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, MethodConvert> PushaTargets => _pushaTargets;
+
+        /// <summary>
+        /// Maps direct <c>CALL</c>/<c>CALL_L</c> instructions to their target methods.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, MethodConvert> DirectCallTargets => _directCallTargets;
+
+        /// <summary>
+        /// Maps non-virtual delegate <c>CALLA</c> instructions to their argument count and return flag.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> DelegateCallSignatures => _delegateCallSignatures;
+
+        /// <summary>
+        /// Maps virtual-dispatch <c>CALLA</c> instructions to their receiver type, slot index, and target symbol.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCallInstructions => _virtualCallInstructions;
+
         /// <summary>
         /// True when this method emits at least one CALLA instruction outside virtual dispatch.
         /// </summary>
-        public bool HasNonVirtualCallA => _instructions.Any(i => i.OpCode == OpCode.CALLA && !_virtualCallInstructions.Contains(i));
+        public bool HasNonVirtualCallA => _instructions.Any(i => i.OpCode == OpCode.CALLA && !_virtualCallInstructions.ContainsKey(i));
 
         /// <summary>
         /// True when this method loads a delegate from a non-local source (such as a static/instance
@@ -289,8 +314,14 @@ namespace Neo.Compiler
                 };
                 RebindCapturedStaticField(copy, aliases);
                 clone._instructions.Add(copy);
-                if (_virtualCallInstructions.Contains(instruction))
-                    clone._virtualCallInstructions.Add(copy);
+                if (_virtualCallInstructions.TryGetValue(instruction, out var vcall))
+                    clone._virtualCallInstructions[copy] = vcall;
+                if (_pushaTargets.TryGetValue(instruction, out var pushaTarget))
+                    clone._pushaTargets[copy] = pushaTarget;
+                if (_directCallTargets.TryGetValue(instruction, out var directTarget))
+                    clone._directCallTargets[copy] = directTarget;
+                if (_delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
+                    clone._delegateCallSignatures[copy] = delegateSig;
                 instructions.Add(instruction, copy);
             }
 
@@ -318,8 +349,14 @@ namespace Neo.Compiler
             foreach (Instruction instruction in source._instructions)
             {
                 _instructions.Add(instruction);
-                if (source._virtualCallInstructions.Contains(instruction))
-                    _virtualCallInstructions.Add(instruction);
+                if (source._virtualCallInstructions.TryGetValue(instruction, out var vcall))
+                    _virtualCallInstructions[instruction] = vcall;
+                if (source._pushaTargets.TryGetValue(instruction, out var pushaTarget))
+                    _pushaTargets[instruction] = pushaTarget;
+                if (source._directCallTargets.TryGetValue(instruction, out var directTarget))
+                    _directCallTargets[instruction] = directTarget;
+                if (source._delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
+                    _delegateCallSignatures[instruction] = delegateSig;
             }
             foreach (MethodConvert callee in source._callees)
                 _callees.Add(callee);
@@ -343,6 +380,7 @@ namespace Neo.Compiler
                     instruction.Target?.Instruction == original._startTarget.Instruction)
                 {
                     instruction.Target = alias._startTarget;
+                    _directCallTargets[instruction] = alias;
                 }
             }
         }

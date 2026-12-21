@@ -152,7 +152,7 @@ internal partial class MethodConvert
 
             HandleInstanceOnStack(symbol, instanceOnStack, methodCallingConvention);
 
-            EmitMethodCall(convert, symbol);
+            EmitMethodCall(convert, symbol, ResolveReceiverStaticType(model, symbol, evaluatedInstanceExpression));
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -248,7 +248,7 @@ internal partial class MethodConvert
             else
                 HandleInstanceExpression(model, symbol, instanceExpression, methodCallingConvention, beforeArguments: false);
 
-            EmitMethodCall(convert, symbol);
+            EmitMethodCall(convert, symbol, ResolveReceiverStaticType(model, symbol, instanceExpression));
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -343,7 +343,7 @@ internal partial class MethodConvert
                 ReverseStackItems(pc);
 
             if (convert is null)
-                CallVirtual(symbol);
+                CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression));
             else
                 EmitCall(convert);
 
@@ -893,14 +893,37 @@ internal partial class MethodConvert
             ConvertInstanceExpression(model, instanceExpression);
     }
 
-    private void EmitMethodCall(MethodConvert? convert, IMethodSymbol symbol)
+    private INamedTypeSymbol ResolveReceiverStaticType(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression)
+    {
+        if (instanceExpression is not null)
+        {
+            ITypeSymbol? receiverType = model.GetModelForNode(instanceExpression).GetTypeInfo(instanceExpression).Type;
+            if (receiverType is INamedTypeSymbol namedReceiver &&
+                (SymbolEqualityComparer.Default.Equals(namedReceiver, symbol.ContainingType) ||
+                 Helper.InheritsFrom(namedReceiver, symbol.ContainingType)))
+            {
+                return namedReceiver;
+            }
+        }
+        else if (!symbol.IsStatic &&
+                 Symbol.ContainingType is INamedTypeSymbol selfType &&
+                 (SymbolEqualityComparer.Default.Equals(selfType, symbol.ContainingType) ||
+                  Helper.InheritsFrom(selfType, symbol.ContainingType)))
+        {
+            return selfType;
+        }
+
+        return symbol.ContainingType;
+    }
+
+    private void EmitMethodCall(MethodConvert? convert, IMethodSymbol symbol, INamedTypeSymbol? receiverType = null)
     {
         Dictionary<byte, byte>? aliases = _byRefAliasParameters.Count > 0 && _byRefAliasParameters.Peek().Count > 0
             ? _byRefAliasParameters.Peek().ToDictionary(p => p.Value.Original, p => p.Value.Alias)
             : null;
 
         if (convert is null)
-            CallVirtual(symbol, aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
+            CallVirtual(symbol, receiverType ?? symbol.ContainingType, aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
         else if (aliases is not null)
             EmitCall(_context.AddByRefAliasMethod(convert, aliases));
         else
@@ -995,7 +1018,10 @@ internal partial class MethodConvert
         if (target._inline && !_context.Options.NoInline)
             EmitInlineInstructions(target);
         else
-            Jump(OpCode.CALL_L, target._startTarget);
+        {
+            Instruction call = Jump(OpCode.CALL_L, target._startTarget);
+            _directCallTargets[call] = target;
+        }
     }
 
     // Helper method to emit inline instructions
@@ -1008,15 +1034,21 @@ internal partial class MethodConvert
         {
             Instruction source = target._instructions[i];
             Instruction cloned = AddInstruction(source.Clone());
-            if (target._virtualCallInstructions.Contains(source))
-                _virtualCallInstructions.Add(cloned);
+            if (target._virtualCallInstructions.TryGetValue(source, out var vcall))
+                _virtualCallInstructions[cloned] = vcall;
+            if (target._pushaTargets.TryGetValue(source, out var pushaTarget))
+                _pushaTargets[cloned] = pushaTarget;
+            if (target._directCallTargets.TryGetValue(source, out var directTarget))
+                _directCallTargets[cloned] = directTarget;
+            if (target._delegateCallSignatures.TryGetValue(source, out var delegateSig))
+                _delegateCallSignatures[cloned] = delegateSig;
         }
     }
 
     private static bool HasByRefAliasVariants(IMethodSymbol symbol)
         => symbol.Parameters.Count(p => p.RefKind is RefKind.Ref or RefKind.Out) > 1;
 
-    private void CallVirtual(IMethodSymbol symbol, int byRefAliasIndex = -1)
+    private void CallVirtual(IMethodSymbol symbol, INamedTypeSymbol receiverType, int byRefAliasIndex = -1)
     {
         if (symbol.ContainingType.TypeKind == TypeKind.Interface)
             throw new CompilationException(symbol.ContainingType, DiagnosticId.InterfaceCall, "Interfaces are not supported.");
@@ -1048,8 +1080,9 @@ internal partial class MethodConvert
             AddInstruction(OpCode.SWAP);
             AddInstruction(OpCode.DROP);
         }
-        _virtualCalls.Add((symbol.ContainingType, index, symbol));
-        _virtualCallInstructions.Add(AddInstruction(OpCode.CALLA));
+        var callInfo = (receiverType, index, symbol);
+        _virtualCalls.Add(callInfo);
+        _virtualCallInstructions[AddInstruction(OpCode.CALLA)] = callInfo;
     }
 
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
@@ -1079,8 +1112,11 @@ internal partial class MethodConvert
             if (aliases.Count > 0)
                 convert = _context.AddByRefAliasMethod(convert, aliases);
         }
+        Instruction pusha = Jump(OpCode.PUSHA, convert._startTarget);
         if (!isVTableEntry)
+        {
             _delegateTargets.Add(convert);
-        Jump(OpCode.PUSHA, convert._startTarget);
+            _pushaTargets[pusha] = convert;
+        }
     }
 }

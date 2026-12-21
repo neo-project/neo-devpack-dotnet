@@ -1032,5 +1032,123 @@ public static class SameFullyQualifiedNameSafeExternalContract
 
             Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
         }
+
+        [TestMethod]
+        public void SafeMethod_UninvokedWritingDelegateAlongsideInvokedReadOnlyDelegate_Compiles()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    [Safe]
+    public static int Get()
+    {
+        System.Action writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        System.Func<int> reader = () => 42;
+        return reader();
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ReadOnlyDelegateReturnedFromHelper_WithUnrelatedWritingDelegate_Compiles()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    public static void NonSafeMutate()
+    {
+        System.Action writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        writer();
+    }
+
+    private static System.Func<int> GetReader() => () => 7;
+
+    [Safe]
+    public static int Read()
+    {
+        System.Func<int> reader = GetReader();
+        return reader();
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_UninvokedStaticWritingDelegate_DoesNotRejectSafeDelegateCall()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static readonly System.Action s_writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static int Get()
+    {
+        System.Func<int> reader = () => 1;
+        return reader();
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_VirtualCallOnReadOnlySibling_IgnoresMutatingSibling()
+        {
+            var readOnlyContext = TestHelper.CompileSingleContract(Compile(@"
+    public class Base
+    {
+        public virtual int Get() => 1;
+    }
+
+    public class ReadOnlyChild : Base
+    {
+    }
+
+    public class MutatingChild : Base
+    {
+        public override int Get()
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", 1);
+            return 2;
+        }
+    }
+
+    public static int TouchMutating() => new MutatingChild().Get();
+
+    [Safe]
+    public static int Read()
+    {
+        ReadOnlyChild child = new();
+        return child.Get();
+    }"));
+
+            Assert.IsTrue(readOnlyContext.Success, string.Join('\n', readOnlyContext.Diagnostics.Select(d => d.ToString())));
+
+            var baseReceiverContext = TestHelper.CompileSingleContract(Compile(@"
+    public class Base
+    {
+        public virtual int Get() => 1;
+    }
+
+    public class ReadOnlyChild : Base
+    {
+    }
+
+    public class MutatingChild : Base
+    {
+        public override int Get()
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", 1);
+            return 2;
+        }
+    }
+
+    public static int TouchMutating() => new MutatingChild().Get();
+
+    [Safe]
+    public static int Read()
+    {
+        Base child = new ReadOnlyChild();
+        return child.Get();
+    }"));
+
+            Assert.IsFalse(baseReceiverContext.Success);
+            Assert.IsTrue(baseReceiverContext.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
     }
 }
