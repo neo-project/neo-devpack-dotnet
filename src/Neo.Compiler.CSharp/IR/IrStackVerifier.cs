@@ -30,12 +30,14 @@ public static class IrStackVerifier
             bool isLowerBound,
             ImmutableArray<BigInteger?> values,
             ImmutableStack<int?> activeFinallyIds,
+            ImmutableDictionary<int, int> savedDepths,
             int? topSavedDepth = null)
         {
             Depth = depth;
             IsLowerBound = isLowerBound;
             Values = values;
             ActiveFinallyIds = activeFinallyIds;
+            SavedDepths = savedDepths;
             TopSavedDepth = topSavedDepth;
         }
 
@@ -43,21 +45,41 @@ public static class IrStackVerifier
         public bool IsLowerBound { get; }
         public ImmutableArray<BigInteger?> Values { get; }
         public ImmutableStack<int?> ActiveFinallyIds { get; }
+        public ImmutableDictionary<int, int> SavedDepths { get; }
         public int? TopSavedDepth { get; }
 
-        public static StackState Exact(int depth, ImmutableStack<int?>? activeFinallyIds = null)
+        public static StackState Exact(
+            int depth,
+            ImmutableStack<int?>? activeFinallyIds = null,
+            ImmutableDictionary<int, int>? savedDepths = null)
         {
             var builder = ImmutableArray.CreateBuilder<BigInteger?>(depth);
             for (int i = 0; i < depth; i++)
                 builder.Add(null);
-            return new StackState(depth, isLowerBound: false, builder.MoveToImmutable(), activeFinallyIds ?? ImmutableStack<int?>.Empty);
+            return new StackState(
+                depth,
+                isLowerBound: false,
+                builder.MoveToImmutable(),
+                activeFinallyIds ?? ImmutableStack<int?>.Empty,
+                savedDepths ?? ImmutableDictionary<int, int>.Empty);
         }
 
-        public static StackState AtLeast(int minDepth, ImmutableStack<int?>? activeFinallyIds = null)
-            => new(minDepth, isLowerBound: true, ImmutableArray<BigInteger?>.Empty, activeFinallyIds ?? ImmutableStack<int?>.Empty);
+        public static StackState AtLeast(
+            int minDepth,
+            ImmutableStack<int?>? activeFinallyIds = null,
+            ImmutableDictionary<int, int>? savedDepths = null)
+            => new(
+                Math.Max(0, minDepth),
+                isLowerBound: true,
+                ImmutableArray<BigInteger?>.Empty,
+                activeFinallyIds ?? ImmutableStack<int?>.Empty,
+                savedDepths ?? ImmutableDictionary<int, int>.Empty);
 
         public StackState WithFinallyStack(ImmutableStack<int?> finallyIds)
-            => new(Depth, IsLowerBound, Values, finallyIds, TopSavedDepth);
+            => new(Depth, IsLowerBound, Values, finallyIds, SavedDepths, TopSavedDepth);
+
+        public StackState WithSavedDepths(ImmutableDictionary<int, int> savedDepths)
+            => new(Depth, IsLowerBound, Values, ActiveFinallyIds, savedDepths, TopSavedDepth);
 
         public BigInteger? PeekConstant(int distanceFromTop = 0)
         {
@@ -70,7 +92,8 @@ public static class IrStackVerifier
         {
             if (IsLowerBound)
             {
-                return new StackState(Depth - popCount + pushCount, isLowerBound: true, ImmutableArray<BigInteger?>.Empty, ActiveFinallyIds);
+                int nextMinDepth = Math.Max(0, Depth - popCount) + pushCount;
+                return new StackState(nextMinDepth, isLowerBound: true, ImmutableArray<BigInteger?>.Empty, ActiveFinallyIds, SavedDepths);
             }
 
             int kept = Values.Length - popCount;
@@ -85,11 +108,12 @@ public static class IrStackVerifier
                 isLowerBound: false,
                 builder.MoveToImmutable(),
                 ActiveFinallyIds,
+                SavedDepths,
                 pushCount > 0 ? pushedSavedDepth : null);
         }
 
         public StackState WithPermutedValues(ImmutableArray<BigInteger?> newValues)
-            => new(newValues.Length, isLowerBound: false, newValues, ActiveFinallyIds);
+            => new(newValues.Length, isLowerBound: false, newValues, ActiveFinallyIds, SavedDepths);
     }
 
     public static IReadOnlyList<IrVerificationDiagnostic> Verify(IrModule module)
@@ -133,19 +157,44 @@ public static class IrStackVerifier
             }
         }
 
-        // Step 2: Verify finally subgraphs from relative stack depth 0.
+        // Step 2: Verify finally subgraphs from relative stack depth 0 using fixed-point completion
+        // analysis so arbitrarily nested try/finally blocks resolve independent of block ID ordering.
+        ImmutableDictionary<int, int> entrySavedDepths = ExtractEntrySavedDepths(function);
+        List<IrBasicBlock> finallyEntries = function.BasicBlocks.Where(static b => b.IsFinallyHandlerEntry).ToList();
         Dictionary<int, bool> finallyCompletesNormally = [];
-        foreach (IrBasicBlock block in function.BasicBlocks)
+        foreach (IrBasicBlock entry in finallyEntries)
+            finallyCompletesNormally[entry.Id] = false;
+
+        if (finallyEntries.Count > 0)
         {
-            if (block.IsFinallyHandlerEntry)
+            List<IrVerificationDiagnostic> scratchDiagnostics = [];
+            for (int pass = 0; pass <= finallyEntries.Count; pass++)
             {
-                finallyCompletesNormally[block.Id] = VerifyFinallyRegion(function, block, finallyCompletesNormally, diagnostics);
+                bool changed = false;
+                foreach (IrBasicBlock entry in finallyEntries)
+                {
+                    if (finallyCompletesNormally[entry.Id])
+                        continue;
+
+                    scratchDiagnostics.Clear();
+                    if (VerifyFinallyRegion(function, entry, entrySavedDepths, finallyCompletesNormally, scratchDiagnostics))
+                    {
+                        finallyCompletesNormally[entry.Id] = true;
+                        changed = true;
+                    }
+                }
+                if (!changed)
+                    break;
+            }
+
+            foreach (IrBasicBlock entry in finallyEntries)
+            {
+                VerifyFinallyRegion(function, entry, entrySavedDepths, finallyCompletesNormally, diagnostics);
             }
         }
 
         // Step 3: Forward abstract interpretation from function entry across normal, conditional, and exception edges.
         Dictionary<int, StackState> entryStates = [];
-        Dictionary<int, int> savedDepthBySlot = [];
         Queue<int> worklist = new();
         HashSet<int> verifiedRestoreDropBlocks = [];
 
@@ -154,10 +203,12 @@ public static class IrStackVerifier
 
         while (worklist.TryDequeue(out int blockId))
         {
-            IrBasicBlock block = function.BlocksById[blockId];
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
+
             StackState state = entryStates[blockId];
 
-            if (TryMatchDepthRestoreLoop(function, block, savedDepthBySlot, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
+            if (TryMatchDepthRestoreLoop(function, block, state.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
             {
                 verifiedRestoreDropBlocks.Add(dropBlockId);
                 if (!state.IsLowerBound && state.Depth < restoredDepth)
@@ -176,7 +227,7 @@ public static class IrStackVerifier
                     block,
                     block.Terminator,
                     resumeBlockId,
-                    StackState.Exact(restoredDepth, state.ActiveFinallyIds),
+                    StackState.Exact(restoredDepth, state.ActiveFinallyIds, state.SavedDepths),
                     entryStates,
                     worklist,
                     diagnostics);
@@ -186,21 +237,23 @@ public static class IrStackVerifier
             if (verifiedRestoreDropBlocks.Contains(blockId))
                 continue;
 
-            if (!ExecuteBlock(function, block, ref state, savedDepthBySlot, isFinallyRelativePass: false, diagnostics))
+            if (!ExecuteBlock(function, block, ref state, isFinallyRelativePass: false, diagnostics))
                 continue;
 
             IrInstruction term = block.Terminator;
             if (term.OpCode == OpCode.RET)
             {
                 int expectedReturnDepth = function.ReturnsValue ? 1 : 0;
-                if (!state.IsLowerBound && state.Depth != expectedReturnDepth)
+                if ((!state.IsLowerBound && state.Depth != expectedReturnDepth) ||
+                    (state.IsLowerBound && state.Depth > expectedReturnDepth))
                 {
+                    string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     diagnostics.Add(new IrVerificationDiagnostic(
                         function.Name,
                         block.Id,
                         term.Offset,
                         term.OpCode,
-                        $"Expected evaluation stack depth {expectedReturnDepth} at RET, but found {state.Depth}."));
+                        $"Expected evaluation stack depth {expectedReturnDepth} at RET, but found {foundDesc}."));
                 }
                 continue;
             }
@@ -209,14 +262,16 @@ public static class IrStackVerifier
                 term.TargetFunction is { } tailTarget &&
                 block.OutgoingEdges.Count == 0)
             {
-                if (!state.IsLowerBound && state.Depth != tailTarget.EntryStackDepth)
+                if ((!state.IsLowerBound && state.Depth != tailTarget.EntryStackDepth) ||
+                    (state.IsLowerBound && state.Depth > tailTarget.EntryStackDepth))
                 {
+                    string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     diagnostics.Add(new IrVerificationDiagnostic(
                         function.Name,
                         block.Id,
                         term.Offset,
                         term.OpCode,
-                        $"Expected evaluation stack depth {tailTarget.EntryStackDepth} for tail jump to '{tailTarget.Name}', but found {state.Depth}."));
+                        $"Expected evaluation stack depth {tailTarget.EntryStackDepth} for tail jump to '{tailTarget.Name}', but found {foundDesc}."));
                 }
                 continue;
             }
@@ -225,17 +280,74 @@ public static class IrStackVerifier
         }
     }
 
+    private static ImmutableDictionary<int, int> ExtractEntrySavedDepths(IrFunction function)
+    {
+        ImmutableDictionary<int, int>.Builder savedDepths = ImmutableDictionary.CreateBuilder<int, int>();
+        int depth = function.EntryStackDepth;
+        int? topSavedDepth = null;
+
+        foreach (IrInstruction instruction in function.EntryBlock.Instructions)
+        {
+            OpCode op = instruction.OpCode;
+            if (op == OpCode.INITSLOT)
+            {
+                depth = 0;
+                topSavedDepth = null;
+                continue;
+            }
+
+            if (op == OpCode.DEPTH)
+            {
+                topSavedDepth = depth;
+                depth++;
+                continue;
+            }
+
+            if (IrOpStackEffect.TryDecodeSlotAccess(op, instruction.Operand.Span, out var kind, out bool isStore, out int slotIdx) &&
+                kind == IrSlotKind.Local && isStore)
+            {
+                if (depth < 1)
+                    break;
+                if (topSavedDepth is int sd)
+                    savedDepths[slotIdx] = sd;
+                else
+                    savedDepths.Remove(slotIdx);
+                depth--;
+                topSavedDepth = null;
+                continue;
+            }
+
+            topSavedDepth = null;
+            if (IrOpStackEffect.TryGetStaticEffect(op, out IrStackEffect effect) && !effect.IsDynamic)
+            {
+                if (effect.ClearsStack)
+                {
+                    depth = 0;
+                    continue;
+                }
+                if (depth < effect.PopCount)
+                    break;
+                depth = depth - effect.PopCount + effect.PushCount;
+                continue;
+            }
+
+            break;
+        }
+
+        return savedDepths.ToImmutable();
+    }
+
     private static bool VerifyFinallyRegion(
         IrFunction function,
         IrBasicBlock finallyEntry,
+        ImmutableDictionary<int, int> entrySavedDepths,
         Dictionary<int, bool> finallyCompletesNormally,
         List<IrVerificationDiagnostic> diagnostics)
     {
         Dictionary<int, StackState> entryStates = new()
         {
-            [finallyEntry.Id] = StackState.Exact(0),
+            [finallyEntry.Id] = StackState.Exact(0, savedDepths: entrySavedDepths),
         };
-        Dictionary<int, int> savedDepthBySlot = [];
         HashSet<int> verifiedRestoreDropBlocks = [];
         Queue<int> worklist = new();
         worklist.Enqueue(finallyEntry.Id);
@@ -243,18 +355,31 @@ public static class IrStackVerifier
 
         while (worklist.TryDequeue(out int blockId))
         {
-            IrBasicBlock block = function.BlocksById[blockId];
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
+
             StackState state = entryStates[blockId];
 
-            if (TryMatchDepthRestoreLoop(function, block, savedDepthBySlot, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
+            if (TryMatchDepthRestoreLoop(function, block, state.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
             {
                 verifiedRestoreDropBlocks.Add(dropBlockId);
+                if (!state.IsLowerBound && state.Depth < restoredDepth)
+                {
+                    diagnostics.Add(new IrVerificationDiagnostic(
+                        function.Name,
+                        block.Id,
+                        block.StartOffset,
+                        block.Instructions[0].OpCode,
+                        $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop."));
+                    continue;
+                }
+
                 PropagateEdge(
                     function,
                     block,
                     block.Terminator,
                     resumeBlockId,
-                    StackState.Exact(restoredDepth, state.ActiveFinallyIds),
+                    StackState.Exact(restoredDepth, state.ActiveFinallyIds, state.SavedDepths),
                     entryStates,
                     worklist,
                     diagnostics);
@@ -264,21 +389,23 @@ public static class IrStackVerifier
             if (verifiedRestoreDropBlocks.Contains(blockId))
                 continue;
 
-            if (!ExecuteBlock(function, block, ref state, savedDepthBySlot, isFinallyRelativePass: true, diagnostics))
+            if (!ExecuteBlock(function, block, ref state, isFinallyRelativePass: true, diagnostics))
                 continue;
 
             IrInstruction term = block.Terminator;
             if (term.OpCode == OpCode.ENDFINALLY)
             {
                 reachedEndFinally = true;
-                if (!state.IsLowerBound && state.Depth != 0)
+                if ((!state.IsLowerBound && state.Depth != 0) ||
+                    (state.IsLowerBound && state.Depth > 0))
                 {
+                    string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     diagnostics.Add(new IrVerificationDiagnostic(
                         function.Name,
                         block.Id,
                         term.Offset,
                         term.OpCode,
-                        $"Expected net evaluation stack delta 0 at ENDFINALLY, but found {state.Depth}."));
+                        $"Expected net evaluation stack delta 0 at ENDFINALLY, but found {foundDesc}."));
                 }
                 continue;
             }
@@ -319,10 +446,26 @@ public static class IrStackVerifier
                     case IrEdgeKind.TryFinally:
                         break;
                     case IrEdgeKind.TryCatch:
-                        PropagateEdge(function, block, term, edge.TargetBlockId, StackState.AtLeast(state.Depth + 1, nestedFinallyIds), entryStates, worklist, diagnostics);
+                        PropagateEdge(
+                            function,
+                            block,
+                            term,
+                            edge.TargetBlockId,
+                            StackState.AtLeast(state.Depth + 1, nestedFinallyIds, state.SavedDepths),
+                            entryStates,
+                            worklist,
+                            diagnostics);
                         break;
                     default:
-                        PropagateEdge(function, block, term, edge.TargetBlockId, state.WithFinallyStack(nestedFinallyIds), entryStates, worklist, diagnostics);
+                        PropagateEdge(
+                            function,
+                            block,
+                            term,
+                            edge.TargetBlockId,
+                            state.WithFinallyStack(nestedFinallyIds),
+                            entryStates,
+                            worklist,
+                            diagnostics);
                         break;
                 }
             }
@@ -331,10 +474,18 @@ public static class IrStackVerifier
 
         if (IrOpStackEffect.IsEndTry(term.OpCode))
         {
-            ImmutableStack<int?> afterEndTry = state.ActiveFinallyIds;
-            int? exitedFinallyId = null;
-            if (!afterEndTry.IsEmpty)
-                afterEndTry = afterEndTry.Pop(out exitedFinallyId);
+            if (state.ActiveFinallyIds.IsEmpty)
+            {
+                diagnostics.Add(new IrVerificationDiagnostic(
+                    function.Name,
+                    block.Id,
+                    term.Offset,
+                    term.OpCode,
+                    "ENDTRY encountered with an empty exception-handler stack."));
+                return;
+            }
+
+            ImmutableStack<int?> afterEndTry = state.ActiveFinallyIds.Pop(out int? exitedFinallyId);
 
             if (exitedFinallyId is int fid && finallyCompletesNormally.TryGetValue(fid, out bool canComplete) && !canComplete)
             {
@@ -365,7 +516,6 @@ public static class IrStackVerifier
         IrFunction function,
         IrBasicBlock block,
         ref StackState state,
-        Dictionary<int, int> savedDepthBySlot,
         bool isFinallyRelativePass,
         List<IrVerificationDiagnostic> diagnostics)
     {
@@ -382,43 +532,47 @@ public static class IrStackVerifier
                 }
 
                 int paramCount = instruction.Operand.Span[1];
-                if (!state.IsLowerBound && state.Depth != paramCount)
+                if ((!state.IsLowerBound && state.Depth != paramCount) ||
+                    (state.IsLowerBound && state.Depth > paramCount))
                 {
+                    string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     diagnostics.Add(new IrVerificationDiagnostic(
                         function.Name,
                         block.Id,
                         instruction.Offset,
                         op,
-                        $"INITSLOT expects {paramCount} argument item(s) on entry stack, but found {state.Depth}."));
+                        $"INITSLOT expects {paramCount} argument item(s) on entry stack, but found {foundDesc}."));
                     return false;
                 }
 
-                state = StackState.Exact(0, state.ActiveFinallyIds);
+                state = StackState.Exact(0, state.ActiveFinallyIds, state.SavedDepths);
                 continue;
             }
 
             if (op == OpCode.DEPTH)
             {
-                int? saved = state.IsLowerBound ? null : state.Depth;
-                state = state.PopAndPush(0, 1, pushedConstant: saved, pushedSavedDepth: saved);
+                // Inside a finally handler, runtime DEPTH includes outer caller stack items,
+                // so never fold DEPTH to a constant there; still record relative saved depth for restore loops.
+                int? constDepth = !isFinallyRelativePass && !state.IsLowerBound ? state.Depth : null;
+                int? savedDepth = state.IsLowerBound ? null : state.Depth;
+                state = state.PopAndPush(0, 1, pushedConstant: constDepth, pushedSavedDepth: savedDepth);
                 continue;
             }
 
             if (IrOpStackEffect.TryDecodeSlotAccess(op, instruction.Operand.Span, out var slotKind, out bool isStore, out int slotIdx) &&
                 slotKind == IrSlotKind.Local && isStore)
             {
-                if (state.Depth < 1)
+                if (!state.IsLowerBound && state.Depth < 1)
                 {
                     ReportUnderflow(function, block, instruction, 1, state.Depth, isFinallyRelativePass, diagnostics);
                     return false;
                 }
 
-                if (state.TopSavedDepth is int savedDepth)
-                {
-                    savedDepthBySlot[slotIdx] = savedDepth;
-                }
+                ImmutableDictionary<int, int> nextSavedDepths = state.TopSavedDepth is int savedDepth
+                    ? state.SavedDepths.SetItem(slotIdx, savedDepth)
+                    : state.SavedDepths.Remove(slotIdx);
 
-                state = state.PopAndPush(1, 0);
+                state = state.WithSavedDepths(nextSavedDepths).PopAndPush(1, 0);
                 continue;
             }
 
@@ -436,24 +590,28 @@ public static class IrStackVerifier
                 continue;
             }
 
-            if (!TryResolveDynamicOrStaticEffect(function, block, instruction, state, out IrStackEffect effect, out bool makeLowerBound, diagnostics))
+            if (!TryResolveDynamicOrStaticEffect(function, block, instruction, state, isFinallyRelativePass, out IrStackEffect effect, out int? lowerBoundDepth, out bool clearConstants, diagnostics))
                 return false;
 
             if (effect.ClearsStack)
             {
-                state = StackState.Exact(0, state.ActiveFinallyIds);
+                state = StackState.Exact(0, state.ActiveFinallyIds, state.SavedDepths);
                 continue;
             }
 
-            if (state.Depth < effect.PopCount)
+            if (!state.IsLowerBound && state.Depth < effect.PopCount)
             {
                 ReportUnderflow(function, block, instruction, effect.PopCount, state.Depth, isFinallyRelativePass, diagnostics);
                 return false;
             }
 
-            if (makeLowerBound)
+            if (lowerBoundDepth is int minDepth)
             {
-                state = StackState.AtLeast(Math.Max(0, state.Depth - effect.PopCount + effect.PushCount), state.ActiveFinallyIds);
+                state = StackState.AtLeast(minDepth, state.ActiveFinallyIds, state.SavedDepths);
+            }
+            else if (clearConstants && !state.IsLowerBound)
+            {
+                state = StackState.Exact(state.Depth - effect.PopCount + effect.PushCount, state.ActiveFinallyIds, state.SavedDepths);
             }
             else
             {
@@ -463,6 +621,9 @@ public static class IrStackVerifier
 
         return true;
     }
+
+    private static BigInteger? CheckedNeoVmInteger(BigInteger value)
+        => IrOpStackEffect.FitsNeoVmInteger(value) ? value : null;
 
     private static bool TryExecuteExactPermutationOrArithmetic(
         IrFunction function,
@@ -547,8 +708,19 @@ public static class IrStackVerifier
                     return true;
                 }
 
-            case OpCode.PICK when state.Depth >= 1 && vals[^1] is { } pickIdx && pickIdx >= 0 && pickIdx <= int.MaxValue - 2:
+            case OpCode.PICK when state.Depth >= 1 && vals[^1] is { } pickIdx:
                 {
+                    if (pickIdx < 0 || pickIdx > int.MaxValue - 2)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid stack index {pickIdx} for {op}."));
+                        faulted = true;
+                        return true;
+                    }
                     int n = (int)pickIdx;
                     if (state.Depth < n + 2)
                     {
@@ -564,8 +736,19 @@ public static class IrStackVerifier
                     return true;
                 }
 
-            case OpCode.ROLL when state.Depth >= 1 && vals[^1] is { } rollIdx && rollIdx >= 0 && rollIdx <= int.MaxValue - 2:
+            case OpCode.ROLL when state.Depth >= 1 && vals[^1] is { } rollIdx:
                 {
+                    if (rollIdx < 0 || rollIdx > int.MaxValue - 2)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid stack index {rollIdx} for {op}."));
+                        faulted = true;
+                        return true;
+                    }
                     int n = (int)rollIdx;
                     if (state.Depth < n + 2)
                     {
@@ -583,8 +766,19 @@ public static class IrStackVerifier
                     return true;
                 }
 
-            case OpCode.XDROP when state.Depth >= 1 && vals[^1] is { } dropIdx && dropIdx >= 0 && dropIdx <= int.MaxValue - 2:
+            case OpCode.XDROP when state.Depth >= 1 && vals[^1] is { } dropIdx:
                 {
+                    if (dropIdx < 0 || dropIdx > int.MaxValue - 2)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid stack index {dropIdx} for {op}."));
+                        faulted = true;
+                        return true;
+                    }
                     int n = (int)dropIdx;
                     if (state.Depth < n + 2)
                     {
@@ -599,29 +793,58 @@ public static class IrStackVerifier
                     return true;
                 }
 
+            case OpCode.REVERSEN when state.Depth >= 1 && vals[^1] is { } revCount:
+                {
+                    if (revCount < 0 || revCount > int.MaxValue - 1)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid count {revCount} for {op}."));
+                        faulted = true;
+                        return true;
+                    }
+                    int n = (int)revCount;
+                    if (state.Depth < n + 1)
+                    {
+                        ReportUnderflow(function, block, instruction, n + 1, state.Depth, isFinallyRelativePass, diagnostics);
+                        faulted = true;
+                        return true;
+                    }
+                    var b = vals.ToBuilder();
+                    b.RemoveAt(b.Count - 1);
+                    int start = b.Count - n;
+                    for (int lo = start, hi = b.Count - 1; lo < hi; lo++, hi--)
+                        (b[lo], b[hi]) = (b[hi], b[lo]);
+                    state = state.WithPermutedValues(b.ToImmutable());
+                    return true;
+                }
+
             case OpCode.INC:
                 if (state.Depth < 1) { ReportUnderflow(function, block, instruction, 1, state.Depth, isFinallyRelativePass, diagnostics); faulted = true; return true; }
-                state = state.PopAndPush(1, 1, vals[^1].HasValue ? vals[^1]!.Value + 1 : null);
+                state = state.PopAndPush(1, 1, vals[^1].HasValue ? CheckedNeoVmInteger(vals[^1]!.Value + 1) : null);
                 return true;
 
             case OpCode.DEC:
                 if (state.Depth < 1) { ReportUnderflow(function, block, instruction, 1, state.Depth, isFinallyRelativePass, diagnostics); faulted = true; return true; }
-                state = state.PopAndPush(1, 1, vals[^1].HasValue ? vals[^1]!.Value - 1 : null);
+                state = state.PopAndPush(1, 1, vals[^1].HasValue ? CheckedNeoVmInteger(vals[^1]!.Value - 1) : null);
                 return true;
 
             case OpCode.NEGATE:
                 if (state.Depth < 1) { ReportUnderflow(function, block, instruction, 1, state.Depth, isFinallyRelativePass, diagnostics); faulted = true; return true; }
-                state = state.PopAndPush(1, 1, vals[^1].HasValue ? -vals[^1]!.Value : null);
+                state = state.PopAndPush(1, 1, vals[^1].HasValue ? CheckedNeoVmInteger(-vals[^1]!.Value) : null);
                 return true;
 
             case OpCode.ADD:
                 if (state.Depth < 2) { ReportUnderflow(function, block, instruction, 2, state.Depth, isFinallyRelativePass, diagnostics); faulted = true; return true; }
-                state = state.PopAndPush(2, 1, vals[^2].HasValue && vals[^1].HasValue ? vals[^2]!.Value + vals[^1]!.Value : null);
+                state = state.PopAndPush(2, 1, vals[^2].HasValue && vals[^1].HasValue ? CheckedNeoVmInteger(vals[^2]!.Value + vals[^1]!.Value) : null);
                 return true;
 
             case OpCode.SUB:
                 if (state.Depth < 2) { ReportUnderflow(function, block, instruction, 2, state.Depth, isFinallyRelativePass, diagnostics); faulted = true; return true; }
-                state = state.PopAndPush(2, 1, vals[^2].HasValue && vals[^1].HasValue ? vals[^2]!.Value - vals[^1]!.Value : null);
+                state = state.PopAndPush(2, 1, vals[^2].HasValue && vals[^1].HasValue ? CheckedNeoVmInteger(vals[^2]!.Value - vals[^1]!.Value) : null);
                 return true;
 
             default:
@@ -634,11 +857,14 @@ public static class IrStackVerifier
         IrBasicBlock block,
         IrInstruction instruction,
         StackState state,
+        bool isFinallyRelativePass,
         out IrStackEffect effect,
-        out bool makeLowerBound,
+        out int? lowerBoundDepth,
+        out bool clearConstants,
         List<IrVerificationDiagnostic> diagnostics)
     {
-        makeLowerBound = false;
+        lowerBoundDepth = null;
+        clearConstants = false;
         OpCode op = instruction.OpCode;
 
         if (IrOpStackEffect.TryGetStaticEffect(op, out effect) && !effect.IsDynamic)
@@ -669,76 +895,116 @@ public static class IrStackVerifier
                     effect = new IrStackEffect(1 + indirectSig.ArgumentCount, indirectSig.ReturnsValue ? 1 : 0);
                     return true;
                 }
-                if (state.Depth < 1)
-                {
-                    effect = new IrStackEffect(1, 0);
-                    return true;
-                }
                 effect = new IrStackEffect(1, 0);
-                makeLowerBound = true;
+                // An unannotated CALLA can consume arbitrary arguments beneath the function pointer.
+                lowerBoundDepth = 0;
                 return true;
 
             case OpCode.PACK:
             case OpCode.PACKSTRUCT:
-                if (state.Depth < 1)
+                if (!state.IsLowerBound && state.Depth < 1)
                 {
                     effect = new IrStackEffect(1, 1);
                     return true;
                 }
-                if (state.PeekConstant(0) is { } packCount && packCount >= 0 && packCount <= int.MaxValue - 1)
+                if (state.PeekConstant(0) is { } packCount)
                 {
+                    if (packCount < 0 || packCount > int.MaxValue - 1)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid count {packCount} for {op}."));
+                        effect = default;
+                        return false;
+                    }
                     effect = new IrStackEffect(1 + (int)packCount, 1);
                     return true;
                 }
                 effect = new IrStackEffect(1, 1);
-                makeLowerBound = true;
+                // A dynamic PACK consumes an unknown number of items and pushes 1 packed collection.
+                lowerBoundDepth = 1;
                 return true;
 
             case OpCode.PACKMAP:
-                if (state.Depth < 1)
+                if (!state.IsLowerBound && state.Depth < 1)
                 {
                     effect = new IrStackEffect(1, 1);
                     return true;
                 }
-                if (state.PeekConstant(0) is { } pairCount && pairCount >= 0 && pairCount <= (int.MaxValue - 1) / 2)
+                if (state.PeekConstant(0) is { } pairCount)
                 {
+                    if (pairCount < 0 || pairCount > (int.MaxValue - 1) / 2)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid pair count {pairCount} for {op}."));
+                        effect = default;
+                        return false;
+                    }
                     effect = new IrStackEffect(1 + 2 * (int)pairCount, 1);
                     return true;
                 }
                 effect = new IrStackEffect(1, 1);
-                makeLowerBound = true;
+                lowerBoundDepth = 1;
                 return true;
 
             case OpCode.PICK:
-                effect = new IrStackEffect(state.Depth < 1 ? 1 : 2, state.Depth < 1 ? 1 : 2);
+                if (!state.IsLowerBound && state.Depth < 2)
+                {
+                    ReportUnderflow(function, block, instruction, 2, state.Depth, isFinallyRelativePass, diagnostics);
+                    effect = default;
+                    return false;
+                }
+                effect = new IrStackEffect(1, 1);
                 return true;
 
             case OpCode.ROLL:
-                effect = new IrStackEffect(1, 0);
+                effect = new IrStackEffect(2, 1);
+                clearConstants = true;
                 return true;
 
             case OpCode.XDROP:
                 effect = new IrStackEffect(2, 0);
+                clearConstants = true;
                 return true;
 
             case OpCode.REVERSEN:
-                if (state.Depth < 1)
+                if (!state.IsLowerBound && state.Depth < 1)
                 {
                     effect = new IrStackEffect(1, 0);
                     return true;
                 }
-                if (state.PeekConstant(0) is { } revCount && revCount >= 0 && revCount <= int.MaxValue - 1)
+                if (state.PeekConstant(0) is { } revCount)
                 {
+                    if (revCount < 0 || revCount > int.MaxValue - 1)
+                    {
+                        diagnostics.Add(new IrVerificationDiagnostic(
+                            function.Name,
+                            block.Id,
+                            instruction.Offset,
+                            op,
+                            $"Invalid count {revCount} for {op}."));
+                        effect = default;
+                        return false;
+                    }
                     int required = 1 + (int)revCount;
                     effect = new IrStackEffect(required, (int)revCount);
+                    clearConstants = true;
                     return true;
                 }
                 effect = new IrStackEffect(1, 0);
+                clearConstants = true;
                 return true;
 
             case OpCode.UNPACK:
                 effect = new IrStackEffect(1, 1);
-                makeLowerBound = true;
+                lowerBoundDepth = Math.Max(1, state.Depth);
                 return true;
 
             default:
@@ -752,6 +1018,43 @@ public static class IrStackVerifier
         }
     }
 
+    private static ImmutableDictionary<int, int> IntersectSavedDepths(
+        ImmutableDictionary<int, int> left,
+        ImmutableDictionary<int, int> right)
+    {
+        if (left.Count == 0 || right.Count == 0)
+            return ImmutableDictionary<int, int>.Empty;
+
+        ImmutableDictionary<int, int>.Builder? builder = null;
+        foreach (var (slot, depth) in left)
+        {
+            if (!right.TryGetValue(slot, out int otherDepth) || otherDepth != depth)
+            {
+                builder ??= left.ToBuilder();
+                builder.Remove(slot);
+            }
+        }
+
+        return builder is null ? left : builder.ToImmutable();
+    }
+
+    private static bool FinallyStacksEqual(ImmutableStack<int?> left, ImmutableStack<int?> right)
+    {
+        if (ReferenceEquals(left, right))
+            return true;
+
+        ImmutableStack<int?> a = left;
+        ImmutableStack<int?> b = right;
+        while (!a.IsEmpty && !b.IsEmpty)
+        {
+            if (a.Peek() != b.Peek())
+                return false;
+            a = a.Pop();
+            b = b.Pop();
+        }
+        return a.IsEmpty && b.IsEmpty;
+    }
+
     private static void PropagateEdge(
         IrFunction function,
         IrBasicBlock sourceBlock,
@@ -762,12 +1065,37 @@ public static class IrStackVerifier
         Queue<int> worklist,
         List<IrVerificationDiagnostic> diagnostics)
     {
+        if (!function.BlocksById.ContainsKey(targetBlockId))
+        {
+            diagnostics.Add(new IrVerificationDiagnostic(
+                function.Name,
+                sourceBlock.Id,
+                sourceInstruction.Offset,
+                sourceInstruction.OpCode,
+                $"Control-flow edge targets missing block bb{targetBlockId}."));
+            return;
+        }
+
         if (!entryStates.TryGetValue(targetBlockId, out StackState existing))
         {
             entryStates[targetBlockId] = incoming;
             worklist.Enqueue(targetBlockId);
             return;
         }
+
+        if (!FinallyStacksEqual(existing.ActiveFinallyIds, incoming.ActiveFinallyIds))
+        {
+            diagnostics.Add(new IrVerificationDiagnostic(
+                function.Name,
+                sourceBlock.Id,
+                sourceInstruction.Offset,
+                sourceInstruction.OpCode,
+                $"Inconsistent active exception-handler stack at join block bb{targetBlockId}."));
+            return;
+        }
+
+        ImmutableDictionary<int, int> mergedSavedDepths = IntersectSavedDepths(existing.SavedDepths, incoming.SavedDepths);
+        bool savedDepthsChanged = mergedSavedDepths.Count != existing.SavedDepths.Count;
 
         if (!existing.IsLowerBound && !incoming.IsLowerBound)
         {
@@ -782,7 +1110,7 @@ public static class IrStackVerifier
                 return;
             }
 
-            bool changed = false;
+            bool changed = savedDepthsChanged;
             var builder = existing.Values.ToBuilder();
             for (int i = 0; i < builder.Count; i++)
             {
@@ -804,6 +1132,7 @@ public static class IrStackVerifier
                     isLowerBound: false,
                     builder.ToImmutable(),
                     existing.ActiveFinallyIds,
+                    mergedSavedDepths,
                     mergedSavedDepth);
                 worklist.Enqueue(targetBlockId);
             }
@@ -811,9 +1140,9 @@ public static class IrStackVerifier
         }
 
         int minDepth = Math.Min(existing.Depth, incoming.Depth);
-        if (!existing.IsLowerBound || minDepth < existing.Depth)
+        if (!existing.IsLowerBound || minDepth < existing.Depth || savedDepthsChanged)
         {
-            entryStates[targetBlockId] = StackState.AtLeast(minDepth, existing.ActiveFinallyIds);
+            entryStates[targetBlockId] = StackState.AtLeast(minDepth, existing.ActiveFinallyIds, mergedSavedDepths);
             worklist.Enqueue(targetBlockId);
         }
     }
@@ -852,6 +1181,9 @@ public static class IrStackVerifier
         }
 
         if (taken is null || fallthrough is null || !function.BlocksById.TryGetValue(fallthrough.Value.TargetBlockId, out IrBasicBlock? dropCandidate))
+            return false;
+
+        if (dropCandidate.PredecessorBlockIds.Count != 1 || dropCandidate.PredecessorBlockIds[0] != block.Id)
             return false;
 
         IReadOnlyList<IrInstruction> dropNonNops = dropCandidate.Instructions.Where(static i => i.OpCode != OpCode.NOP).ToArray();

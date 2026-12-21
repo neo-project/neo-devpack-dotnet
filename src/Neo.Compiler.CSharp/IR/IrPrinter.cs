@@ -32,17 +32,17 @@ public static class IrPrinter
             .Append(" [sslot=").Append(module.StaticSlotCount)
             .Append(", tokens=").Append(module.MethodTokens.Count)
             .Append(", funcs=").Append(module.Functions.Count)
-            .AppendLine("]");
+            .Append("]\n");
 
         foreach (IrSlotDescriptor field in module.StaticFields)
         {
             sb.Append("  sfield[").Append(field.Index).Append("] ")
-                .Append(field.Name).Append(" : ").Append(field.ParameterType).AppendLine();
+                .Append(field.Name).Append(" : ").Append(field.ParameterType).Append('\n');
         }
 
         for (int i = 0; i < module.Functions.Count; i++)
         {
-            sb.AppendLine();
+            sb.Append('\n');
             PrintFunction(sb, module.Functions[i], includeDataFlow);
         }
 
@@ -74,7 +74,7 @@ public static class IrPrinter
         sb.Append(", entry=0x").Append(function.EntryOffset.ToString("X4"));
         sb.Append(", locals=").Append(function.LocalSlotCount);
         sb.Append(", params=").Append(function.ParameterSlotCount);
-        sb.AppendLine("] {");
+        sb.Append("] {\n");
 
         foreach (IrBasicBlock block in function.BasicBlocks)
         {
@@ -114,7 +114,7 @@ public static class IrPrinter
                     .Append(']');
             }
 
-            sb.AppendLine(":");
+            sb.Append(":\n");
 
             foreach (IrInstruction instruction in block.Instructions)
             {
@@ -143,11 +143,11 @@ public static class IrPrinter
                     }
                 }
 
-                sb.AppendLine();
+                sb.Append('\n');
             }
         }
 
-        sb.AppendLine("}");
+        sb.Append("}\n");
     }
 
     private static void FormatInstructionAnnotation(StringBuilder sb, IrFunction function, IrInstruction instruction)
@@ -194,19 +194,23 @@ public static class IrPrinter
         {
             sb.Append(" @").Append(instruction.TargetFunction.Name);
         }
-        else if (instruction.BranchTargetOffset is int targetOffset)
+        else if (instruction.BranchTargetOffset is not null || instruction.SecondaryBranchTargetOffset is not null)
         {
-            if (function.BlocksByStartOffset.TryGetValue(targetOffset, out IrBasicBlock? targetBlock))
-                sb.Append(" -> bb").Append(targetBlock.Id);
-            else
-                sb.Append(" -> 0x").Append(targetOffset.ToString("X4"));
+            if (instruction.BranchTargetOffset is int targetOffset)
+            {
+                if (function.BlocksByStartOffset.TryGetValue(targetOffset, out IrBasicBlock? targetBlock))
+                    sb.Append(" -> bb").Append(targetBlock.Id);
+                else
+                    sb.Append(" -> 0x").Append(targetOffset.ToString("X4"));
+            }
 
             if (instruction.SecondaryBranchTargetOffset is int finallyOffset)
             {
+                sb.Append(instruction.BranchTargetOffset is not null ? ", finally -> " : " finally -> ");
                 if (function.BlocksByStartOffset.TryGetValue(finallyOffset, out IrBasicBlock? finallyBlock))
-                    sb.Append(", finally -> bb").Append(finallyBlock.Id);
+                    sb.Append("bb").Append(finallyBlock.Id);
                 else
-                    sb.Append(", finally -> 0x").Append(finallyOffset.ToString("X4"));
+                    sb.Append("0x").Append(finallyOffset.ToString("X4"));
             }
         }
 

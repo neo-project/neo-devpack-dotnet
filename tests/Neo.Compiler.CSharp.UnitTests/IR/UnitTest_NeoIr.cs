@@ -17,6 +17,7 @@ using Neo.SmartContract.Testing;
 using Neo.VM;
 using Neo.VM.Types;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Numerics;
@@ -712,6 +713,631 @@ public class UnitTest_NeoIr
         Assert.AreEqual("43", contract.FormatValidated(3, alice));
         Assert.AreEqual("9", contract.FormatValidated(5, alice));
         Assert.AreEqual(new BigInteger(17), contract.AddWithInstanceBias(12));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    public void RealWorldFrameworkConstructsProduceZeroIrStackDiagnostics(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        options.VerifyIr = true;
+        options.OptimizeIr = true;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+            using System.Runtime.CompilerServices;
+
+            public record Point(int X, int Y);
+
+            public class RealWorldIrContract : SmartContract
+            {
+                private static (int, int) MakePair(int a, int b) => (a + 1, b + 2);
+
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                private static int InlineDiv(int a, int b) => a / b;
+
+                private static int Apply(int value, Func<int, int> fn) => fn(value);
+
+                private static int ApplyWithCapture(int value, int captured) => Apply(value, v => v + captured);
+
+                private static void MutateRefs(ref int a, ref int b, Func<int, int> fn)
+                {
+                    a = fn.Invoke(a);
+                    b = fn?.Invoke(b) ?? b;
+                }
+
+                public static object ExerciseAll(UInt160 target, ByteString script, int a, int b)
+                {
+                    var list = new List<int>();
+                    list.Add(a);
+                    list.Add(b);
+                    var map = new Map<string, int>();
+                    map["first"] = list[0];
+
+                    var storageMap = new StorageMap(Storage.CurrentContext, new byte[] { 0x01 });
+                    storageMap.Put("k", map["first"]);
+                    ByteString? loaded = storageMap.Get("k");
+
+                    var localMap = new LocalStorageMap(new byte[] { 0x02 });
+                    localMap.Put("lk", 1);
+
+                    (int left, int right) = MakePair(a, b);
+                    Point p = new Point(left, right);
+                    Point p2 = p with { X = right };
+
+                    int[] arr = [p2.X, p2.Y, loaded is null ? 0 : 1];
+                    Array.Reverse(arr);
+
+                    int d1 = InlineDiv(a, b);
+                    int d2 = d1 + (1 + (2 + InlineDiv(a + 1, b + 1)));
+
+                    int x = ApplyWithCapture(arr[0], d2);
+                    Func<int, int> inc = static v => v + 1;
+                    MutateRefs(ref x, ref x, inc);
+
+                    int result = x;
+                    try
+                    {
+                        result += 1;
+                    }
+                    finally
+                    {
+                        result += a / b;
+                    }
+
+                    Contract.Call(target, "ping", CallFlags.ReadOnly, new object[] { result });
+                    object scriptResult = Runtime.LoadScript(script, CallFlags.ReadOnly, new object[] { result });
+                    return scriptResult ?? Contract.Call(target, "echo", CallFlags.ReadOnly, new object[] { result });
+                }
+            }
+            """, options);
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        IrModule module = context.CreateIrModule();
+        var diagnostics = module.VerifyStack();
+        Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics));
+
+        IrFunction aliasFunc = module.Functions.First(static f => f.Kind == IrFunctionKind.ByRefAlias);
+        var aliasCallas = aliasFunc.BasicBlocks.SelectMany(static b => b.Instructions).Where(static i => i.OpCode == OpCode.CALLA).ToArray();
+        Assert.IsGreaterThanOrEqualTo(1, aliasCallas.Length);
+        Assert.IsTrue(aliasCallas.All(static i => i.CallSignature is { ArgumentCount: 1, ReturnsValue: true }));
+
+        string dump = module.Dump();
+        Assert.IsFalse(dump.Contains("\r\n", StringComparison.Ordinal), "IrPrinter.Dump should normalize line endings to LF.");
+        StringAssert.Contains(dump, "finally -> bb");
+    }
+
+    [TestMethod]
+    public void Nep17TokenProducesZeroIrStackDiagnostics()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.VerifyIr = true;
+        options.OptimizeIr = true;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public class SampleToken : Nep17Token
+            {
+                [Safe]
+                public override string Symbol => "SMP";
+                [Safe]
+                public override byte Decimals => 8;
+
+                public static void MintTokens(UInt160 to, BigInteger amount)
+                {
+                    Nep17Token.Mint(to, amount);
+                }
+            }
+            """, options);
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        IrModule module = context.CreateIrModule();
+        var diagnostics = module.VerifyStack();
+        Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics));
+    }
+
+    [TestMethod]
+    public void IrOptimizerPreservesRuntimeSemanticsForByteArrayNullableFinallyAndTryCatch()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class SoundnessContract : SmartContract
+            {
+                private static byte[] Make20Bytes() => new byte[20];
+                private static byte[] MakeBuf() => new byte[] { 1, 2, 3 };
+
+                public static bool CheckByteArrayConvert()
+                {
+                    UInt160 addr = (UInt160)Make20Bytes();
+                    return addr.IsValid && ((ByteString)MakeBuf() == (ByteString)MakeBuf());
+                }
+
+                public static BigInteger CheckFinallyClobber(bool earlyReturn)
+                {
+                    object v = 42;
+                    try
+                    {
+                        if (earlyReturn)
+                            return 1;
+                    }
+                    finally
+                    {
+                        v = "A";
+                    }
+                    return (BigInteger)v;
+                }
+
+                public static BigInteger CheckTryCatchArgClobber(object v)
+                {
+                    v = 42;
+                    try
+                    {
+                        v = "A";
+                        throw new Exception("boom");
+                    }
+                    catch (Exception)
+                    {
+                        return (BigInteger)v;
+                    }
+                }
+
+                public static bool CheckStorageGetNull()
+                {
+                    ByteString? val = Storage.Get(Storage.CurrentContext, "missing-key");
+                    return val is null;
+                }
+
+                public static int CheckNestedThrowingFinally()
+                {
+                    try
+                    {
+                    }
+                    finally
+                    {
+                        try
+                        {
+                        }
+                        finally
+                        {
+                            throw new Exception("inner-boom");
+                        }
+                    }
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        options.NoInline = true;
+        options.VerifyIr = true;
+        options.OptimizeIr = true;
+
+        var context = TestHelper.CompileSingleContract(Source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        Assert.AreEqual(0, context.CreateIrModule().VerifyStack().Count);
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<SoundnessProxy>(nef, manifest);
+
+        Assert.IsTrue(contract.CheckByteArrayConvert());
+        Assert.AreEqual(new BigInteger(65), contract.CheckFinallyClobber(false));
+        Assert.AreEqual(new BigInteger(1), contract.CheckFinallyClobber(true));
+        Assert.AreEqual(new BigInteger(65), contract.CheckTryCatchArgClobber(0));
+        Assert.IsTrue(contract.CheckStorageGetNull());
+    }
+
+    [TestMethod]
+    public void IrOptimizerDoesNotMutateInputModuleAndPreservesRelationalFaults()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        options.NoInline = true;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+
+            public class ImmutabilityContract : SmartContract
+            {
+                private static int Helper(int x)
+                {
+                    int unused = 99;
+                    _ = unused;
+                    return x + (1 + 2);
+                }
+
+                public static int Main(int x) => Helper(x);
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        IrModule original = context.CreateIrModule();
+        IrFunction origHelper = original.Functions.Single(static f => f.Name.Contains(".Helper(", StringComparison.Ordinal));
+        IrFunction origMain = original.Functions.Single(static f => f.AbiName == "main");
+
+        (IrModule optimized, IrOptimizationReport report) = original.Optimize();
+        Assert.IsTrue(report.HasChanges);
+        Assert.IsTrue(original.BuildCallGraph().IsReachable(origHelper),
+            "Optimizing an IrModule must not mutate TargetFunction references on the original module.");
+        IrInstruction origCall = origMain.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => IrOpStackEffect.IsDirectCall(i.OpCode));
+        Assert.AreSame(origHelper, origCall.TargetFunction);
+        Assert.AreEqual(0, optimized.VerifyStack().Count);
+
+        // Identical-target relational branch on Unknown (potentially Null) operands must NOT be rewritten to DROP; DROP; JMP_L.
+        var bb0 = new IrBasicBlock(0, 0, 3,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 }),
+            new IrInstruction(1, 3, OpCode.LDARG0),
+            new IrInstruction(2, 4, OpCode.LDARG1),
+            new IrInstruction(3, 5, OpCode.JMPLT, branchTargetOffset: 7),
+        ], isEntryBlock: true);
+        var bb1 = new IrBasicBlock(1, 7, 7, [new IrInstruction(4, 7, OpCode.RET)]);
+        bb0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalTrue));
+        bb0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        var relFn = new IrFunction("RelFault(Any,Any)", IrFunctionKind.Ordinary, 0, true, 0, 2, 2, false, ContractParameterType.Void, [bb0, bb1]);
+
+        (IrFunction relOpt, _) = IrOptimizer.OptimizeFunction(relFn);
+        Assert.IsTrue(
+            relOpt.BasicBlocks.SelectMany(static b => b.Instructions).Any(static i => i.OpCode is OpCode.JMPLT or OpCode.JMPLT_L),
+            "Identical-target relational branch on untyped operands must preserve NeoVM GetInteger() fault semantics.");
+    }
+
+    [TestMethod]
+    public void DataFlowAssignsUniquePhiIdsConvergesOnSequentialDiamondsAndGuardsOverflow()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+
+            public class DiamondContract : SmartContract
+            {
+                public static int Chain(bool a, bool b, int x)
+                {
+                    int r = a ? (x + 1) : (x + 2);
+                    if (a) r += 1; else r += 2;
+                    if (b) r += 3; else r += 4;
+                    if (a) r += 5; else r += 6;
+                    if (b) r += 7; else r += 8;
+                    if (a) r += 9; else r += 10;
+                    if (b) r += 11; else r += 12;
+                    if (a) r += 13; else r += 14;
+                    if (b) r += 15; else r += 16;
+                    if (a) r += 17; else r += 18;
+                    if (b) r += 19; else r += 20;
+                    return r;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        IrFunction fn = context.CreateIrModule().Functions.Single(static f => f.AbiName == "chain");
+        IrFunctionDataFlow flow = fn.AnalyzeDataFlow();
+
+        HashSet<int> phiIds = [];
+        foreach (IrBasicBlock block in fn.BasicBlocks)
+        {
+            var phis = flow.GetBlockPhis(block.Id);
+            if (block.PredecessorBlockIds.Count <= 1)
+                Assert.AreEqual(0, phis.Count, $"Single-predecessor block bb{block.Id} must not receive spurious phis.");
+            foreach (IrBlockStackPhi phi in phis)
+                Assert.IsTrue(phiIds.Add(phi.Value.Id), $"Duplicate phi value id %v{phi.Value.Id}.");
+        }
+        Assert.IsGreaterThanOrEqualTo(1, phiIds.Count);
+
+        foreach (IrBasicBlock block in fn.BasicBlocks)
+        {
+            foreach (IrInstruction ins in block.Instructions)
+            {
+                foreach (IrStackValue produced in flow.GetProducedValues(ins))
+                {
+                    if (produced.DefiningInstructionIndex == ins.Index)
+                        Assert.IsFalse(phiIds.Contains(produced.Id), $"Instruction value %v{produced.Id} collided with a phi value id.");
+                }
+            }
+        }
+
+        // 32-byte NeoVM integer overflow must not propagate a 33-byte constant in IrDataFlow.
+        BigInteger maxNeoInt = (BigInteger.One << 255) - 1;
+        byte[] maxBytes = new byte[32];
+        maxNeoInt.TryWriteBytes(maxBytes, out _, isUnsigned: false, isBigEndian: false);
+        var overflowBlock = new IrBasicBlock(0, 0, 35,
+        [
+            new IrInstruction(0, 0, OpCode.PUSHINT256, maxBytes),
+            new IrInstruction(1, 33, OpCode.INC),
+            new IrInstruction(2, 34, OpCode.RET),
+        ], isEntryBlock: true);
+        var overflowFn = new IrFunction("Overflow()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [overflowBlock]);
+        IrFunctionDataFlow overflowFlow = overflowFn.AnalyzeDataFlow();
+        var incProduced = overflowFlow.GetProducedValues(overflowBlock.Instructions[1]);
+        Assert.AreEqual(1, incProduced.Count);
+        Assert.IsNull(incProduced[0].IntConstant, "Overflowing 32-byte INC must not fold to a 33-byte constant.");
+    }
+
+    [TestMethod]
+    public void CallGraphDetectsIndirectRecursionThroughVirtualAndDelegateCalls()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        options.NoInline = true;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class VirtualBase
+            {
+                public virtual int Walk(int n) => n <= 0 ? 0 : Walk(n - 1);
+            }
+
+            public class IndirectRecContract : SmartContract
+            {
+                private static Func<int, int> s_rec = RecDelegate;
+                private static int RecDelegate(int n) => n <= 0 ? 0 : s_rec(n - 1);
+
+                public static int Entry(int n)
+                {
+                    VirtualBase b = new VirtualBase();
+                    return b.Walk(n) + s_rec(n);
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        IrModule module = context.CreateIrModule();
+        IrCallGraph graph = module.BuildCallGraph();
+        IrFunction walkFn = module.Functions.Single(static f => f.Name.Contains("VirtualBase.Walk(", StringComparison.Ordinal));
+        IrFunction recDelegateFn = module.Functions.Single(static f => f.Name.Contains(".RecDelegate(", StringComparison.Ordinal));
+
+        Assert.IsTrue(graph.IsRecursive(walkFn), "Virtual self-recursion via CALLA should be reported as recursive.");
+        Assert.IsTrue(graph.IsRecursive(recDelegateFn), "Delegate self-recursion via CALLA should be reported as recursive.");
+        CollectionAssert.Contains(graph.CallersOf(walkFn).ToArray(), walkFn);
+        CollectionAssert.Contains(graph.CallersOf(recDelegateFn).ToArray(), recDelegateFn);
+    }
+
+    [TestMethod]
+    public void IrOptimizerPreservesSameNamedLocalDebugSlotsAndSafeValidationConsistency()
+    {
+        var debugOptions = TestHelper.CreateDefaultOptions();
+        debugOptions.Debug = CompilationOptions.DebugType.Extended;
+        debugOptions.Optimize = CompilationOptions.OptimizationType.None;
+        debugOptions.VerifyIr = true;
+        debugOptions.OptimizeIr = true;
+        var debugContext = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+
+            public class SameNameLocalsContract : SmartContract
+            {
+                public static int Compute(int seed)
+                {
+                    {
+                        int x = 100;
+                        _ = x;
+                    }
+                    {
+                        int x = seed + 7;
+                        return x * 2;
+                    }
+                }
+            }
+            """, debugOptions);
+        Assert.IsTrue(debugContext.Success, string.Join(Environment.NewLine, debugContext.Diagnostics));
+        var (_, _, debugInfo) = debugContext.CreateResults();
+        Assert.IsNotNull(debugInfo["methods"]);
+
+        const string UnsafeInDeadBranch = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using Neo.SmartContract.Framework.Services;
+
+            public class SafeConsistencyContract : SmartContract
+            {
+                private static void WriteHelper() => Storage.Put(Storage.CurrentContext, "k", "v");
+
+                [Safe]
+                public static int BadSafe()
+                {
+                    if (false)
+                        WriteHelper();
+                    return 1;
+                }
+            }
+            """;
+
+        var offOptions = TestHelper.CreateDefaultOptions();
+        offOptions.OptimizeIr = false;
+        var onOptions = TestHelper.CreateDefaultOptions();
+        onOptions.OptimizeIr = true;
+
+        var offCtx = TestHelper.CompileSingleContract(UnsafeInDeadBranch, offOptions);
+        var onCtx = TestHelper.CompileSingleContract(UnsafeInDeadBranch, onOptions);
+        Assert.AreEqual(offCtx.Success, onCtx.Success);
+        CollectionAssert.AreEqual(
+            offCtx.Diagnostics.Select(static d => d.Id).ToArray(),
+            onCtx.Diagnostics.Select(static d => d.Id).ToArray());
+    }
+
+    [TestMethod]
+    public void StackVerifierClearsDynamicPermutationConstantsAndDetectsEdgeCases()
+    {
+        // 1. Non-constant ROLL/REVERSEN must wipe stale stack constants (no false-positive PACK underflow).
+        var rollPackBlock = new IrBasicBlock(0, 0, 10,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new IrInstruction(1, 3, OpCode.PUSH1),
+            new IrInstruction(2, 4, OpCode.PUSH5),
+            new IrInstruction(3, 5, OpCode.LDARG0),
+            new IrInstruction(4, 6, OpCode.ROLL),
+            new IrInstruction(5, 7, OpCode.PACK),
+            new IrInstruction(6, 8, OpCode.RET),
+        ], isEntryBlock: true);
+        var rollPackFn = new IrFunction("Valid.DynamicRollPack(Int32)", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Array, [rollPackBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(rollPackFn).Count);
+
+        var revPackBlock = new IrBasicBlock(0, 0, 10,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new IrInstruction(1, 3, OpCode.PUSH1),
+            new IrInstruction(2, 4, OpCode.PUSH5),
+            new IrInstruction(3, 5, OpCode.LDARG0),
+            new IrInstruction(4, 6, OpCode.REVERSEN),
+            new IrInstruction(5, 7, OpCode.PACK),
+            new IrInstruction(6, 8, OpCode.RET),
+        ], isEntryBlock: true);
+        var revPackFn = new IrFunction("Valid.DynamicReverseNPack(Int32)", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Array, [revPackBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(revPackFn).Count);
+
+        // 2. Unbalanced ENDTRY without enclosing TRY reports a diagnostic.
+        var badEndTryBlock = new IrBasicBlock(0, 0, 2,
+        [
+            new IrInstruction(0, 0, OpCode.ENDTRY, branchTargetOffset: 2),
+        ], isEntryBlock: true);
+        var badEndTryTarget = new IrBasicBlock(1, 2, 2, [new IrInstruction(1, 2, OpCode.RET)]);
+        badEndTryBlock.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.EndTryResume));
+        var badEndTryFn = new IrFunction("Broken.UnbalancedEndTry()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badEndTryBlock, badEndTryTarget]);
+        Assert.IsTrue(IrStackVerifier.Verify(badEndTryFn).Any(static d => d.Message.Contains("empty exception-handler stack", StringComparison.Ordinal)));
+
+        // 3. Proven excess depth under IsLowerBound (AtLeast(2) at void RET expecting 0) reports a diagnostic.
+        var excessBlock = new IrBasicBlock(0, 0, 4,
+        [
+            new IrInstruction(0, 0, OpCode.PUSH1),
+            new IrInstruction(1, 1, OpCode.PUSH2),
+            new IrInstruction(2, 2, OpCode.UNPACK),
+            new IrInstruction(3, 3, OpCode.RET),
+        ], isEntryBlock: true);
+        var excessFn = new IrFunction("Broken.LowerBoundExcess()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [excessBlock]);
+        Assert.IsTrue(IrStackVerifier.Verify(excessFn).Any(static d => d.OpCode == OpCode.RET && d.Message.Contains("at least 2", StringComparison.Ordinal)));
+
+        // 4. Negative count/index on PACK/PACKSTRUCT/PACKMAP/PICK/ROLL/XDROP/REVERSEN
+        OpCode[] countOps = [OpCode.PACK, OpCode.PACKSTRUCT, OpCode.PACKMAP, OpCode.PICK, OpCode.ROLL, OpCode.XDROP, OpCode.REVERSEN];
+        foreach (OpCode countOp in countOps)
+        {
+            var negBlock = new IrBasicBlock(0, 0, 2,
+            [
+                new IrInstruction(0, 0, OpCode.PUSHM1),
+                new IrInstruction(1, 1, countOp),
+                new IrInstruction(2, 2, OpCode.RET),
+            ], isEntryBlock: true);
+            var negFunc = new IrFunction($"Broken.Neg_{countOp}()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [negBlock]);
+            var negDiags = IrStackVerifier.Verify(negFunc);
+            Assert.IsTrue(negDiags.Any(d => d.OpCode == countOp && d.Message.Contains("Invalid", StringComparison.Ordinal)),
+                $"Expected invalid count/index diagnostic for {countOp}: {string.Join(Environment.NewLine, negDiags)}");
+        }
+
+        // 5. Non-constant ROLL on depth 1 must report underflow (requires at least 2 items)
+        var rollBlock = new IrBasicBlock(0, 0, 5,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new IrInstruction(1, 3, OpCode.LDARG0),
+            new IrInstruction(2, 4, OpCode.ROLL),
+            new IrInstruction(3, 5, OpCode.RET),
+        ], isEntryBlock: true);
+        var rollFunc = new IrFunction("Broken.RollUnderflow(Int32)", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, false, ContractParameterType.Void, [rollBlock]);
+        Assert.IsTrue(IrStackVerifier.Verify(rollFunc).Any(static d => d.OpCode == OpCode.ROLL && d.Message.Contains("underflow", StringComparison.Ordinal)));
+
+        // 6. Out-of-range TargetBlockId produces a diagnostic instead of KeyNotFoundException
+        var badEdgeBlock = new IrBasicBlock(0, 0, 0, [new IrInstruction(0, 0, OpCode.JMP, branchTargetOffset: 99)], isEntryBlock: true);
+        badEdgeBlock.AddEdge(new IrControlFlowEdge(999, IrEdgeKind.UnconditionalBranch));
+        var badEdgeFunc = new IrFunction("Broken.MissingTarget()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badEdgeBlock]);
+        Assert.IsTrue(IrStackVerifier.Verify(badEdgeFunc).Any(static d => d.Message.Contains("missing block bb999", StringComparison.Ordinal)));
+
+        // 7. Exact stack primitives, dynamic PACK/CALLA lower bounds, duplicate block rejection, wide slots, and NC5002 help link
+        var validBlock = new IrBasicBlock(0, 0, 12,
+        [
+            new IrInstruction(0, 0, OpCode.PUSH1),
+            new IrInstruction(1, 1, OpCode.PUSH2),
+            new IrInstruction(2, 2, OpCode.PUSH1),
+            new IrInstruction(3, 3, OpCode.PICK),
+            new IrInstruction(4, 4, OpCode.PUSH1),
+            new IrInstruction(5, 5, OpCode.ROLL),
+            new IrInstruction(6, 6, OpCode.PUSH2),
+            new IrInstruction(7, 7, OpCode.REVERSEN),
+            new IrInstruction(8, 8, OpCode.PUSH0),
+            new IrInstruction(9, 9, OpCode.XDROP),
+            new IrInstruction(10, 10, OpCode.CLEAR),
+            new IrInstruction(11, 11, OpCode.RET),
+        ], isEntryBlock: true);
+        var validFunc = new IrFunction("Valid.StackPrimitives()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [validBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(validFunc).Count);
+        StringAssert.Contains(IrPrinter.Print(validFunc), "func @Valid.StackPrimitives()");
+
+        var dynBlock = new IrBasicBlock(0, 0, 8,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new IrInstruction(1, 3, OpCode.PUSH1),
+            new IrInstruction(2, 4, OpCode.PUSH2),
+            new IrInstruction(3, 5, OpCode.LDARG0),
+            new IrInstruction(4, 6, OpCode.PACK),
+            new IrInstruction(5, 7, OpCode.CALLA),
+            new IrInstruction(6, 8, OpCode.RET),
+        ], isEntryBlock: true);
+        var dynFunc = new IrFunction("Dynamic.LowerBounds(Int32)", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, false, ContractParameterType.Void, [dynBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(dynFunc).Count);
+
+        var missingSigBlock = new IrBasicBlock(0, 0, 1, [new IrInstruction(0, 0, OpCode.SYSCALL), new IrInstruction(1, 1, OpCode.RET)], isEntryBlock: true);
+        var missingSigFunc = new IrFunction("Broken.MissingSig()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [missingSigBlock]);
+        Assert.IsTrue(IrStackVerifier.Verify(missingSigFunc).Any(static d => d.Message.Contains("Missing call signature", StringComparison.Ordinal)));
+
+        Assert.ThrowsExactly<ArgumentException>(() => new IrFunction(
+            "Broken.DupBlocks()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void,
+            [
+                new IrBasicBlock(0, 0, 0, [new IrInstruction(0, 0, OpCode.RET)], isEntryBlock: true),
+                new IrBasicBlock(0, 1, 1, [new IrInstruction(1, 1, OpCode.RET)]),
+            ]));
+
+        var wideSlotBlock = new IrBasicBlock(0, 0, 70,
+        [
+            new IrInstruction(0, 0, OpCode.INITSSLOT, new byte[] { 8 }),
+            new IrInstruction(1, 2, OpCode.INITSLOT, new byte[] { 1, 8 }),
+            new IrInstruction(2, 5, OpCode.PUSHINT16, BitConverter.GetBytes((short)12)),
+            new IrInstruction(3, 8, OpCode.STARG0),
+            new IrInstruction(4, 9, OpCode.LDARG, new byte[] { 7 }),
+            new IrInstruction(5, 11, OpCode.STARG, new byte[] { 7 }),
+            new IrInstruction(6, 13, OpCode.LDSFLD, new byte[] { 7 }),
+            new IrInstruction(7, 15, OpCode.STSFLD, new byte[] { 7 }),
+            new IrInstruction(8, 17, OpCode.PUSHINT128, new byte[16]),
+            new IrInstruction(9, 34, OpCode.PUSHINT256, new byte[32]),
+            new IrInstruction(10, 67, OpCode.PUSH1),
+            new IrInstruction(11, 68, OpCode.PACKMAP),
+            new IrInstruction(12, 69, OpCode.DROP),
+            new IrInstruction(13, 70, OpCode.RET),
+        ], isEntryBlock: true);
+        var wideSlotFunc = new IrFunction("Valid.WideSlotsAndPackMap()", IrFunctionKind.Ordinary, 0, true, 1, 8, 8, false, ContractParameterType.Void, [wideSlotBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(wideSlotFunc, staticSlotCount: 8).Count);
+        StringAssert.Contains(IrPrinter.Print(wideSlotFunc), "static[7]");
+
+        var unknownOpBlock = new IrBasicBlock(0, 0, 1, [new IrInstruction(0, 0, (OpCode)0xFF), new IrInstruction(1, 1, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(IrStackVerifier.Verify(new IrFunction("Broken.UnknownOp()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [unknownOpBlock]))
+            .Any(static d => d.Message.Contains("Unrecognized NeoVM opcode", StringComparison.Ordinal)));
+
+        StringAssert.EndsWith(CompilationException.GetHelpLinkUri(DiagnosticId.IrVerificationFailed), "docs/diagnostics/catalog.md#nc5002");
+    }
+
+    public abstract class SoundnessProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("checkByteArrayConvert")]
+        public abstract bool? CheckByteArrayConvert();
+
+        [DisplayName("checkFinallyClobber")]
+        public abstract BigInteger? CheckFinallyClobber(bool earlyReturn);
+
+        [DisplayName("checkTryCatchArgClobber")]
+        public abstract BigInteger? CheckTryCatchArgClobber(object v);
+
+        [DisplayName("checkStorageGetNull")]
+        public abstract bool? CheckStorageGetNull();
     }
 
     public abstract class OptimizableProxy(SmartContractInitialize initialize)

@@ -68,6 +68,7 @@ public static class IrDataFlow
         public ImmutableArray<IrStackValue> EntryStack;
         public ImmutableArray<IrValueKind> EntryLocals;
         public ImmutableArray<IrValueKind> EntryArgs;
+        public ImmutableDictionary<int, int> SavedDepths = ImmutableDictionary<int, int>.Empty;
         public int[]? PhiValueIds;
         public bool IsDynamicDepth;
     }
@@ -77,33 +78,43 @@ public static class IrDataFlow
         ArgumentNullException.ThrowIfNull(function);
 
         int nextValueId = 0;
-        IrStackValue NewValue(IrValueKind kind, BigInteger? intConst = null, bool? boolConst = null, int? defInstr = null, int? phiBlock = null)
-            => new(nextValueId++, kind, intConst, boolConst, defInstr, phiBlock);
+        Dictionary<(int InstrIndex, int Ordinal), int> stableInstrValueIds = [];
+
+        int AllocateStableId(int instrIndex, int ordinal)
+        {
+            if (stableInstrValueIds.TryGetValue((instrIndex, ordinal), out int existing))
+                return existing;
+            int assigned = nextValueId++;
+            stableInstrValueIds[(instrIndex, ordinal)] = assigned;
+            return assigned;
+        }
+
+        IrStackValue NewEntryValue(IrValueKind kind, int phiBlock)
+            => new(nextValueId++, kind, null, null, null, phiBlock);
 
         int localCount = Math.Max(0, function.LocalSlotCount);
         int paramCount = Math.Max(0, function.ParameterSlotCount);
 
-        var initialArgsBuilder = ImmutableArray.CreateBuilder<IrValueKind>(paramCount);
-        for (int i = 0; i < paramCount; i++)
-            initialArgsBuilder.Add(IrValueKind.Unknown);
-        foreach (IrSlotDescriptor param in function.Parameters)
-        {
-            if (param.Index < paramCount)
-                initialArgsBuilder[param.Index] = IrValueKindExtensions.FromContractParameterType(param.ParameterType);
-        }
-        ImmutableArray<IrValueKind> initialArgs = initialArgsBuilder.MoveToImmutable();
+        // External ABI callers are not VM-type-checked, and ContractParameterType erases
+        // byte[] vs ByteString, Nullable<T>, and struct vs Array, so incoming parameters
+        // start as Unknown to keep downstream type-driven optimizations sound.
+        ImmutableArray<IrValueKind> initialArgs = UnknownArray(paramCount);
 
         var initialLocalsBuilder = ImmutableArray.CreateBuilder<IrValueKind>(localCount);
         for (int i = 0; i < localCount; i++)
             initialLocalsBuilder.Add(IrValueKind.Null);
         ImmutableArray<IrValueKind> initialLocals = initialLocalsBuilder.MoveToImmutable();
 
+        // NeoVM calling convention places arg0 at the top of the entry stack (stack[^1])
+        // and arg(n-1) at the bottom (stack[0]).
         var entryStackBuilder = ImmutableArray.CreateBuilder<IrStackValue>(function.EntryStackDepth);
-        for (int i = 0; i < function.EntryStackDepth; i++)
+        for (int i = function.EntryStackDepth - 1; i >= 0; i--)
         {
             IrValueKind argKind = i < initialArgs.Length ? initialArgs[i] : IrValueKind.Unknown;
-            entryStackBuilder.Add(NewValue(argKind, phiBlock: function.EntryBlock.Id));
+            entryStackBuilder.Add(NewEntryValue(argKind, function.EntryBlock.Id));
         }
+
+        (HashSet<int> finallyWrittenLocals, HashSet<int> finallyWrittenArgs) = CollectFinallyWrittenSlots(function);
 
         Dictionary<int, BlockFlowState> blockStates = new()
         {
@@ -112,30 +123,41 @@ public static class IrDataFlow
                 EntryStack = entryStackBuilder.MoveToImmutable(),
                 EntryLocals = initialLocals,
                 EntryArgs = initialArgs,
+                SavedDepths = ImmutableDictionary<int, int>.Empty,
                 IsDynamicDepth = false,
             }
         };
 
         Dictionary<int, IReadOnlyList<IrStackValue>> consumedMap = [];
         Dictionary<int, IReadOnlyList<IrStackValue>> producedMap = [];
-        Dictionary<int, int> savedDepthBySlot = [];
         HashSet<int> restoreDropBlocks = [];
 
         Queue<int> worklist = new();
-        worklist.Enqueue(function.EntryBlock.Id);
+        HashSet<int> inWorklist = [];
+        void Enqueue(int targetId)
+        {
+            if (inWorklist.Add(targetId))
+                worklist.Enqueue(targetId);
+        }
 
-        int iterationBudget = Math.Max(64, function.BasicBlocks.Count * 16);
+        Enqueue(function.EntryBlock.Id);
+
+        int iterationBudget = Math.Max(128, function.BasicBlocks.Count * 32);
         while (worklist.TryDequeue(out int blockId) && iterationBudget-- > 0)
         {
-            IrBasicBlock block = function.BlocksById[blockId];
-            BlockFlowState inState = blockStates[blockId];
+            inWorklist.Remove(blockId);
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
 
+            BlockFlowState inState = blockStates[blockId];
             if (restoreDropBlocks.Contains(blockId))
                 continue;
 
-            if (TryMatchRestoreLoop(function, block, savedDepthBySlot, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
+            if (TryMatchRestoreLoop(function, block, inState.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
             {
                 restoreDropBlocks.Add(dropBlockId);
+                RecordRestoreLoopDataFlow(function, block, dropBlockId, inState, restoredDepth, consumedMap, producedMap, AllocateStableId);
+
                 ImmutableArray<IrStackValue> restoredStack;
                 if (!inState.IsDynamicDepth && inState.EntryStack.Length >= restoredDepth)
                 {
@@ -145,17 +167,21 @@ public static class IrDataFlow
                 {
                     var rb = ImmutableArray.CreateBuilder<IrStackValue>(restoredDepth);
                     for (int i = 0; i < restoredDepth; i++)
-                        rb.Add(NewValue(IrValueKind.Unknown, phiBlock: resumeBlockId));
+                    {
+                        int id = AllocateStableId(block.Terminator.Index, 100 + i);
+                        rb.Add(new IrStackValue(id, IrValueKind.Unknown, PhiBlockId: resumeBlockId));
+                    }
                     restoredStack = rb.MoveToImmutable();
                 }
 
-                MergeIntoSuccessor(resumeBlockId, restoredStack, inState.EntryLocals, inState.EntryArgs, isDynamic: false, blockStates, worklist, ref nextValueId);
+                MergeIntoSuccessor(function, resumeBlockId, restoredStack, inState.EntryLocals, inState.EntryArgs, inState.SavedDepths, isDynamic: false, blockStates, Enqueue, ref nextValueId);
                 continue;
             }
 
             List<IrStackValue> stack = [.. inState.EntryStack];
             IrValueKind[] locals = inState.EntryLocals.ToArray();
             IrValueKind[] args = inState.EntryArgs.ToArray();
+            ImmutableDictionary<int, int> savedDepths = inState.SavedDepths;
             bool isDynamic = inState.IsDynamicDepth;
             int? topSavedDepth = null;
 
@@ -168,10 +194,10 @@ public static class IrDataFlow
                     args,
                     ref isDynamic,
                     ref topSavedDepth,
-                    savedDepthBySlot,
+                    ref savedDepths,
                     consumedMap,
                     producedMap,
-                    ref nextValueId);
+                    AllocateStableId);
             }
 
             ImmutableArray<IrStackValue> outStack = [.. stack];
@@ -183,16 +209,113 @@ public static class IrDataFlow
                 switch (edge.Kind)
                 {
                     case IrEdgeKind.TryCatch:
-                        MergeIntoSuccessor(edge.TargetBlockId, ImmutableArray<IrStackValue>.Empty, UnknownArray(localCount), outArgs, isDynamic: true, blockStates, worklist, ref nextValueId);
+                        MergeIntoSuccessor(
+                            function,
+                            edge.TargetBlockId,
+                            ImmutableArray<IrStackValue>.Empty,
+                            UnknownArray(localCount),
+                            UnknownArray(paramCount),
+                            ImmutableDictionary<int, int>.Empty,
+                            isDynamic: true,
+                            blockStates,
+                            Enqueue,
+                            ref nextValueId);
                         break;
 
                     case IrEdgeKind.TryFinally:
-                        MergeIntoSuccessor(edge.TargetBlockId, ImmutableArray<IrStackValue>.Empty, UnknownArray(localCount), outArgs, isDynamic: false, blockStates, worklist, ref nextValueId);
+                        // A finally block can run with arbitrary evaluation-stack depth beneath it
+                        // (pending return value or exception unwind) and after arbitrary try-body writes.
+                        MergeIntoSuccessor(
+                            function,
+                            edge.TargetBlockId,
+                            ImmutableArray<IrStackValue>.Empty,
+                            UnknownArray(localCount),
+                            UnknownArray(paramCount),
+                            ImmutableDictionary<int, int>.Empty,
+                            isDynamic: true,
+                            blockStates,
+                            Enqueue,
+                            ref nextValueId);
                         break;
 
+                    case IrEdgeKind.EndTryResume:
+                        {
+                            ImmutableArray<IrValueKind> resumedLocals = WidenSlots(outLocals, finallyWrittenLocals);
+                            ImmutableArray<IrValueKind> resumedArgs = WidenSlots(outArgs, finallyWrittenArgs);
+                            ImmutableDictionary<int, int> resumedSavedDepths = savedDepths;
+                            foreach (int writtenLocal in finallyWrittenLocals)
+                                resumedSavedDepths = resumedSavedDepths.Remove(writtenLocal);
+                            MergeIntoSuccessor(
+                                function,
+                                edge.TargetBlockId,
+                                outStack,
+                                resumedLocals,
+                                resumedArgs,
+                                resumedSavedDepths,
+                                isDynamic,
+                                blockStates,
+                                Enqueue,
+                                ref nextValueId);
+                            break;
+                        }
+
                     default:
-                        MergeIntoSuccessor(edge.TargetBlockId, outStack, outLocals, outArgs, isDynamic, blockStates, worklist, ref nextValueId);
+                        MergeIntoSuccessor(
+                            function,
+                            edge.TargetBlockId,
+                            outStack,
+                            outLocals,
+                            outArgs,
+                            savedDepths,
+                            isDynamic,
+                            blockStates,
+                            Enqueue,
+                            ref nextValueId);
                         break;
+                }
+            }
+        }
+
+        // If the iteration budget was exhausted before reaching a fixed point, fall back to a
+        // conservative Unknown pass so downstream optimizers never act on unconverged optimistic types.
+        if (worklist.Count > 0)
+        {
+            consumedMap.Clear();
+            producedMap.Clear();
+            ImmutableArray<IrValueKind> unknownLocals = UnknownArray(localCount);
+            ImmutableArray<IrValueKind> unknownArgs = UnknownArray(paramCount);
+
+            foreach (IrBasicBlock block in function.BasicBlocks)
+            {
+                blockStates[block.Id] = new BlockFlowState
+                {
+                    EntryStack = ImmutableArray<IrStackValue>.Empty,
+                    EntryLocals = unknownLocals,
+                    EntryArgs = unknownArgs,
+                    SavedDepths = ImmutableDictionary<int, int>.Empty,
+                    IsDynamicDepth = true,
+                };
+
+                List<IrStackValue> stack = [];
+                IrValueKind[] locals = unknownLocals.ToArray();
+                IrValueKind[] args = unknownArgs.ToArray();
+                ImmutableDictionary<int, int> savedDepths = ImmutableDictionary<int, int>.Empty;
+                bool isDynamic = true;
+                int? topSavedDepth = null;
+
+                foreach (IrInstruction instruction in block.Instructions)
+                {
+                    ExecuteInstruction(
+                        instruction,
+                        stack,
+                        locals,
+                        args,
+                        ref isDynamic,
+                        ref topSavedDepth,
+                        ref savedDepths,
+                        consumedMap,
+                        producedMap,
+                        AllocateStableId);
                 }
             }
         }
@@ -236,6 +359,66 @@ public static class IrDataFlow
         return new IrFunctionDataFlow(function, consumedMap, producedMap, phisByBlock, usesByValueId);
     }
 
+    private static (HashSet<int> Locals, HashSet<int> Args) CollectFinallyWrittenSlots(IrFunction function)
+    {
+        HashSet<int> locals = [];
+        HashSet<int> args = [];
+        HashSet<int> visited = [];
+        Queue<int> queue = new();
+
+        foreach (IrBasicBlock block in function.BasicBlocks)
+        {
+            if (block.IsFinallyHandlerEntry && visited.Add(block.Id))
+                queue.Enqueue(block.Id);
+        }
+
+        while (queue.TryDequeue(out int blockId))
+        {
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
+
+            foreach (IrInstruction instruction in block.Instructions)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(instruction.OpCode, instruction.Operand.Span, out var kind, out bool isStore, out int slot) &&
+                    isStore)
+                {
+                    if (kind == IrSlotKind.Local)
+                        locals.Add(slot);
+                    else if (kind == IrSlotKind.Argument)
+                        args.Add(slot);
+                }
+            }
+
+            if (block.Terminator.OpCode == OpCode.ENDFINALLY)
+                continue;
+
+            foreach (IrControlFlowEdge edge in block.OutgoingEdges)
+            {
+                if (visited.Add(edge.TargetBlockId))
+                    queue.Enqueue(edge.TargetBlockId);
+            }
+        }
+
+        return (locals, args);
+    }
+
+    private static ImmutableArray<IrValueKind> WidenSlots(ImmutableArray<IrValueKind> slots, HashSet<int> writtenIndices)
+    {
+        if (writtenIndices.Count == 0 || slots.IsEmpty)
+            return slots;
+
+        ImmutableArray<IrValueKind>.Builder? builder = null;
+        foreach (int index in writtenIndices)
+        {
+            if (index >= 0 && index < slots.Length && slots[index] != IrValueKind.Unknown)
+            {
+                builder ??= slots.ToBuilder();
+                builder[index] = IrValueKind.Unknown;
+            }
+        }
+        return builder is null ? slots : builder.MoveToImmutable();
+    }
+
     private static ImmutableArray<IrValueKind> UnknownArray(int count)
     {
         var b = ImmutableArray.CreateBuilder<IrValueKind>(count);
@@ -244,16 +427,82 @@ public static class IrDataFlow
         return b.MoveToImmutable();
     }
 
+    private static ImmutableDictionary<int, int> IntersectSavedDepths(
+        ImmutableDictionary<int, int> left,
+        ImmutableDictionary<int, int> right)
+    {
+        if (left.Count == 0 || right.Count == 0)
+            return ImmutableDictionary<int, int>.Empty;
+
+        ImmutableDictionary<int, int>.Builder? builder = null;
+        foreach (var (slot, depth) in left)
+        {
+            if (!right.TryGetValue(slot, out int otherDepth) || otherDepth != depth)
+            {
+                builder ??= left.ToBuilder();
+                builder.Remove(slot);
+            }
+        }
+
+        return builder is null ? left : builder.ToImmutable();
+    }
+
+    private static void RecordRestoreLoopDataFlow(
+        IrFunction function,
+        IrBasicBlock headerBlock,
+        int dropBlockId,
+        BlockFlowState inState,
+        int restoredDepth,
+        Dictionary<int, IReadOnlyList<IrStackValue>> consumedMap,
+        Dictionary<int, IReadOnlyList<IrStackValue>> producedMap,
+        Func<int, int, int> allocateStableId)
+    {
+        IrInstruction[] nonNops = headerBlock.Instructions.Where(static i => i.OpCode != OpCode.NOP).ToArray();
+        if (nonNops.Length == 3)
+        {
+            IrStackValue depthVal = new(allocateStableId(nonNops[0].Index, 0), IrValueKind.Integer, DefiningInstructionIndex: nonNops[0].Index);
+            IrStackValue savedVal = new(allocateStableId(nonNops[1].Index, 0), IrValueKind.Integer, DefiningInstructionIndex: nonNops[1].Index);
+            consumedMap[nonNops[0].Index] = [];
+            producedMap[nonNops[0].Index] = [depthVal];
+            consumedMap[nonNops[1].Index] = [];
+            producedMap[nonNops[1].Index] = [savedVal];
+            consumedMap[nonNops[2].Index] = [depthVal, savedVal];
+            producedMap[nonNops[2].Index] = [];
+        }
+
+        if (function.BlocksById.TryGetValue(dropBlockId, out IrBasicBlock? dropBlock))
+        {
+            IrInstruction? dropIns = dropBlock.Instructions.FirstOrDefault(static i => i.OpCode == OpCode.DROP);
+            if (dropIns is not null)
+            {
+                if (!inState.IsDynamicDepth && inState.EntryStack.Length > restoredDepth)
+                {
+                    consumedMap[dropIns.Index] = inState.EntryStack[restoredDepth..].ToArray();
+                }
+                else
+                {
+                    consumedMap[dropIns.Index] = [];
+                }
+                producedMap[dropIns.Index] = [];
+            }
+        }
+    }
+
     private static void MergeIntoSuccessor(
+        IrFunction function,
         int targetBlockId,
         ImmutableArray<IrStackValue> incomingStack,
         ImmutableArray<IrValueKind> incomingLocals,
         ImmutableArray<IrValueKind> incomingArgs,
+        ImmutableDictionary<int, int> incomingSavedDepths,
         bool isDynamic,
         Dictionary<int, BlockFlowState> blockStates,
-        Queue<int> worklist,
+        Action<int> enqueue,
         ref int nextValueId)
     {
+        if (!function.BlocksById.ContainsKey(targetBlockId))
+            return;
+
         if (!blockStates.TryGetValue(targetBlockId, out BlockFlowState? existing))
         {
             blockStates[targetBlockId] = new BlockFlowState
@@ -261,9 +510,10 @@ public static class IrDataFlow
                 EntryStack = incomingStack,
                 EntryLocals = incomingLocals,
                 EntryArgs = incomingArgs,
+                SavedDepths = incomingSavedDepths,
                 IsDynamicDepth = isDynamic,
             };
-            worklist.Enqueue(targetBlockId);
+            enqueue(targetBlockId);
             return;
         }
 
@@ -291,6 +541,13 @@ public static class IrDataFlow
             }
         }
 
+        ImmutableDictionary<int, int> mergedSavedDepths = IntersectSavedDepths(existing.SavedDepths, incomingSavedDepths);
+        if (mergedSavedDepths.Count != existing.SavedDepths.Count)
+        {
+            existing.SavedDepths = mergedSavedDepths;
+            changed = true;
+        }
+
         if (existing.IsDynamicDepth || isDynamic || existing.EntryStack.Length != incomingStack.Length)
         {
             if (!existing.IsDynamicDepth || !existing.EntryStack.IsEmpty)
@@ -302,27 +559,42 @@ public static class IrDataFlow
         }
         else
         {
-            existing.PhiValueIds ??= new int[existing.EntryStack.Length];
             var stackBuilder = existing.EntryStack.ToBuilder();
             for (int i = 0; i < stackBuilder.Count; i++)
             {
                 IrStackValue cur = stackBuilder[i];
                 IrStackValue inc = incomingStack[i];
-                if (cur.Id == inc.Id && cur.Kind == inc.Kind && cur.IntConstant == inc.IntConstant && cur.BoolConstant == inc.BoolConstant)
-                    continue;
-
-                int phiId = existing.PhiValueIds[i];
-                if (phiId == 0)
+                if (cur.Id == inc.Id)
                 {
-                    phiId = ++nextValueId;
-                    existing.PhiValueIds[i] = phiId;
+                    IrValueKind metKind = cur.Kind.Meet(inc.Kind);
+                    BigInteger? metInt = cur.IntConstant.HasValue && cur.IntConstant == inc.IntConstant ? cur.IntConstant : null;
+                    bool? metBool = cur.BoolConstant.HasValue && cur.BoolConstant == inc.BoolConstant ? cur.BoolConstant : null;
+                    IrStackValue updatedVal = cur with { Kind = metKind, IntConstant = metInt, BoolConstant = metBool };
+                    if (cur != updatedVal)
+                    {
+                        stackBuilder[i] = updatedVal;
+                        changed = true;
+                    }
+                    continue;
                 }
 
-                IrValueKind metKind = cur.Kind.Meet(inc.Kind);
-                BigInteger? metInt = cur.IntConstant.HasValue && cur.IntConstant == inc.IntConstant ? cur.IntConstant : null;
-                bool? metBool = cur.BoolConstant.HasValue && cur.BoolConstant == inc.BoolConstant ? cur.BoolConstant : null;
+                existing.PhiValueIds ??= new int[existing.EntryStack.Length];
+                int phiId = existing.PhiValueIds[i];
+                if (phiId == 0 && cur.PhiBlockId != targetBlockId)
+                {
+                    phiId = nextValueId++;
+                    existing.PhiValueIds[i] = phiId;
+                }
+                else if (cur.PhiBlockId == targetBlockId)
+                {
+                    phiId = cur.Id;
+                }
 
-                IrStackValue mergedVal = new(phiId, metKind, metInt, metBool, PhiBlockId: targetBlockId);
+                IrValueKind phiKind = cur.Kind.Meet(inc.Kind);
+                BigInteger? phiInt = cur.IntConstant.HasValue && cur.IntConstant == inc.IntConstant ? cur.IntConstant : null;
+                bool? phiBool = cur.BoolConstant.HasValue && cur.BoolConstant == inc.BoolConstant ? cur.BoolConstant : null;
+
+                IrStackValue mergedVal = new(phiId, phiKind, phiInt, phiBool, PhiBlockId: targetBlockId);
                 if (cur != mergedVal)
                 {
                     stackBuilder[i] = mergedVal;
@@ -336,7 +608,7 @@ public static class IrDataFlow
         existing.EntryArgs = mergedArgs.ToImmutable();
 
         if (changed)
-            worklist.Enqueue(targetBlockId);
+            enqueue(targetBlockId);
     }
 
     private static void ExecuteInstruction(
@@ -346,14 +618,24 @@ public static class IrDataFlow
         IrValueKind[] args,
         ref bool isDynamic,
         ref int? topSavedDepth,
-        Dictionary<int, int> savedDepthBySlot,
+        ref ImmutableDictionary<int, int> savedDepths,
         Dictionary<int, IReadOnlyList<IrStackValue>> consumedMap,
         Dictionary<int, IReadOnlyList<IrStackValue>> producedMap,
-        ref int nextValueId)
+        Func<int, int, int> allocateStableId)
     {
-        int localId = nextValueId;
-        ExecuteInstructionCore(instruction, stack, locals, args, ref isDynamic, ref topSavedDepth, savedDepthBySlot, consumedMap, producedMap, () => localId++);
-        nextValueId = localId;
+        int ordinal = 0;
+        int AllocateNext() => allocateStableId(instruction.Index, ordinal++);
+        ExecuteInstructionCore(
+            instruction,
+            stack,
+            locals,
+            args,
+            ref isDynamic,
+            ref topSavedDepth,
+            ref savedDepths,
+            consumedMap,
+            producedMap,
+            AllocateNext);
     }
 
     private static void ExecuteInstructionCore(
@@ -363,7 +645,7 @@ public static class IrDataFlow
         IrValueKind[] args,
         ref bool isDynamic,
         ref int? topSavedDepth,
-        Dictionary<int, int> savedDepthBySlot,
+        ref ImmutableDictionary<int, int> savedDepths,
         Dictionary<int, IReadOnlyList<IrStackValue>> consumedMap,
         Dictionary<int, IReadOnlyList<IrStackValue>> producedMap,
         Func<int> allocateId)
@@ -471,8 +753,9 @@ public static class IrDataFlow
                 {
                     if (slotIndex >= 0 && slotIndex < locals.Length)
                         locals[slotIndex] = stored.Kind;
-                    if (previousSavedDepth is int sd)
-                        savedDepthBySlot[slotIndex] = sd;
+                    savedDepths = previousSavedDepth is int sd
+                        ? savedDepths.SetItem(slotIndex, sd)
+                        : savedDepths.Remove(slotIndex);
                 }
                 else if (slotKind == IrSlotKind.Argument && slotIndex >= 0 && slotIndex < args.Length)
                 {
@@ -612,7 +895,9 @@ public static class IrDataFlow
             }
             else
             {
-                IrStackValue[] consumed = op == OpCode.CALLA ? [PopOne()] : [];
+                List<IrStackValue> consumed = [.. stack];
+                if (op == OpCode.CALLA && consumed.Count == 0)
+                    consumed.Add(PopOne());
                 isDynamic = true;
                 stack.Clear();
                 consumedMap[defIdx] = consumed;
@@ -642,11 +927,12 @@ public static class IrDataFlow
             }
             else
             {
+                List<IrStackValue> consumed = [.. stack, countVal];
                 isDynamic = true;
                 stack.Clear();
                 IrStackValue packed = Fresh(resultKind);
                 stack.Add(packed);
-                consumedMap[defIdx] = [countVal];
+                consumedMap[defIdx] = consumed;
                 producedMap[defIdx] = [packed];
             }
             return;
@@ -664,9 +950,10 @@ public static class IrDataFlow
             }
             else
             {
+                List<IrStackValue> consumed = [.. stack, indexVal];
                 IrStackValue picked = Fresh(IrValueKind.Unknown);
                 stack.Add(picked);
-                consumedMap[defIdx] = [indexVal];
+                consumedMap[defIdx] = consumed;
                 producedMap[defIdx] = [picked];
             }
             return;
@@ -675,9 +962,10 @@ public static class IrDataFlow
         if (op is OpCode.ROLL or OpCode.XDROP or OpCode.REVERSEN or OpCode.UNPACK)
         {
             IrStackValue top = PopOne();
+            List<IrStackValue> consumed = [.. stack, top];
             isDynamic = true;
             stack.Clear();
-            consumedMap[defIdx] = [top];
+            consumedMap[defIdx] = consumed;
             producedMap[defIdx] = [];
             return;
         }
@@ -723,6 +1011,9 @@ public static class IrDataFlow
         }
         return result;
     }
+
+    private static BigInteger? CheckedNeoVmInteger(BigInteger value)
+        => IrOpStackEffect.FitsNeoVmInteger(value) ? value : null;
 
     private static IrStackValue EvaluateResultValue(
         IrInstruction instruction,
@@ -797,31 +1088,31 @@ public static class IrDataFlow
                 return EvaluateComparisonOrBoolean(op, inputs, fresh);
 
             case OpCode.INC:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } inc }] ? inc + 1 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } inc }] ? CheckedNeoVmInteger(inc + 1) : null, null);
             case OpCode.DEC:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } dec }] ? dec - 1 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } dec }] ? CheckedNeoVmInteger(dec - 1) : null, null);
             case OpCode.NEGATE:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } neg }] ? -neg : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } neg }] ? CheckedNeoVmInteger(-neg) : null, null);
             case OpCode.ABS:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } abs }] ? BigInteger.Abs(abs) : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } abs }] ? CheckedNeoVmInteger(BigInteger.Abs(abs)) : null, null);
             case OpCode.SIGN:
                 return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } sgn }] ? sgn.Sign : null, null);
             case OpCode.INVERT:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } inv }] ? ~inv : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } inv }] ? CheckedNeoVmInteger(~inv) : null, null);
 
             case OpCode.ADD:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a1 }, { IntConstant: { } b1 }] ? a1 + b1 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a1 }, { IntConstant: { } b1 }] ? CheckedNeoVmInteger(a1 + b1) : null, null);
             case OpCode.SUB:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a2 }, { IntConstant: { } b2 }] ? a2 - b2 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a2 }, { IntConstant: { } b2 }] ? CheckedNeoVmInteger(a2 - b2) : null, null);
             case OpCode.MUL:
                 return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a3 }, { IntConstant: { } b3 }] &&
-                    a3.GetByteCount() + b3.GetByteCount() <= 32 ? a3 * b3 : null, null);
+                    a3.GetByteCount() + b3.GetByteCount() <= 33 ? CheckedNeoVmInteger(a3 * b3) : null, null);
             case OpCode.AND:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a4 }, { IntConstant: { } b4 }] ? a4 & b4 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a4 }, { IntConstant: { } b4 }] ? CheckedNeoVmInteger(a4 & b4) : null, null);
             case OpCode.OR:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a5 }, { IntConstant: { } b5 }] ? a5 | b5 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a5 }, { IntConstant: { } b5 }] ? CheckedNeoVmInteger(a5 | b5) : null, null);
             case OpCode.XOR:
-                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a6 }, { IntConstant: { } b6 }] ? a6 ^ b6 : null, null);
+                return fresh(IrValueKind.Integer, inputs is [{ IntConstant: { } a6 }, { IntConstant: { } b6 }] ? CheckedNeoVmInteger(a6 ^ b6) : null, null);
 
             case OpCode.SIZE:
             case OpCode.SQRT:
@@ -907,6 +1198,9 @@ public static class IrDataFlow
         }
 
         if (taken is null || fallthrough is null || !function.BlocksById.TryGetValue(fallthrough.Value.TargetBlockId, out IrBasicBlock? dropCandidate))
+            return false;
+
+        if (dropCandidate.PredecessorBlockIds.Count != 1 || dropCandidate.PredecessorBlockIds[0] != block.Id)
             return false;
 
         IrInstruction[] dropNonNops = dropCandidate.Instructions.Where(static i => i.OpCode != OpCode.NOP).ToArray();

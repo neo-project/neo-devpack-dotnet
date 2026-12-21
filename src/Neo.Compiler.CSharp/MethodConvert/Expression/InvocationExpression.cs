@@ -218,7 +218,7 @@ internal partial class MethodConvert
             Instruction callInstruction = AddInstruction(OpCode.CALLA);
             IR.IrValueKind retKind = invoke.ReturnsVoid
                 ? IR.IrValueKind.Unknown
-                : IR.IrValueKindExtensions.FromContractParameterType(invoke.ReturnType.GetContractParameterType());
+                : IR.IrValueKindExtensions.FromRoslynType(invoke.ReturnType);
             callInstruction.IndirectCallSignature = new IR.IrCallSignature(invoke.Parameters.Length, !invoke.ReturnsVoid, retKind);
             EmitOutStaticFieldSync(invoke.Parameters);
         }

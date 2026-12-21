@@ -60,25 +60,42 @@ public static class IrOptimizer
 
         Dictionary<IrFunction, IrFunction> functionRemap = new(ReferenceEqualityComparer.Instance);
         List<IrFunction> optimizedFunctions = new(workingFunctions.Count);
+        bool anyFunctionRebuilt = false;
 
         foreach (IrFunction fn in workingFunctions)
         {
             (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunction(fn, maxIterations);
             optimizedFunctions.Add(optFn);
             functionRemap[fn] = optFn;
+            if (!ReferenceEquals(optFn, fn))
+                anyFunctionRebuilt = true;
             totalReport += fnReport;
         }
 
-        // Re-point cross-function TargetFunction references to the optimized IrFunction instances.
-        foreach (IrFunction fn in optimizedFunctions)
+        // Clone unchanged functions before remapping cross-function TargetFunction links so the
+        // input IrModule is never mutated in-place (preserving caller reuse and verifier rollback).
+        if (anyFunctionRebuilt)
         {
-            foreach (IrBasicBlock block in fn.BasicBlocks)
+            for (int i = 0; i < optimizedFunctions.Count; i++)
             {
-                foreach (IrInstruction instruction in block.Instructions)
+                if (ReferenceEquals(optimizedFunctions[i], workingFunctions[i]))
                 {
-                    if (instruction.TargetFunction is { } oldTarget && functionRemap.TryGetValue(oldTarget, out IrFunction? newTarget))
+                    IrFunction cloned = CloneFunction(optimizedFunctions[i]);
+                    optimizedFunctions[i] = cloned;
+                    functionRemap[workingFunctions[i]] = cloned;
+                }
+            }
+
+            foreach (IrFunction fn in optimizedFunctions)
+            {
+                foreach (IrBasicBlock block in fn.BasicBlocks)
+                {
+                    foreach (IrInstruction instruction in block.Instructions)
                     {
-                        instruction.TargetFunction = newTarget;
+                        if (instruction.TargetFunction is { } oldTarget && functionRemap.TryGetValue(oldTarget, out IrFunction? newTarget))
+                        {
+                            instruction.TargetFunction = newTarget;
+                        }
                     }
                 }
             }
@@ -125,6 +142,7 @@ public static class IrOptimizer
 
         for (int iter = 0; iter < maxIterations; iter++)
         {
+            IrFunction iterStart = current;
             IrOptimizationReport iterReport = default;
 
             (current, IrOptimizationReport peepReport) = OptimizeBlockInstructions(current);
@@ -137,7 +155,7 @@ public static class IrOptimizer
             iterReport += slotReport;
 
             total += iterReport;
-            if (!iterReport.HasChanges)
+            if (!iterReport.HasChanges && ReferenceEquals(current, iterStart))
                 break;
         }
 
@@ -152,6 +170,7 @@ public static class IrOptimizer
         int instructionsEliminated = 0;
         int conversionsRemoved = 0;
         int branchesSimplified = 0;
+        bool rewritten = false;
 
         foreach (MutableBlock block in blocks)
         {
@@ -255,7 +274,7 @@ public static class IrOptimizer
                             dst.RemoveAt(dst.Count - 1);
                             dst.Add(new IrInstruction(0, prev.Offset, OpCode.DUP) { SourceLocation = prev.SourceLocation });
                             dst.Add(prev);
-                            branchesSimplified++;
+                            rewritten = true;
                             continue;
                         }
                     }
@@ -373,6 +392,8 @@ public static class IrOptimizer
             if (dst.Count == 0)
             {
                 dst.Add(new IrInstruction(0, src[0].Offset, OpCode.NOP) { SourceLocation = src[0].LocationOrNull() });
+                if (instructionsEliminated > 0)
+                    instructionsEliminated--;
             }
 
             block.Instructions = dst;
@@ -389,7 +410,7 @@ public static class IrOptimizer
             LocalSlotsCompacted: 0,
             InitSlotsEliminated: 0);
 
-        if (!report.HasChanges)
+        if (!rewritten && !report.HasChanges)
             return (function, default);
 
         return (RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
@@ -402,8 +423,9 @@ public static class IrOptimizer
 
         int branchesSimplified = 0;
         int instructionsEliminated = 0;
+        IrFunctionDataFlow? flow = null;
 
-        // 1. Fold constant conditional branches & identical-target branches.
+        // 1. Fold constant conditional branches & identical-target branches (preserving NeoVM type faults).
         foreach (MutableBlock block in blocks)
         {
             if (block.Instructions.Count == 0)
@@ -435,12 +457,17 @@ public static class IrOptimizer
 
                 if (takenId == fallId)
                 {
-                    block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
-                    block.PrimaryTargetBlockId = takenId;
-                    block.FallThroughBlockId = null;
-                    branchesSimplified++;
-                    continue;
+                    flow ??= function.AnalyzeDataFlow();
+                    var consumed = flow.GetConsumedValues(term);
+                    if (consumed is [{ Kind: var condKind }] && IsNonFaultingBooleanKind(condKind))
+                    {
+                        block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
+                        block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                        block.PrimaryTargetBlockId = takenId;
+                        block.FallThroughBlockId = null;
+                        branchesSimplified++;
+                        continue;
+                    }
                 }
             }
             else if (IrOpStackEffect.IsRelationalBranch(op) &&
@@ -448,13 +475,19 @@ public static class IrOptimizer
                 block.FallThroughBlockId is int relFall &&
                 relTaken == relFall)
             {
-                block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP));
-                block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
-                block.PrimaryTargetBlockId = relTaken;
-                block.FallThroughBlockId = null;
-                branchesSimplified++;
-                continue;
+                flow ??= function.AnalyzeDataFlow();
+                var consumed = flow.GetConsumedValues(term);
+                if (consumed is [{ Kind: var leftKind }, { Kind: var rightKind }] &&
+                    IsNonFaultingIntegerKind(leftKind) && IsNonFaultingIntegerKind(rightKind))
+                {
+                    block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP));
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.PrimaryTargetBlockId = relTaken;
+                    block.FallThroughBlockId = null;
+                    branchesSimplified++;
+                    continue;
+                }
             }
         }
 
@@ -739,6 +772,21 @@ public static class IrOptimizer
             block.Instructions = updated;
         }
 
+        Dictionary<byte, byte> composedLocalRemap = [];
+        if (function.LocalSlotRemap is { } previousRemap)
+        {
+            foreach (var (origSlot, prevSlot) in previousRemap)
+            {
+                if (slotRemap.TryGetValue(prevSlot, out byte newSlot))
+                    composedLocalRemap[origSlot] = newSlot;
+            }
+        }
+        else
+        {
+            foreach (var (oldSlot, newSlot) in slotRemap)
+                composedLocalRemap[(byte)oldSlot] = newSlot;
+        }
+
         List<IrSlotDescriptor> remappedLocals = [];
         foreach (IrSlotDescriptor desc in function.Locals)
         {
@@ -751,7 +799,8 @@ public static class IrOptimizer
             blocks,
             hasInitSlot: !eliminateInitSlot,
             localSlotCount: newLocalCount,
-            locals: remappedLocals);
+            locals: remappedLocals,
+            localSlotRemap: composedLocalRemap);
 
         IrOptimizationReport report = new(
             UnreachableFunctionsRemoved: 0,
@@ -834,12 +883,75 @@ public static class IrOptimizer
         return result;
     }
 
+    private static bool IsNonFaultingBooleanKind(IrValueKind kind) => kind is
+        IrValueKind.Boolean or
+        IrValueKind.Integer or
+        IrValueKind.Null or
+        IrValueKind.Array or
+        IrValueKind.Struct or
+        IrValueKind.Map or
+        IrValueKind.Pointer or
+        IrValueKind.InteropInterface;
+
+    private static bool IsNonFaultingIntegerKind(IrValueKind kind) => kind is
+        IrValueKind.Integer or
+        IrValueKind.Boolean;
+
+    private static IrFunction CloneFunction(IrFunction function)
+    {
+        List<IrBasicBlock> clonedBlocks = new(function.BasicBlocks.Count);
+        foreach (IrBasicBlock block in function.BasicBlocks)
+        {
+            IrInstruction[] clonedInstructions = new IrInstruction[block.Instructions.Count];
+            for (int i = 0; i < block.Instructions.Count; i++)
+                clonedInstructions[i] = block.Instructions[i].CloneWith();
+
+            IrBasicBlock clonedBlock = new(
+                block.Id,
+                block.StartOffset,
+                block.EndOffset,
+                clonedInstructions,
+                block.IsEntryBlock)
+            {
+                IsCatchHandlerEntry = block.IsCatchHandlerEntry,
+                IsFinallyHandlerEntry = block.IsFinallyHandlerEntry,
+            };
+            foreach (IrControlFlowEdge edge in block.OutgoingEdges)
+                clonedBlock.AddEdge(edge);
+
+            clonedBlocks.Add(clonedBlock);
+        }
+
+        return new IrFunction(
+            function.Name,
+            function.Kind,
+            function.EntryOffset,
+            function.HasInitSlot,
+            function.LocalSlotCount,
+            function.ParameterSlotCount,
+            function.EntryStackDepth,
+            function.ReturnsValue,
+            function.ReturnType,
+            clonedBlocks,
+            function.Parameters,
+            function.Locals,
+            function.AbiName,
+            function.IsExported,
+            function.IsSafe)
+        {
+            SourceMethod = function.SourceMethod,
+            ReturnValueKind = function.ReturnValueKind,
+            LocalSlotRemap = function.LocalSlotRemap,
+        };
+    }
+
     private static IrFunction RebuildFunction(
         IrFunction template,
         List<MutableBlock> mutableBlocks,
         bool hasInitSlot,
         int localSlotCount,
-        IReadOnlyList<IrSlotDescriptor> locals)
+        IReadOnlyList<IrSlotDescriptor> locals,
+        IReadOnlyDictionary<byte, byte>? localSlotRemap = null)
     {
         // Assign contiguous new block IDs (0..N-1) and deterministic monotonic synthetic offsets.
         Dictionary<int, int> oldIdToNewId = [];
@@ -928,6 +1040,8 @@ public static class IrOptimizer
             template.IsSafe)
         {
             SourceMethod = template.SourceMethod,
+            ReturnValueKind = template.ReturnValueKind,
+            LocalSlotRemap = localSlotRemap ?? template.LocalSlotRemap,
         };
     }
 

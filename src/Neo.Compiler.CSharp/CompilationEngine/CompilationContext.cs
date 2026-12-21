@@ -353,6 +353,14 @@ namespace Neo.Compiler
                 FinalizeByRefAliasMethods();
                 RemoveEmptyInitialize();
                 RebuildScriptFromMethods();
+                // A method advertised as [Safe] promises wallets and dApps it is read-only and can
+                // be invoked without a signature prompt. Verify that promise before IR optimization
+                // so [Safe] enforcement does not depend on whether --optimize-ir is enabled.
+                foreach (CompilationException violation in GetSafeMethodViolations())
+                    _diagnostics.Add(violation.Diagnostic);
+            }
+            if (Success)
+            {
                 if (Options.OptimizeIr)
                 {
                     OptimizeIr();
@@ -365,21 +373,14 @@ namespace Neo.Compiler
                         "{0}",
                         DiagnosticCategory.Default,
                         DiagnosticSeverity.Error,
-                        isEnabledByDefault: true);
+                        isEnabledByDefault: true,
+                        helpLinkUri: CompilationException.GetHelpLinkUri(DiagnosticId.IrVerificationFailed));
                     Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
                     foreach (IR.IrVerificationDiagnostic irDiag in CreateIrModule().VerifyStack())
                     {
                         _diagnostics.Add(Diagnostic.Create(irRule, fallbackLoc, irDiag.ToString()));
                     }
                 }
-            }
-            if (Success)
-            {
-                // A method advertised as [Safe] promises wallets and dApps it is read-only and can
-                // be invoked without a signature prompt. Verify that promise: fail the build when a
-                // Safe method mutates contract state, so the manifest cannot ship a false guarantee.
-                foreach (CompilationException violation in GetSafeMethodViolations())
-                    _diagnostics.Add(violation.Diagnostic);
             }
             if (Success && _supportedStandards.Count > 0)
             {

@@ -87,7 +87,7 @@ internal static class IrLowerer
                 rawList.Add(new Instruction { OpCode = OpCode.RET });
             }
 
-            fn.SourceMethod.ApplyLoweredIr(rawList, fn.Locals);
+            fn.SourceMethod.ApplyLoweredIr(rawList, fn.Locals, fn.LocalSlotRemap);
             loweredByFunction[fn] = rawList;
         }
 
@@ -140,16 +140,20 @@ internal static class IrLowerer
                 continue;
             }
 
-            // Intra-function branch or ENDTRY_L: resolve via outgoing edge first, then BranchTargetOffset.
+            // Intra-function branch or ENDTRY_L: resolve via outgoing edge first (only for terminators,
+            // never for interior CALL_L / PUSHA instructions), then BranchTargetOffset.
             JumpTarget? targetLeader = null;
-            foreach (IrControlFlowEdge edge in block.OutgoingEdges)
+            if (ReferenceEquals(irIns, block.Terminator) && op is not (OpCode.CALL_L or OpCode.PUSHA))
             {
-                if (edge.Kind is IrEdgeKind.ConditionalTrue or IrEdgeKind.UnconditionalBranch or IrEdgeKind.EndTryResume &&
-                    fn.BlocksById.TryGetValue(edge.TargetBlockId, out IrBasicBlock? targetBlock) &&
-                    blockTargets.TryGetValue((fn, targetBlock.StartOffset), out JumpTarget? found))
+                foreach (IrControlFlowEdge edge in block.OutgoingEdges)
                 {
-                    targetLeader = found;
-                    break;
+                    if (edge.Kind is IrEdgeKind.ConditionalTrue or IrEdgeKind.UnconditionalBranch or IrEdgeKind.EndTryResume &&
+                        fn.BlocksById.TryGetValue(edge.TargetBlockId, out IrBasicBlock? targetBlock) &&
+                        blockTargets.TryGetValue((fn, targetBlock.StartOffset), out JumpTarget? found))
+                    {
+                        targetLeader = found;
+                        break;
+                    }
                 }
             }
 
@@ -166,6 +170,17 @@ internal static class IrLowerer
 
             raw.Target = targetLeader ?? throw new InvalidOperationException(
                 $"Unresolved jump target on {op} in IR function '{fn.Name}' at offset 0x{irIns.Offset:X4}.");
+        }
+
+        Dictionary<Instruction, MethodConvert> methodsByStartInstruction = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction fn in module.Functions)
+        {
+            if (fn.SourceMethod?.StartTarget.Instruction is { } startIns)
+                methodsByStartInstruction[startIns] = fn.SourceMethod;
+        }
+        foreach (IrFunction fn in module.Functions)
+        {
+            fn.SourceMethod?.RebuildCallees(methodsByStartInstruction);
         }
 
         context.RebuildScriptFromMethods();

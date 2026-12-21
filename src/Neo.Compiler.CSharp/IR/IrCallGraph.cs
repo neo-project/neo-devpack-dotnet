@@ -83,6 +83,7 @@ public sealed class IrCallGraph
         Dictionary<IrFunction, List<IrFunction>> addressMap = new(ReferenceEqualityComparer.Instance);
         Dictionary<IrFunction, List<IrFunction>> outgoingMap = new(ReferenceEqualityComparer.Instance);
         Dictionary<IrFunction, List<IrFunction>> callersMap = new(ReferenceEqualityComparer.Instance);
+        Dictionary<IrFunction, List<IrCallSignature?>> indirectCallsByFunction = new(ReferenceEqualityComparer.Instance);
         HashSet<IrFunction> addressTakenSet = new(ReferenceEqualityComparer.Instance);
 
         foreach (IrFunction fn in module.Functions)
@@ -91,6 +92,7 @@ public sealed class IrCallGraph
             addressMap[fn] = [];
             outgoingMap[fn] = [];
             callersMap[fn] = [];
+            indirectCallsByFunction[fn] = [];
         }
 
         foreach (IrFunction fn in module.Functions)
@@ -98,11 +100,18 @@ public sealed class IrCallGraph
             List<IrFunction> direct = directMap[fn];
             List<IrFunction> addr = addressMap[fn];
             List<IrFunction> all = outgoingMap[fn];
+            List<IrCallSignature?> indirectCalls = indirectCallsByFunction[fn];
 
             foreach (IrBasicBlock block in fn.BasicBlocks)
             {
                 foreach (IrInstruction instruction in block.Instructions)
                 {
+                    if (instruction.OpCode == OpCode.CALLA)
+                    {
+                        indirectCalls.Add(instruction.CallSignature);
+                        continue;
+                    }
+
                     if (instruction.TargetFunction is not { } target || !outgoingMap.ContainsKey(target))
                         continue;
 
@@ -134,33 +143,69 @@ public sealed class IrCallGraph
         HashSet<IrFunction> visited = new(ReferenceEqualityComparer.Instance);
         List<IrFunction> postOrder = [];
 
-        void VisitPostOrder(IrFunction current, HashSet<IrFunction> activePath)
+        void VisitPostOrder(IrFunction current)
         {
             if (!visited.Add(current))
                 return;
 
-            activePath.Add(current);
             foreach (IrFunction callee in outgoingMap[current])
             {
-                VisitPostOrder(callee, activePath);
+                VisitPostOrder(callee);
             }
-            activePath.Remove(current);
             postOrder.Add(current);
         }
 
-        HashSet<IrFunction> path = new(ReferenceEqualityComparer.Instance);
         foreach (IrFunction root in roots)
         {
-            VisitPostOrder(root, path);
+            VisitPostOrder(root);
         }
 
         List<IrFunction> reachable = module.Functions.Where(visited.Contains).ToList();
         List<IrFunction> unreachable = module.Functions.Where(f => !visited.Contains(f)).ToList();
 
+        // Conservatively account for CALLA indirect call sites targeting signature-compatible
+        // address-taken functions when computing recursion and caller relationships.
+        Dictionary<IrFunction, List<IrFunction>> effectiveCallMap = new(ReferenceEqualityComparer.Instance);
+        foreach (IrFunction fn in module.Functions)
+        {
+            List<IrFunction> edges = [.. outgoingMap[fn]];
+            List<IrCallSignature?> indirectCalls = indirectCallsByFunction[fn];
+            if (indirectCalls.Count > 0 && addressTakenSet.Count > 0)
+            {
+                bool filterToReachable = roots.Count > 0 && visited.Contains(fn);
+                foreach (IrFunction candidate in addressTakenSet)
+                {
+                    if (filterToReachable && !visited.Contains(candidate))
+                        continue;
+
+                    bool matchesAnyCalla = false;
+                    foreach (IrCallSignature? sig in indirectCalls)
+                    {
+                        if (sig is null ||
+                            (candidate.EntryStackDepth == sig.Value.ArgumentCount &&
+                             candidate.ReturnsValue == sig.Value.ReturnsValue))
+                        {
+                            matchesAnyCalla = true;
+                            break;
+                        }
+                    }
+
+                    if (!matchesAnyCalla)
+                        continue;
+
+                    if (!edges.Contains(candidate))
+                        edges.Add(candidate);
+                    if (!callersMap[candidate].Contains(fn))
+                        callersMap[candidate].Add(fn);
+                }
+            }
+            effectiveCallMap[fn] = edges;
+        }
+
         HashSet<IrFunction> recursive = new(ReferenceEqualityComparer.Instance);
         foreach (IrFunction start in module.Functions)
         {
-            if (CanReachNonEmpty(start, start, outgoingMap))
+            if (CanReachNonEmpty(start, start, effectiveCallMap))
                 recursive.Add(start);
         }
 

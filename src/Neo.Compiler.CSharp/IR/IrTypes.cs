@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Microsoft.CodeAnalysis;
 using Neo.SmartContract;
 using Neo.VM;
 using Neo.VM.Types;
@@ -50,7 +51,6 @@ public enum IrEdgeKind
     TryCatch,
     TryFinally,
     EndTryResume,
-    TailJump,
 }
 
 /// <summary>
@@ -105,6 +105,51 @@ public static class IrValueKindExtensions
         ContractParameterType.InteropInterface => IrValueKind.InteropInterface,
         _ => IrValueKind.Unknown,
     };
+
+    /// <summary>
+    /// Maps a Roslyn <see cref="ITypeSymbol"/> to a sound, non-null runtime NeoVM <see cref="IrValueKind"/>.
+    /// Reference types, <see cref="System.Nullable{T}"/>, and <c>byte[]</c> return <see cref="IrValueKind.Unknown"/>
+    /// because they may evaluate to <c>StackItem.Null</c> or <c>Buffer</c> at runtime.
+    /// </summary>
+    internal static IrValueKind FromRoslynType(ITypeSymbol? type)
+    {
+        if (type is null)
+            return IrValueKind.Unknown;
+
+        if (type.OriginalDefinition.SpecialType == SpecialType.System_Nullable_T)
+            return IrValueKind.Unknown;
+
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Boolean:
+                return IrValueKind.Boolean;
+            case SpecialType.System_SByte:
+            case SpecialType.System_Byte:
+            case SpecialType.System_Int16:
+            case SpecialType.System_UInt16:
+            case SpecialType.System_Int32:
+            case SpecialType.System_UInt32:
+            case SpecialType.System_Int64:
+            case SpecialType.System_UInt64:
+            case SpecialType.System_Char:
+                return IrValueKind.Integer;
+        }
+
+        if (type.TypeKind == TypeKind.Enum)
+            return IrValueKind.Integer;
+
+        if (type is INamedTypeSymbol named &&
+            named.Name == nameof(BigInteger) &&
+            named.ContainingNamespace?.ToDisplayString() == "System.Numerics")
+        {
+            return IrValueKind.Integer;
+        }
+
+        if (type.IsValueType && type.TypeKind == TypeKind.Struct)
+            return IrValueKind.Struct;
+
+        return IrValueKind.Unknown;
+    }
 }
 
 /// <summary>

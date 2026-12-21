@@ -40,6 +40,12 @@ public static class IrOpStackEffect
     public static bool IsRelationalBranch(OpCode opCode)
         => IsConditionalBranch(opCode) && !IsSinglePredicateBranch(opCode);
 
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="value"/> fits within NeoVM's 32-byte signed integer range.
+    /// </summary>
+    internal static bool FitsNeoVmInteger(BigInteger value)
+        => value.GetByteCount() <= 32;
+
     public static bool TryInvertConditionalBranch(OpCode opCode, out OpCode inverted)
     {
         inverted = opCode switch
@@ -422,6 +428,7 @@ public static class IrOpStackEffect
             case OpCode.ASSERT:
             case OpCode.DROP:
             case OpCode.CLEARITEMS:
+            case OpCode.REVERSEITEMS:
             case OpCode.STSFLD0:
             case OpCode.STSFLD1:
             case OpCode.STSFLD2:

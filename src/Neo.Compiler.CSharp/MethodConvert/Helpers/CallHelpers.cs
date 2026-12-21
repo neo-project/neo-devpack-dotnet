@@ -1044,7 +1044,7 @@ internal partial class MethodConvert
         int argumentCount = symbol.Parameters.Length + (NeedInstanceConstructor(symbol) ? 1 : 0);
         IR.IrValueKind retKind = symbol.ReturnsVoid
             ? IR.IrValueKind.Unknown
-            : IR.IrValueKindExtensions.FromContractParameterType(symbol.ReturnType.GetContractParameterType());
+            : IR.IrValueKindExtensions.FromRoslynType(symbol.ReturnType);
         callInstruction.IndirectCallSignature = new IR.IrCallSignature(argumentCount, !symbol.ReturnsVoid, retKind);
     }
 

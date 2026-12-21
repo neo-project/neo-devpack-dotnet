@@ -109,7 +109,7 @@ internal static class IrBuilder
                         instruction.CallSignature = new IrCallSignature(
                             callee.EntryStackDepth,
                             callee.ReturnsValue,
-                            IrValueKindExtensions.FromContractParameterType(callee.ReturnType));
+                            callee.ReturnValueKind);
                     }
                     else if (instruction.OpCode == OpCode.PUSHA &&
                         module.FunctionsByEntryOffset.TryGetValue(targetOffset, out IrFunction? pointerTarget))
@@ -124,7 +124,7 @@ internal static class IrBuilder
                         instruction.CallSignature = new IrCallSignature(
                             tailTarget.EntryStackDepth,
                             tailTarget.ReturnsValue,
-                            IrValueKindExtensions.FromContractParameterType(tailTarget.ReturnType));
+                            tailTarget.ReturnValueKind);
                     }
                 }
             }
@@ -148,7 +148,8 @@ internal static class IrBuilder
     private static string BuildFunctionBaseName(MethodConvert method, IrFunctionKind kind)
     {
         string typeName = method.Symbol.ContainingType?.Name ?? "<global>";
-        string paramList = string.Join(",", method.Symbol.Parameters.Select(static p => p.Type.Name));
+        string paramList = string.Join(",", method.Symbol.Parameters.Select(
+            static p => p.Type.ToDisplayString(SymbolDisplayFormat.MinimallyQualifiedFormat)));
         string core = $"{typeName}.{method.Symbol.Name}({paramList})";
         return kind switch
         {
@@ -159,6 +160,10 @@ internal static class IrBuilder
         };
     }
 
+    private static bool IsAllocatingExternConstructor(IMethodSymbol symbol)
+        => symbol.MethodKind == MethodKind.Constructor
+            && (symbol.IsExtern || symbol.ContainingType.DeclaringSyntaxReferences.IsEmpty);
+
     private static IrFunction BuildFunction(
         CompilationContext context,
         MethodConvert method,
@@ -168,10 +173,11 @@ internal static class IrBuilder
     {
         IReadOnlyList<Instruction> rawInstructions = method.Instructions;
         int entryOffset = rawInstructions[0].Offset;
+        bool isAllocatingExternCtor = IsAllocatingExternConstructor(method.Symbol);
 
         bool hasInitSlot = false;
         int localSlotCount = 0;
-        int parameterSlotCount = kind == IrFunctionKind.AbiForwarder
+        int parameterSlotCount = kind == IrFunctionKind.AbiForwarder || isAllocatingExternCtor
             ? method.Symbol.Parameters.Length
             : method.Symbol.Parameters.Length + (context.NeedInstanceConstructor(method.Symbol) ? 1 : 0);
 
@@ -187,10 +193,15 @@ internal static class IrBuilder
         }
 
         int entryStackDepth = parameterSlotCount;
-        bool returnsValue = !method.Symbol.ReturnsVoid;
-        ContractParameterType returnType = method.Symbol.ReturnsVoid
-            ? ContractParameterType.Void
-            : method.Symbol.ReturnType.GetContractParameterType();
+        bool returnsValue = isAllocatingExternCtor || !method.Symbol.ReturnsVoid;
+        ContractParameterType returnType = isAllocatingExternCtor
+            ? method.Symbol.ContainingType.GetContractParameterType()
+            : method.Symbol.ReturnsVoid
+                ? ContractParameterType.Void
+                : method.Symbol.ReturnType.GetContractParameterType();
+        IrValueKind returnValueKind = isAllocatingExternCtor || method.Symbol.ReturnsVoid
+            ? IrValueKind.Unknown
+            : IrValueKindExtensions.FromRoslynType(method.Symbol.ReturnType);
 
         List<IrInstruction> irInstructions = new(rawInstructions.Count);
         HashSet<int> functionOffsets = new(rawInstructions.Count);
@@ -272,6 +283,7 @@ internal static class IrBuilder
             exported?.Safe ?? false)
         {
             SourceMethod = method,
+            ReturnValueKind = returnValueKind,
         };
     }
 
@@ -327,7 +339,7 @@ internal static class IrBuilder
     {
         List<IrSlotDescriptor> list = [];
         byte nextIndex = 0;
-        if (kind != IrFunctionKind.AbiForwarder && context.NeedInstanceConstructor(method.Symbol))
+        if (kind != IrFunctionKind.AbiForwarder && !IsAllocatingExternConstructor(method.Symbol) && context.NeedInstanceConstructor(method.Symbol))
         {
             list.Add(new IrSlotDescriptor("this", nextIndex++, ContractParameterType.Any));
         }
@@ -393,7 +405,11 @@ internal static class IrBuilder
             if (ApplicationEngine.Services.TryGetValue(hash, out InteropDescriptor? descriptor))
             {
                 Type retType = descriptor.Handler.ReturnType;
-                bool returnsValue = retType != typeof(void);
+                // System.Contract.Call and System.Runtime.LoadScript have void C# handlers because
+                // they load a child ExecutionContext that leaves the return value on the caller stack.
+                bool returnsValue = retType != typeof(void)
+                    || hash == ApplicationEngine.System_Contract_Call.Hash
+                    || hash == ApplicationEngine.System_Runtime_LoadScript.Hash;
                 IrValueKind returnKind = MapClrReturnTypeToValueKind(retType);
                 return (new IrCallSignature(descriptor.Parameters.Count, returnsValue, returnKind), descriptor.Name);
             }
@@ -427,8 +443,8 @@ internal static class IrBuilder
             clrType == typeof(uint) || clrType == typeof(ulong) || clrType == typeof(byte) ||
             clrType == typeof(sbyte) || clrType == typeof(short) || clrType == typeof(ushort))
             return IrValueKind.Integer;
-        if (clrType == typeof(byte[]) || clrType == typeof(string) || clrType == typeof(UInt160) || clrType == typeof(UInt256))
-            return IrValueKind.ByteString;
+        // Reference types (byte[], string, UInt160, UInt256, etc.) may return null (StackItem.Null)
+        // or Buffer at runtime, so leave them as Unknown to avoid unsound optimization.
         return IrValueKind.Unknown;
     }
 }

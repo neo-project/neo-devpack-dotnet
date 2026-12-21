@@ -63,8 +63,10 @@ public sealed class IrFunction
 
         foreach (IrBasicBlock block in basicBlocks)
         {
-            _blocksById[block.Id] = block;
-            _blocksByStartOffset[block.StartOffset] = block;
+            if (!_blocksById.TryAdd(block.Id, block))
+                throw new ArgumentException($"Duplicate basic block id {block.Id} in function '{name}'.", nameof(basicBlocks));
+            if (!_blocksByStartOffset.TryAdd(block.StartOffset, block))
+                throw new ArgumentException($"Duplicate basic block start offset 0x{block.StartOffset:X4} in function '{name}'.", nameof(basicBlocks));
         }
 
         foreach (IrBasicBlock block in basicBlocks)
@@ -103,6 +105,8 @@ public sealed class IrFunction
     public IrBasicBlock EntryBlock => BasicBlocks[0];
 
     internal MethodConvert? SourceMethod { get; init; }
+    internal IrValueKind ReturnValueKind { get; init; } = IrValueKind.Unknown;
+    internal IReadOnlyDictionary<byte, byte>? LocalSlotRemap { get; init; }
 
     /// <summary>
     /// Computes Stack-SSA value definitions, uses, and NeoVM value types across all reachable blocks of this function.
