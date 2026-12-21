@@ -19,6 +19,7 @@ using Neo.VM.Types;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 
@@ -1322,6 +1323,376 @@ public class UnitTest_NeoIr
             .Any(static d => d.Message.Contains("Unrecognized NeoVM opcode", StringComparison.Ordinal)));
 
         StringAssert.EndsWith(CompilationException.GetHelpLinkUri(DiagnosticId.IrVerificationFailed), "docs/diagnostics/catalog.md#nc5002");
+    }
+
+    [TestMethod]
+    public void FromRoslynTypeDistinguishesMetadataStructsReadOnlySpanAndNativeInts()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using Neo.SmartContract.Framework.Native;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public struct LocalPair
+            {
+                public int A;
+                public int B;
+            }
+
+            [ContractPermission(Permission.Any, "declaredOnly")]
+            public class MetadataStructAndTokenContract : SmartContract
+            {
+                private static int s_base = 10;
+
+                private static ContractManifest EmptyManifest() => default;
+                private static ReadOnlySpan<byte> LongSpan() => "012345678901234567890123456789012"u8;
+                private static nint NativeSigned(int x) => (nint)(x + s_base);
+                private static nuint NativeUnsigned(uint x) => (nuint)x;
+                private static LocalPair MakePair(int x) => new LocalPair { A = x, B = x + 1 };
+
+                // Dead helper calling ContractManagement.Destroy: token and derived permission must be pruned by --optimize-ir.
+                private static void DeadDestroy() => ContractManagement.Destroy();
+
+                public static bool CheckDefaultMetadataStructIsNull()
+                {
+                    object boxed = EmptyManifest();
+                    return boxed is null;
+                }
+
+                public static int CheckNativeIntAndLocalStruct(int x)
+                {
+                    nint s = NativeSigned(x);
+                    nuint u = NativeUnsigned((uint)x);
+                    LocalPair p = MakePair((int)s);
+                    ReadOnlySpan<byte> span = LongSpan();
+                    return p.A + p.B + (int)u + span.Length;
+                }
+
+                public static BigInteger LiveBalance(UInt160 account) => GAS.BalanceOf(account);
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        options.NoInline = true;
+        options.VerifyIr = true;
+        options.OptimizeIr = true;
+
+        var context = TestHelper.CompileSingleContract(Source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        IrModule module = context.CreateIrModule();
+        Assert.AreEqual(0, module.VerifyStack().Count);
+
+        // Verify sound ReturnValueKind classification on direct calls in the IR.
+        IrFunction checkStructFn = module.Functions.Single(static f => f.AbiName == "checkNativeIntAndLocalStruct");
+        IrInstruction callNativeSigned = checkStructFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".NativeSigned(", StringComparison.Ordinal) == true);
+        IrInstruction callNativeUnsigned = checkStructFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".NativeUnsigned(", StringComparison.Ordinal) == true);
+        IrInstruction callLongSpan = checkStructFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".LongSpan(", StringComparison.Ordinal) == true);
+        IrInstruction callMakePair = checkStructFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".MakePair(", StringComparison.Ordinal) == true);
+
+        Assert.AreEqual(IrValueKind.Integer, callNativeSigned.CallSignature!.Value.ReturnValueKind);
+        Assert.AreEqual(IrValueKind.Integer, callNativeUnsigned.CallSignature!.Value.ReturnValueKind);
+        Assert.AreEqual(IrValueKind.Unknown, callLongSpan.CallSignature!.Value.ReturnValueKind);
+        Assert.AreEqual(IrValueKind.Struct, callMakePair.CallSignature!.Value.ReturnValueKind);
+
+        IrFunction checkManifestFn = module.Functions.Single(static f => f.AbiName == "checkDefaultMetadataStructIsNull");
+        IrInstruction callEmptyManifest = checkManifestFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".EmptyManifest(", StringComparison.Ordinal) == true);
+        Assert.AreEqual(IrValueKind.Unknown, callEmptyManifest.CallSignature!.Value.ReturnValueKind);
+        IrFunctionDataFlow manifestFlow = checkManifestFn.AnalyzeDataFlow();
+        Assert.AreEqual(IrValueKind.Unknown, manifestFlow.GetProducedValues(callEmptyManifest)[0].Kind,
+            "Framework struct return must remain Unknown in DataFlow so ISNULL cannot constant-fold to false.");
+
+        // Standalone OptimizeFunction on a static-field-reading function must preserve optimizations without static-slot false rollback.
+        IrFunction nativeSignedFn = module.Functions.Single(static f => f.Name.Contains(".NativeSigned(", StringComparison.Ordinal));
+        (IrFunction standaloneOpt, _) = IrOptimizer.OptimizeFunction(nativeSignedFn);
+        Assert.AreEqual(0, IrStackVerifier.Verify(standaloneOpt, module.StaticSlotCount).Count);
+
+        // DeadDestroy's ContractManagement.destroy token and derived permission must be removed,
+        // while GAS.balanceOf token and declared [ContractPermission] remain intact.
+        var (nef, manifest, _) = context.CreateResults();
+        Assert.IsFalse(nef.Tokens.Any(static t => t.Method == "destroy"), "Dead helper MethodToken should be pruned under --optimize-ir.");
+        Assert.IsTrue(nef.Tokens.Any(static t => t.Method == "balanceOf"), "Live helper MethodToken must remain after compaction.");
+        Assert.IsFalse(manifest.Permissions.Any(static p => p.Methods.Contains("destroy")), "Derived permission for pruned token should be removed.");
+        Assert.IsTrue(manifest.Permissions.Any(static p => p.Methods.Contains("declaredOnly")), "Declared [ContractPermission] must be preserved.");
+        Assert.IsTrue(manifest.Permissions.Any(static p => p.Methods.Contains("balanceOf")), "Live token permission must be preserved.");
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<MetadataStructProxy>(nef, manifest);
+        Assert.IsNotNull(contract.CheckDefaultMetadataStructIsNull());
+        // s = 3 + 10 = 13, u = 3, p = (13, 14), span.Length = 33 -> 13 + 14 + 3 + 33 = 63
+        Assert.AreEqual(new BigInteger(63), contract.CheckNativeIntAndLocalStruct(3));
+    }
+
+    [TestMethod]
+    public void IrTypesOpStackEffectDataFlowVerifierAndOptimizerBroadCoverage()
+    {
+        // 1. IrValueKindExtensions & IrStackValue helpers
+        foreach (ContractParameterType cpt in new[]
+        {
+            ContractParameterType.Boolean, ContractParameterType.Integer, ContractParameterType.ByteArray,
+            ContractParameterType.String, ContractParameterType.Hash160, ContractParameterType.Hash256,
+            ContractParameterType.PublicKey, ContractParameterType.Signature, ContractParameterType.Array,
+            ContractParameterType.Map, ContractParameterType.InteropInterface, ContractParameterType.Any
+        })
+        {
+            _ = IrValueKindExtensions.FromContractParameterType(cpt);
+        }
+        foreach (StackItemType sit in new[]
+        {
+            StackItemType.Boolean, StackItemType.Integer, StackItemType.ByteString, StackItemType.Buffer,
+            StackItemType.Array, StackItemType.Struct, StackItemType.Map, StackItemType.Pointer,
+            StackItemType.InteropInterface, StackItemType.Any
+        })
+        {
+            _ = IrValueKindExtensions.FromStackItemType(sit);
+        }
+        Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromRoslynType(null));
+        Assert.IsTrue(new IrStackValue(1, IrValueKind.Null).TryGetTruthiness(out bool nullTruth) && !nullTruth);
+        Assert.IsTrue(new IrStackValue(2, IrValueKind.Integer, IntConstant: 7).TryGetTruthiness(out bool intTruth) && intTruth);
+        Assert.IsTrue(new IrStackValue(3, IrValueKind.Boolean, BoolConstant: true).TryGetTruthiness(out bool boolTruth) && boolTruth);
+        Assert.IsFalse(new IrStackValue(4, IrValueKind.Unknown).TryGetTruthiness(out _));
+        StringAssert.Contains(new IrStackValue(5, IrValueKind.Boolean, BoolConstant: false).ToString(), "(false)");
+        StringAssert.Contains(new IrStackValue(6, IrValueKind.Integer, IntConstant: 42).ToString(), "(42)");
+
+        // 2. IrOpStackEffect push integer widths, branch inversions, and slot encodings
+        BigInteger[] sampleInts =
+        [
+            -1, 0, 5, 16, 100, -100, 1000, -1000, 100_000, -100_000,
+            1L << 40, -(1L << 40), BigInteger.One << 100, -(BigInteger.One << 100),
+            BigInteger.One << 200, -(BigInteger.One << 200)
+        ];
+        foreach (BigInteger sample in sampleInts)
+        {
+            Assert.IsTrue(IrOpStackEffect.TryEncodePushInteger(sample, out OpCode pushOp, out ReadOnlyMemory<byte> operand));
+            Assert.IsTrue(IrOpStackEffect.TryDecodePushInteger(pushOp, operand.Span, out BigInteger decoded));
+            Assert.AreEqual(sample, decoded);
+        }
+        Assert.IsFalse(IrOpStackEffect.TryEncodePushInteger(BigInteger.One << 260, out _, out _));
+
+        foreach (OpCode branchOp in new[]
+        {
+            OpCode.JMPIF, OpCode.JMPIF_L, OpCode.JMPIFNOT, OpCode.JMPIFNOT_L,
+            OpCode.JMPEQ, OpCode.JMPEQ_L, OpCode.JMPNE, OpCode.JMPNE_L,
+            OpCode.JMPGT, OpCode.JMPGT_L, OpCode.JMPGE, OpCode.JMPGE_L,
+            OpCode.JMPLT, OpCode.JMPLT_L, OpCode.JMPLE, OpCode.JMPLE_L
+        })
+        {
+            Assert.IsTrue(IrOpStackEffect.TryInvertConditionalBranch(branchOp, out OpCode inv));
+            Assert.IsTrue(IrOpStackEffect.TryInvertConditionalBranch(inv, out OpCode back));
+            Assert.AreEqual(branchOp, back);
+        }
+        Assert.IsFalse(IrOpStackEffect.TryInvertConditionalBranch(OpCode.JMP, out _));
+
+        foreach (IrSlotKind kind in new[] { IrSlotKind.Local, IrSlotKind.Argument, IrSlotKind.Static })
+        {
+            foreach (bool isStore in new[] { false, true })
+            {
+                foreach (byte slot in new byte[] { 0, 6, 9 })
+                {
+                    (OpCode slotOp, ReadOnlyMemory<byte> slotOperand) = IrOpStackEffect.EncodeSlotAccess(kind, isStore, slot);
+                    Assert.IsTrue(IrOpStackEffect.TryDecodeSlotAccess(slotOp, slotOperand.Span, out var dk, out bool ds, out int di));
+                    Assert.AreEqual(kind, dk);
+                    Assert.AreEqual(isStore, ds);
+                    Assert.AreEqual(slot, di);
+                }
+            }
+        }
+        foreach (OpCode staticOp in new[] { OpCode.MEMCPY, OpCode.SETITEM, OpCode.SUBSTR, OpCode.REVERSEITEMS, OpCode.CLEAR })
+            Assert.IsTrue(IrOpStackEffect.TryGetStaticEffect(staticOp, out _));
+
+        // 3. IrDataFlow full stack permutation, arithmetic, comparison, buffer, and dynamic clear coverage
+        var dfBlock = new IrBasicBlock(0, 0, 80,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 2, 0 }),
+            new IrInstruction(1, 3, OpCode.PUSH1),
+            new IrInstruction(2, 4, OpCode.PUSH2),
+            new IrInstruction(3, 5, OpCode.PUSH3),
+            new IrInstruction(4, 6, OpCode.PUSH4),
+            new IrInstruction(5, 7, OpCode.OVER),
+            new IrInstruction(6, 8, OpCode.SWAP),
+            new IrInstruction(7, 9, OpCode.TUCK),
+            new IrInstruction(8, 10, OpCode.NIP),
+            new IrInstruction(9, 11, OpCode.ROT),
+            new IrInstruction(10, 12, OpCode.REVERSE3),
+            new IrInstruction(11, 13, OpCode.REVERSE4),
+            new IrInstruction(12, 14, OpCode.PUSH0),
+            new IrInstruction(13, 15, OpCode.PICK),
+            new IrInstruction(14, 16, OpCode.INC),
+            new IrInstruction(15, 17, OpCode.DEC),
+            new IrInstruction(16, 18, OpCode.NEGATE),
+            new IrInstruction(17, 19, OpCode.ABS),
+            new IrInstruction(18, 20, OpCode.SIGN),
+            new IrInstruction(19, 21, OpCode.INVERT),
+            new IrInstruction(20, 22, OpCode.PUSH5),
+            new IrInstruction(21, 23, OpCode.SUB),
+            new IrInstruction(22, 24, OpCode.PUSH2),
+            new IrInstruction(23, 25, OpCode.MUL),
+            new IrInstruction(24, 26, OpCode.PUSH3),
+            new IrInstruction(25, 27, OpCode.AND),
+            new IrInstruction(26, 28, OpCode.PUSH1),
+            new IrInstruction(27, 29, OpCode.OR),
+            new IrInstruction(28, 30, OpCode.PUSH1),
+            new IrInstruction(29, 31, OpCode.XOR),
+            new IrInstruction(30, 32, OpCode.NZ),
+            new IrInstruction(31, 33, OpCode.NOT),
+            new IrInstruction(32, 34, OpCode.PUSHT),
+            new IrInstruction(33, 35, OpCode.BOOLAND),
+            new IrInstruction(34, 36, OpCode.PUSHF),
+            new IrInstruction(35, 37, OpCode.BOOLOR),
+            new IrInstruction(36, 38, OpCode.DROP),
+            new IrInstruction(37, 39, OpCode.PUSH1),
+            new IrInstruction(38, 40, OpCode.NEWBUFFER),
+            new IrInstruction(39, 41, OpCode.PUSH1),
+            new IrInstruction(40, 42, OpCode.NEWBUFFER),
+            new IrInstruction(41, 43, OpCode.CAT),
+            new IrInstruction(42, 44, OpCode.ISNULL),
+            new IrInstruction(43, 45, OpCode.DROP),
+            new IrInstruction(44, 46, OpCode.NEWSTRUCT0),
+            new IrInstruction(45, 47, OpCode.NEWMAP),
+            new IrInstruction(46, 48, OpCode.NEWARRAY0),
+            new IrInstruction(47, 49, OpCode.PUSHNULL),
+            new IrInstruction(48, 50, OpCode.ISNULL),
+            new IrInstruction(49, 51, OpCode.CLEAR),
+            new IrInstruction(50, 52, OpCode.RET),
+        ], isEntryBlock: true);
+        var dfFunc = new IrFunction("Coverage.DataFlow()", IrFunctionKind.Ordinary, 0, true, 2, 0, 0, false, ContractParameterType.Void, [dfBlock]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(dfFunc).Count);
+        IrFunctionDataFlow df = dfFunc.AnalyzeDataFlow();
+        Assert.IsTrue(df.GetProducedValues(dfBlock.Instructions[48])[0].BoolConstant == true);
+        Assert.IsTrue(df.GetProducedValues(dfBlock.Instructions[42])[0].BoolConstant == false);
+
+        // 4. IrOptimizer peephole & CFG coverage: SWAP;SWAP, DUP;DROP, OVER;DROP, STLOC;LDLOC, unary/binary folding,
+        //    identical-target proven-Boolean JMPIF & proven-Integer JMPLT, trampoline threading, all-NOP block, hot slot >= 7.
+        var optB0 = new IrBasicBlock(0, 0, 50,
+        [
+            new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 8, 0 }),
+            new IrInstruction(1, 3, OpCode.PUSH1),
+            new IrInstruction(2, 4, OpCode.PUSH2),
+            new IrInstruction(3, 5, OpCode.SWAP),
+            new IrInstruction(4, 6, OpCode.SWAP),
+            new IrInstruction(5, 7, OpCode.DUP),
+            new IrInstruction(6, 8, OpCode.DROP),
+            new IrInstruction(7, 9, OpCode.OVER),
+            new IrInstruction(8, 10, OpCode.DROP),
+            new IrInstruction(9, 11, OpCode.SUB),
+            new IrInstruction(10, 12, OpCode.ABS),
+            new IrInstruction(11, 13, OpCode.NEGATE),
+            new IrInstruction(12, 14, OpCode.SIGN),
+            new IrInstruction(13, 15, OpCode.INVERT),
+            new IrInstruction(14, 16, OpCode.INC),
+            new IrInstruction(15, 17, OpCode.DEC),
+            new IrInstruction(16, 18, OpCode.NZ),
+            new IrInstruction(17, 19, OpCode.NOT),
+            new IrInstruction(18, 20, OpCode.STLOC, new byte[] { 7 }),
+            new IrInstruction(19, 22, OpCode.LDLOC, new byte[] { 7 }),
+            new IrInstruction(20, 24, OpCode.LDLOC, new byte[] { 7 }),
+            new IrInstruction(21, 26, OpCode.DROP),
+            new IrInstruction(22, 27, OpCode.JMPIF, branchTargetOffset: 30),
+        ], isEntryBlock: true);
+        var optB1 = new IrBasicBlock(1, 30, 31,
+        [
+            new IrInstruction(23, 30, OpCode.NOP),
+            new IrInstruction(24, 31, OpCode.NOP),
+        ]);
+        var optB2 = new IrBasicBlock(2, 32, 34,
+        [
+            new IrInstruction(25, 32, OpCode.PUSH1),
+            new IrInstruction(26, 33, OpCode.PUSH2),
+            new IrInstruction(27, 34, OpCode.JMPLT, branchTargetOffset: 40),
+        ]);
+        var optB3Tramp = new IrBasicBlock(3, 36, 36, [new IrInstruction(28, 36, OpCode.JMP, branchTargetOffset: 40)]);
+        var optB4End = new IrBasicBlock(4, 40, 41, [new IrInstruction(29, 40, OpCode.LDLOC, new byte[] { 7 }), new IrInstruction(30, 42, OpCode.RET)]);
+        optB0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalTrue));
+        optB0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        optB1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.FallThrough));
+        optB2.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.ConditionalTrue));
+        optB2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalFalse));
+        optB3Tramp.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.UnconditionalBranch));
+
+        var optFunc = new IrFunction("Coverage.Optimizer()", IrFunctionKind.Ordinary, 0, true, 8, 0, 0, true, ContractParameterType.Boolean, [optB0, optB1, optB2, optB3Tramp, optB4End]);
+        Assert.AreEqual(0, IrStackVerifier.Verify(optFunc).Count);
+        (IrFunction optResult, IrOptimizationReport optReport) = IrOptimizer.OptimizeFunction(optFunc);
+        Assert.IsTrue(optReport.HasChanges);
+        Assert.IsLessThan(8, optResult.LocalSlotCount);
+        Assert.AreEqual(0, IrStackVerifier.Verify(optResult).Count);
+
+        // 5. IrStackVerifier permutation/arithmetic underflows & ActiveFinallyIds mismatch
+        foreach (OpCode uOp in new[] { OpCode.TUCK, OpCode.NIP, OpCode.ROT, OpCode.REVERSE3, OpCode.REVERSE4, OpCode.INC, OpCode.DEC, OpCode.NEGATE, OpCode.ADD, OpCode.SUB, OpCode.PICK })
+        {
+            var ub = new IrBasicBlock(0, 0, 1, [new IrInstruction(0, 0, uOp), new IrInstruction(1, 1, OpCode.RET)], isEntryBlock: true);
+            var uf = new IrFunction($"Broken.U_{uOp}()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [ub]);
+            Assert.IsTrue(IrStackVerifier.Verify(uf).Any(d => d.OpCode == uOp && d.Message.Contains("underflow", StringComparison.Ordinal)));
+        }
+
+        // ActiveFinallyIds mismatch at join block
+        var fJoin0 = new IrBasicBlock(0, 0, 1, [new IrInstruction(0, 0, OpCode.PUSHT), new IrInstruction(1, 1, OpCode.JMPIF, branchTargetOffset: 5)], isEntryBlock: true);
+        var fJoin1 = new IrBasicBlock(1, 3, 3, [new IrInstruction(2, 3, OpCode.TRY, branchTargetOffset: null, secondaryBranchTargetOffset: 9)]);
+        var fJoin2 = new IrBasicBlock(2, 5, 5, [new IrInstruction(3, 5, OpCode.RET)]);
+        var fJoinFin = new IrBasicBlock(3, 9, 9, [new IrInstruction(4, 9, OpCode.ENDFINALLY)]);
+        fJoin0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        fJoin0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        fJoin1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.FallThrough));
+        fJoin1.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.TryFinally));
+        var fJoinFunc = new IrFunction("Broken.FinallyStackJoin()", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [fJoin0, fJoin1, fJoin2, fJoinFin]);
+        Assert.IsTrue(IrStackVerifier.Verify(fJoinFunc).Any(static d => d.Message.Contains("Inconsistent active exception-handler stack", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void CliIrVerifyAndOptimizeFlagsEmitVerifiedIrArtifact()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"neo-ir-cli-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string sourcePath = Path.Combine(tempDir, "CliIrSample.cs");
+            File.WriteAllText(sourcePath, """
+                using Neo.SmartContract.Framework;
+
+                public class CliIrSample : SmartContract
+                {
+                    private static int Unused(int v) => v * 7;
+                    public static int AddOne(int x) => x + (0 + 1);
+                }
+                """);
+
+            int exitCode = Program.Main(["--ir", "--verify-ir", "--optimize-ir", "-o", tempDir, sourcePath]);
+            Assert.AreEqual(0, exitCode);
+
+            string irPath = Path.Combine(tempDir, "CliIrSample.ir.txt");
+            Assert.IsTrue(File.Exists(irPath), $"Expected IR dump at '{irPath}'.");
+            string irText = File.ReadAllText(irPath);
+            StringAssert.Contains(irText, "module CliIrSample");
+            Assert.IsFalse(irText.Contains("Unused(", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    public abstract class MetadataStructProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("checkDefaultMetadataStructIsNull")]
+        public abstract bool? CheckDefaultMetadataStructIsNull();
+
+        [DisplayName("checkNativeIntAndLocalStruct")]
+        public abstract BigInteger? CheckNativeIntAndLocalStruct(BigInteger x);
     }
 
     public abstract class SoundnessProxy(SmartContractInitialize initialize)

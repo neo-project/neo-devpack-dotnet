@@ -64,7 +64,7 @@ public static class IrOptimizer
 
         foreach (IrFunction fn in workingFunctions)
         {
-            (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunction(fn, maxIterations);
+            (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunctionCore(fn, maxIterations);
             optimizedFunctions.Add(optFn);
             functionRemap[fn] = optFn;
             if (!ReferenceEquals(optFn, fn))
@@ -137,6 +137,22 @@ public static class IrOptimizer
     public static (IrFunction Function, IrOptimizationReport Report) OptimizeFunction(IrFunction function, int maxIterations = 4)
     {
         ArgumentNullException.ThrowIfNull(function);
+        if (maxIterations < 1)
+            maxIterations = 1;
+
+        (IrFunction optimized, IrOptimizationReport report) = OptimizeFunctionCore(function, maxIterations);
+        if (!ReferenceEquals(optimized, function))
+        {
+            int baselineStaticSlots = InferBaselineStaticSlotCount(function);
+            if (IrStackVerifier.Verify(optimized, baselineStaticSlots).Count > 0)
+                return (function, default);
+        }
+
+        return (optimized, report);
+    }
+
+    private static (IrFunction Function, IrOptimizationReport Report) OptimizeFunctionCore(IrFunction function, int maxIterations)
+    {
         IrFunction current = function;
         IrOptimizationReport total = default;
 
@@ -160,6 +176,27 @@ public static class IrOptimizer
         }
 
         return (current, total);
+    }
+
+    private static int InferBaselineStaticSlotCount(IrFunction function)
+    {
+        int count = 0;
+        foreach (IrBasicBlock block in function.BasicBlocks)
+        {
+            foreach (IrInstruction instruction in block.Instructions)
+            {
+                if (instruction.OpCode == OpCode.INITSSLOT && instruction.Operand.Length >= 1)
+                {
+                    count = Math.Max(count, instruction.Operand.Span[0]);
+                }
+                else if (IrOpStackEffect.TryDecodeSlotAccess(instruction.OpCode, instruction.Operand.Span, out var kind, out _, out int slot) &&
+                    kind == IrSlotKind.Static && slot >= 0)
+                {
+                    count = Math.Max(count, slot + 1);
+                }
+            }
+        }
+        return count;
     }
 
     private static (IrFunction Function, IrOptimizationReport Report) OptimizeBlockInstructions(IrFunction function)

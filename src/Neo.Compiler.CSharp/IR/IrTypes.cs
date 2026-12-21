@@ -13,6 +13,7 @@ using Microsoft.CodeAnalysis;
 using Neo.SmartContract;
 using Neo.VM;
 using Neo.VM.Types;
+using System;
 using System.Numerics;
 
 namespace Neo.Compiler.IR;
@@ -131,6 +132,8 @@ public static class IrValueKindExtensions
             case SpecialType.System_UInt32:
             case SpecialType.System_Int64:
             case SpecialType.System_UInt64:
+            case SpecialType.System_IntPtr:
+            case SpecialType.System_UIntPtr:
             case SpecialType.System_Char:
                 return IrValueKind.Integer;
         }
@@ -145,8 +148,12 @@ public static class IrValueKindExtensions
             return IrValueKind.Integer;
         }
 
-        if (type.IsValueType && type.TypeKind == TypeKind.Struct)
+        if (type.IsTupleType ||
+            (type.IsStructArray() &&
+             !string.Equals(type.ContainingAssembly?.Name, "Neo.SmartContract.Framework", StringComparison.Ordinal)))
+        {
             return IrValueKind.Struct;
+        }
 
         return IrValueKind.Unknown;
     }

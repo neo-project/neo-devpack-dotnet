@@ -183,6 +183,7 @@ internal static class IrLowerer
             fn.SourceMethod?.RebuildCallees(methodsByStartInstruction);
         }
 
+        context.CompactMethodTokensAndPermissions();
         context.RebuildScriptFromMethods();
     }
 

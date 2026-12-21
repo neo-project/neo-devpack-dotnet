@@ -416,7 +416,7 @@ public static class IrDataFlow
                 builder[index] = IrValueKind.Unknown;
             }
         }
-        return builder is null ? slots : builder.MoveToImmutable();
+        return builder is null ? slots : builder.ToImmutable();
     }
 
     private static ImmutableArray<IrValueKind> UnknownArray(int count)

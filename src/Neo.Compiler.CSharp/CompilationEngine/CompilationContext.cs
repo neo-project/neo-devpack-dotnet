@@ -52,7 +52,7 @@ namespace Neo.Compiler
         private readonly HashSet<string> _supportedStandards = new();
         private readonly System.Collections.Generic.List<AbiMethod> _methodsExported = new();
         private readonly System.Collections.Generic.List<AbiEvent> _eventsExported = new();
-        private readonly PermissionBuilder _permissions = new();
+        private PermissionBuilder _permissions = new();
         private readonly System.Collections.Generic.List<(string Contract, string[] Methods)> _declaredPermissions = new();
         private readonly HashSet<string> _trusts = new();
         private readonly JObject _manifestExtra = new();
@@ -280,6 +280,56 @@ namespace Neo.Compiler
                 if (!survivingMethods.Contains(_methodsForward[i]))
                     _methodsForward.RemoveAt(i);
             }
+        }
+
+        internal void CompactMethodTokensAndPermissions()
+        {
+            if (_methodTokens.Count == 0)
+                return;
+
+            HashSet<ushort> usedTokenIndices = new();
+            foreach (Instruction instruction in GetInstructions())
+            {
+                if (instruction.OpCode == VM.OpCode.CALLT && instruction.Operand is { Length: 2 })
+                {
+                    ushort tokenIndex = BitConverter.ToUInt16(instruction.Operand, 0);
+                    if (tokenIndex < _methodTokens.Count)
+                        usedTokenIndices.Add(tokenIndex);
+                }
+            }
+
+            if (usedTokenIndices.Count == _methodTokens.Count)
+                return;
+
+            Dictionary<ushort, ushort> tokenRemap = new(usedTokenIndices.Count);
+            System.Collections.Generic.List<MethodToken> survivingTokens = new(usedTokenIndices.Count);
+            for (int i = 0; i < _methodTokens.Count; i++)
+            {
+                if (!usedTokenIndices.Contains((ushort)i))
+                    continue;
+
+                tokenRemap[(ushort)i] = (ushort)survivingTokens.Count;
+                survivingTokens.Add(_methodTokens[i]);
+            }
+
+            foreach (Instruction instruction in GetInstructions())
+            {
+                if (instruction.OpCode == VM.OpCode.CALLT && instruction.Operand is { Length: 2 })
+                {
+                    ushort oldIndex = BitConverter.ToUInt16(instruction.Operand, 0);
+                    if (tokenRemap.TryGetValue(oldIndex, out ushort newIndex))
+                        instruction.Operand = BitConverter.GetBytes(newIndex);
+                }
+            }
+
+            _methodTokens.Clear();
+            _methodTokens.AddRange(survivingTokens);
+
+            _permissions = new PermissionBuilder();
+            foreach (var (contract, methods) in _declaredPermissions)
+                _permissions.Add(contract, methods);
+            foreach (MethodToken token in _methodTokens)
+                _permissions.Add(token.Hash.ToString(), token.Method);
         }
 
         internal void RebuildScriptFromMethods()
