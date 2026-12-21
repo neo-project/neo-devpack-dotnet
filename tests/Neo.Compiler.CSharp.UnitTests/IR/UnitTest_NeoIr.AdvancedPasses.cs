@@ -789,7 +789,8 @@ public partial class UnitTest_NeoIr
     [TestMethod]
     public void RewriteOnlyReportOutlinerDebugInfoSuffixTrieAndVirtualDevirtWork()
     {
-        // 1. Rewrite-only optimization (`x != null`: PUSHNULL; NOTEQUAL -> ISNULL; NOT) sets HasChanges == true.
+        // 1. Unknown `x != null` must retain PUSHNULL; NOTEQUAL (an oversized ByteString left operand faults on NeoVM),
+        //    while proven non-ByteString `NEWSTRUCT0; PUSHNULL; NOTEQUAL` rewrites to ISNULL; NOT with HasChanges == true.
         const string rewriteSource = """
             using Neo.SmartContract.Framework;
 
@@ -803,9 +804,27 @@ public partial class UnitTest_NeoIr
         rwOpts.UseNeoIr = true;
         CompilationContext rwCtx = TestHelper.CompileSingleContract(rewriteSource, rwOpts);
         Assert.IsTrue(rwCtx.Success, string.Join(Environment.NewLine, rwCtx.Diagnostics));
-        Assert.IsTrue(rwCtx.LastIrOptimizationReport?.HasChanges ?? false);
-        Assert.IsTrue(rwCtx.CreateIrModule().Functions.SelectMany(static f => f.BasicBlocks).SelectMany(static b => b.Instructions)
-            .Any(static ins => ins.OpCode == OpCode.ISNULL));
+        var rwIns = rwCtx.CreateIrModule().Functions.SelectMany(static f => f.BasicBlocks).SelectMany(static b => b.Instructions).ToList();
+        Assert.IsTrue(rwIns.Any(static ins => ins.OpCode == OpCode.NOTEQUAL));
+        Assert.IsFalse(rwIns.Any(static ins => ins.OpCode == OpCode.ISNULL));
+
+        // PACKSTRUCT is not a pure single-push producer, so peephole rewrites PUSHNULL; NOTEQUAL -> ISNULL; NOT
+        // directly (0 eliminated, 1 rewritten) rather than folding via DataFlow pure-producer replacement.
+        IrBasicBlock rwBlock = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.PUSH1),
+            new(1, 1, OpCode.PUSH1),
+            new(2, 2, OpCode.PACKSTRUCT),
+            new(3, 3, OpCode.PUSHNULL),
+            new(4, 4, OpCode.NOTEQUAL),
+            new(5, 5, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction rwFn = new("RewriteStructNotNull", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Boolean, [rwBlock]);
+        (IrFunction rwOut, IrOptimizationReport rwRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(rwFn, static f => f.AnalyzeDataFlow());
+        Assert.AreEqual(0, rwRep.InstructionsEliminated);
+        Assert.AreEqual(1, rwRep.InstructionsRewritten);
+        Assert.IsTrue(rwRep.HasChanges);
+        Assert.IsTrue(rwOut.BasicBlocks[0].Instructions.Any(static ins => ins.OpCode == OpCode.ISNULL));
 
         // 2. Outlined __neoir_cold_0 appears in NEP-19 debugInfo["methods"] under All | NeoIr
         //    and does not overlap preceding method ranges.

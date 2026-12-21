@@ -264,7 +264,11 @@ internal static partial class IrPeepholeOptimizer
                     }
 
                     // PUSHNULL; EQUAL -> ISNULL, PUSHNULL; NOTEQUAL -> ISNULL; NOT.
-                    if (prev.OpCode == OpCode.PUSHNULL && op is OpCode.EQUAL or OpCode.NOTEQUAL)
+                    // ByteString.Equals checks MaxComparableSize on the left operand before checking for Null,
+                    // so only rewrite when Stack-SSA proves the left operand cannot be an oversized ByteString.
+                    if (prev.OpCode == OpCode.PUSHNULL && op is OpCode.EQUAL or OpCode.NOTEQUAL &&
+                        flow.GetConsumedValues(ins) is [var nullCmpLeft, _] &&
+                        IrOptimizer.CanEqualNullWithoutFault(nullCmpLeft))
                     {
                         dst[^1] = prev.CloneWith(opCode: OpCode.ISNULL, operand: ReadOnlyMemory<byte>.Empty);
                         if (op == OpCode.NOTEQUAL)

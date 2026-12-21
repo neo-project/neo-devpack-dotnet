@@ -66,10 +66,10 @@ Across the repository's 117 compilable `TestContracts` and 16 `examples/Example.
 
 | Suite | `Basic` -> `Basic + NeoIR` | `All` -> `All + NeoIR` | Static Opcode GAS (`Basic`) | `VerifyIr` (`NC5002`) |
 |---|---:|---:|---:|---:|
-| 117 `TestContracts` | 118,090 -> 77,226 B (**-34.60%**, 110/0) | 108,790 -> 77,140 B (**-29.09%**, 89/0) | **-11.51%** (-1,885,422 datoshi) | **117 / 117 PASS** |
-| 16 `examples/` contracts | 18,083 -> 14,451 B (**-20.09%**, 16/0) | 15,792 -> 14,439 B (**-8.57%**, 11/0) | **-1,729,729 datoshi** | **16 / 16 PASS** |
+| 117 `TestContracts` | 118,090 -> 77,269 B (**-34.57%**, 110/0) | 108,790 -> 77,140 B (**-29.09%**, 89/0) | **-11.50%** (-1,883,981 datoshi) | **117 / 117 PASS** |
+| 16 `examples/` contracts | 18,083 -> 14,472 B (**-19.97%**, 16/0) | 15,792 -> 14,439 B (**-8.57%**, 11/0) | **-1,728,970 datoshi** | **16 / 16 PASS** |
 
-In both suites, `Basic + NeoIR` alone produces significantly smaller scripts than classic `--optimize=All` (31,564 B smaller on `TestContracts`, 1,341 B smaller on `examples/`) while coming within ~0.1% of `All + NeoIR` and preserving exact debug info with zero regressions.
+In both suites, `Basic + NeoIR` alone produces significantly smaller scripts than classic `--optimize=All` (31,521 B smaller on `TestContracts`, 1,320 B smaller on `examples/`) while coming within ~0.2% of `All + NeoIR` and preserving exact debug info with zero regressions.
 
 ## Components (`Neo.Compiler.IR`)
 

@@ -1,0 +1,967 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UnitTest_NeoIr.EdgeCaseCoverage.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Compiler.IR;
+using Neo.SmartContract;
+using Neo.VM;
+using Neo.VM.Types;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+
+namespace Neo.Compiler.CSharp.UnitTests.IR;
+
+public partial class UnitTest_NeoIr
+{
+    private static byte[] AssembleLinearInstructions(IReadOnlyList<IrInstruction> instructions)
+    {
+        using ScriptBuilder sb = new();
+        foreach (IrInstruction ins in instructions)
+        {
+            if (ins.Operand.IsEmpty)
+                sb.Emit(ins.OpCode);
+            else
+                sb.EmitRaw([(byte)ins.OpCode, .. ins.Operand.ToArray()]);
+        }
+        return sb.ToArray();
+    }
+
+    private static (IrFunction Function, IrOptimizationReport Report) RunGvn(IrFunction fn)
+    {
+        IrFunctionDataFlow flow = fn.AnalyzeDataFlow();
+        IrDominatorTree dom = fn.BuildDominatorTree();
+        IrLoopInfo loops = fn.BuildLoopInfo();
+        return IrGvn.Run(fn, flow, dom, loops);
+    }
+
+    [TestMethod]
+    public void EqualNotEqualNonCommutativityAndOversizedByteStringNullGuardsHold()
+    {
+        // 1. Reversed EQUAL (arg0 == arg1, then arg1 == arg0) must NOT CSE because NeoVM faults when an
+        //    oversized ByteString is on the left operand but returns false when Integer is on the left.
+        IrBasicBlock revEqBlock = new(0, 0, 10,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.LDARG1),
+            new(3, 5, OpCode.EQUAL),
+            new(4, 6, OpCode.STLOC0),
+            new(5, 7, OpCode.LDARG1),
+            new(6, 8, OpCode.LDARG0),
+            new(7, 9, OpCode.EQUAL),
+            new(8, 10, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction revEqFn = new("ReversedEqual", IrFunctionKind.Ordinary, 0, true, 1, 2, 2, true, ContractParameterType.Boolean, [revEqBlock]);
+        (IrFunction revEqOut, IrOptimizationReport revEqRep) = RunGvn(revEqFn);
+        Assert.AreEqual(0, revEqRep.InstructionsEliminated);
+        Assert.AreEqual(2, revEqOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.EQUAL));
+
+        byte[] oversized = new byte[(int)ExecutionEngineLimits.Default.MaxComparableSize + 1];
+        byte[] revEqScript = AssembleLinearInstructions(revEqOut.BasicBlocks[0].Instructions);
+        using (ExecutionEngine engine = new())
+        {
+            engine.LoadScript(revEqScript);
+            engine.Push(new ByteString(oversized)); // arg1
+            engine.Push(BigInteger.One);              // arg0
+            Assert.AreEqual(VMState.FAULT, engine.Execute());
+        }
+
+        // 2. Identical operand order EQUAL still CSEs, and commutative NUMEQUAL still CSEs across swapped operands.
+        IrBasicBlock sameEqBlock = new(0, 0, 10,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.LDARG1),
+            new(3, 5, OpCode.EQUAL),
+            new(4, 6, OpCode.STLOC0),
+            new(5, 7, OpCode.LDARG0),
+            new(6, 8, OpCode.LDARG1),
+            new(7, 9, OpCode.EQUAL),
+            new(8, 10, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction sameEqFn = new("SameOrderEqual", IrFunctionKind.Ordinary, 0, true, 1, 2, 2, true, ContractParameterType.Boolean, [sameEqBlock]);
+        (IrFunction sameEqOut, IrOptimizationReport sameEqRep) = RunGvn(sameEqFn);
+        Assert.IsTrue(sameEqRep.InstructionsEliminated >= 2);
+        Assert.AreEqual(1, sameEqOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.EQUAL));
+
+        IrBasicBlock numEqBlock = new(0, 0, 10,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.LDARG1),
+            new(3, 5, OpCode.NUMEQUAL),
+            new(4, 6, OpCode.STLOC0),
+            new(5, 7, OpCode.LDARG1),
+            new(6, 8, OpCode.LDARG0),
+            new(7, 9, OpCode.NUMEQUAL),
+            new(8, 10, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction numEqFn = new("SwappedNumEqual", IrFunctionKind.Ordinary, 0, true, 1, 2, 2, true, ContractParameterType.Boolean, [numEqBlock]);
+        (IrFunction numEqOut, IrOptimizationReport numEqRep) = RunGvn(numEqFn);
+        Assert.IsTrue(numEqRep.InstructionsEliminated >= 2);
+        Assert.AreEqual(1, numEqOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.NUMEQUAL));
+
+        // 3. PUSHNULL; EQUAL / NOTEQUAL on Unknown arg must be preserved so oversized ByteString still faults.
+        foreach (OpCode cmpOp in new[] { OpCode.EQUAL, OpCode.NOTEQUAL })
+        {
+            IrBasicBlock nullCmpBlock = new(0, 0, 6,
+            [
+                new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+                new(1, 3, OpCode.LDARG0),
+                new(2, 4, OpCode.PUSHNULL),
+                new(3, 5, cmpOp),
+                new(4, 6, OpCode.RET),
+            ], isEntryBlock: true);
+            IrFunction nullCmpFn = new($"NullCmp_{cmpOp}", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Boolean, [nullCmpBlock]);
+            (IrFunction nullCmpOut, IrOptimizationReport nullCmpRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(nullCmpFn, static f => f.AnalyzeDataFlow());
+            Assert.IsFalse(nullCmpRep.HasChanges);
+            Assert.IsTrue(nullCmpOut.BasicBlocks[0].Instructions.Any(i => i.OpCode == cmpOp));
+            Assert.IsFalse(nullCmpOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.ISNULL));
+
+            byte[] script = AssembleLinearInstructions(nullCmpOut.BasicBlocks[0].Instructions);
+            using ExecutionEngine engine = new();
+            engine.LoadScript(script);
+            engine.Push(new ByteString(oversized));
+            Assert.AreEqual(VMState.FAULT, engine.Execute());
+        }
+
+        // 4. Short ByteString constant left operand is proven safe to fold PUSHDATA1 "ok"; PUSHNULL; EQUAL -> PUSHF.
+        IrBasicBlock safeBsBlock = new(0, 0, 6,
+        [
+            new(0, 0, OpCode.PUSHDATA1, new byte[] { 0x02, (byte)'o', (byte)'k' }),
+            new(1, 4, OpCode.PUSHNULL),
+            new(2, 5, OpCode.EQUAL),
+            new(3, 6, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction safeBsFn = new("SafeShortBsNullEq", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Boolean, [safeBsBlock]);
+        (IrFunction safeBsOut, IrOptimizationReport safeBsRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(safeBsFn, static f => f.AnalyzeDataFlow());
+        Assert.IsTrue(safeBsRep.HasChanges);
+        Assert.IsTrue(safeBsOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.PUSHF));
+        Assert.IsFalse(safeBsOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.EQUAL));
+    }
+
+    [TestMethod]
+    public void DataFlowTransferStackPermutationsAndDynamicPacksWork()
+    {
+        IrBasicBlock b = new(0, 0, 50,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            // Constant PACK / PACKSTRUCT / PACKMAP
+            new(1, 3, OpCode.PUSH1),
+            new(2, 4, OpCode.PUSH2),
+            new(3, 5, OpCode.PACK),
+            new(4, 6, OpCode.DROP),
+            new(5, 7, OpCode.PUSH1),
+            new(6, 8, OpCode.PUSH1),
+            new(7, 9, OpCode.PACKSTRUCT),
+            new(8, 10, OpCode.DROP),
+            new(9, 11, OpCode.PUSH1),
+            new(10, 12, OpCode.PUSH2),
+            new(11, 13, OpCode.PUSH1),
+            new(12, 14, OpCode.PACKMAP),
+            new(13, 15, OpCode.DROP),
+            // Constant PICK, ROLL (n=0 and n=2), XDROP (n=1), REVERSEN (n=1 and n=3)
+            new(14, 16, OpCode.PUSH1),
+            new(15, 17, OpCode.PUSH2),
+            new(16, 18, OpCode.PUSH3),
+            new(17, 19, OpCode.PUSH1),
+            new(18, 20, OpCode.PICK),
+            new(19, 21, OpCode.DROP),
+            new(20, 22, OpCode.PUSH0),
+            new(21, 23, OpCode.ROLL),
+            new(22, 24, OpCode.PUSH2),
+            new(23, 25, OpCode.ROLL),
+            new(24, 26, OpCode.PUSH1),
+            new(25, 27, OpCode.XDROP),
+            new(26, 28, OpCode.PUSH1),
+            new(27, 29, OpCode.REVERSEN),
+            new(28, 30, OpCode.PUSH4),
+            new(29, 31, OpCode.PUSH3),
+            new(30, 32, OpCode.REVERSEN),
+            new(31, 33, OpCode.DEPTH),
+            new(32, 34, OpCode.DROP),
+            // Non-constant PICK, ROLL, XDROP, REVERSEN, PACK, UNPACK, CLEAR
+            new(33, 35, OpCode.LDARG0),
+            new(34, 36, OpCode.PICK),
+            new(35, 37, OpCode.DROP),
+            new(36, 38, OpCode.LDARG0),
+            new(37, 39, OpCode.ROLL),
+            new(38, 40, OpCode.LDARG0),
+            new(39, 41, OpCode.XDROP),
+            new(40, 42, OpCode.LDARG0),
+            new(41, 43, OpCode.REVERSEN),
+            new(42, 44, OpCode.LDARG0),
+            new(43, 45, OpCode.PACK),
+            new(44, 46, OpCode.UNPACK),
+            new(45, 47, OpCode.CLEAR),
+            new(46, 48, OpCode.PUSH0),
+            new(47, 49, OpCode.ROLL),
+            new(48, 50, OpCode.RET),
+        ], isEntryBlock: true);
+
+        IrFunction fn = new("TransferPermutations", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, false, ContractParameterType.Void, [b]);
+        IrFunctionDataFlow flow = fn.AnalyzeDataFlow();
+        Assert.AreEqual(IrValueKind.Array, flow.GetProducedValues(b.Instructions[3])[0].Kind);
+        Assert.AreEqual(IrValueKind.Struct, flow.GetProducedValues(b.Instructions[7])[0].Kind);
+        Assert.AreEqual(IrValueKind.Map, flow.GetProducedValues(b.Instructions[12])[0].Kind);
+        Assert.AreEqual((BigInteger)2, flow.GetProducedValues(b.Instructions[18])[0].IntConstant);
+        Assert.AreEqual((BigInteger)1, flow.GetProducedValues(b.Instructions[23])[2].IntConstant);
+        Assert.AreEqual(IrValueKind.Unknown, flow.GetProducedValues(b.Instructions[34])[0].Kind);
+        Assert.AreEqual(IrValueKind.Array, flow.GetProducedValues(b.Instructions[43])[0].Kind);
+    }
+
+    [TestMethod]
+    public void DataFlowEvaluationIntervalRangesAndBranchNarrowingWork()
+    {
+        // Narrow arg0 to [2..10] and arg1 to [1..4], then exercise arithmetic/bitwise/comparison/null/SIZE evaluation.
+        IrBasicBlock entry = new(0, 0, 3,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.PUSH2),
+            new(3, 5, OpCode.JMPLT_L, branchTargetOffset: 900),
+        ], isEntryBlock: true);
+        IrBasicBlock b1 = new(1, 20, 23,
+        [
+            new(4, 20, OpCode.LDARG0),
+            new(5, 21, OpCode.PUSH10),
+            new(6, 22, OpCode.JMPGT_L, branchTargetOffset: 900),
+        ]);
+        IrBasicBlock b2 = new(2, 40, 43,
+        [
+            new(7, 40, OpCode.LDARG1),
+            new(8, 41, OpCode.PUSH1),
+            new(9, 42, OpCode.JMPLT_L, branchTargetOffset: 900),
+        ]);
+        IrBasicBlock b3 = new(3, 60, 63,
+        [
+            new(10, 60, OpCode.LDARG1),
+            new(11, 61, OpCode.PUSH4),
+            new(12, 62, OpCode.JMPGT_L, branchTargetOffset: 900),
+        ]);
+        IrBasicBlock body = new(4, 80, 180,
+        [
+            new(13, 80, OpCode.LDARG0),
+            new(14, 81, OpCode.LDARG1),
+            new(15, 82, OpCode.ADD),
+            new(16, 83, OpCode.LDARG1),
+            new(17, 84, OpCode.SUB),
+            new(18, 85, OpCode.LDARG1),
+            new(19, 86, OpCode.MUL),
+            new(20, 87, OpCode.LDARG1),
+            new(21, 88, OpCode.DIV),
+            new(22, 89, OpCode.LDARG1),
+            new(23, 90, OpCode.MOD),
+            new(24, 91, OpCode.LDARG1),
+            new(25, 92, OpCode.AND),
+            new(26, 93, OpCode.LDARG1),
+            new(27, 94, OpCode.OR),
+            new(28, 95, OpCode.LDARG1),
+            new(29, 96, OpCode.XOR),
+            new(30, 97, OpCode.LDARG1),
+            new(31, 98, OpCode.MIN),
+            new(32, 99, OpCode.LDARG1),
+            new(33, 100, OpCode.MAX),
+            new(34, 101, OpCode.PUSH2),
+            new(35, 102, OpCode.SHL),
+            new(36, 103, OpCode.PUSH1),
+            new(37, 104, OpCode.SHR),
+            new(38, 105, OpCode.SQRT),
+            new(39, 106, OpCode.ABS),
+            new(40, 107, OpCode.NEGATE),
+            new(41, 108, OpCode.SIGN),
+            new(42, 109, OpCode.INVERT),
+            new(43, 110, OpCode.INC),
+            new(44, 111, OpCode.DEC),
+            new(45, 112, OpCode.SIZE),
+            new(46, 113, OpCode.DROP),
+            // POW / MODMUL / MODPOW / BOOLAND / BOOLOR / Boolean EQUAL/NOTEQUAL / Null EQUAL
+            new(47, 114, OpCode.LDARG0),
+            new(48, 115, OpCode.PUSH2),
+            new(49, 116, OpCode.POW),
+            new(50, 117, OpCode.PUSH3),
+            new(51, 118, OpCode.PUSH5),
+            new(52, 119, OpCode.MODMUL),
+            new(53, 120, OpCode.PUSH2),
+            new(54, 121, OpCode.PUSH5),
+            new(55, 122, OpCode.MODPOW),
+            new(56, 123, OpCode.DROP),
+            new(57, 124, OpCode.PUSHT),
+            new(58, 125, OpCode.PUSHF),
+            new(59, 126, OpCode.BOOLAND),
+            new(60, 127, OpCode.PUSHT),
+            new(61, 128, OpCode.BOOLOR),
+            new(62, 129, OpCode.PUSHT),
+            new(63, 130, OpCode.EQUAL),
+            new(64, 131, OpCode.PUSHF),
+            new(65, 132, OpCode.NOTEQUAL),
+            new(66, 133, OpCode.DROP),
+            new(67, 134, OpCode.PUSHNULL),
+            new(68, 135, OpCode.PUSHNULL),
+            new(69, 136, OpCode.EQUAL),
+            new(70, 137, OpCode.DROP),
+            new(71, 138, OpCode.PUSHNULL),
+            new(72, 139, OpCode.PUSH1),
+            new(73, 140, OpCode.EQUAL),
+            new(74, 141, OpCode.DROP),
+            new(75, 142, OpCode.PUSH1),
+            new(76, 143, OpCode.PUSHNULL),
+            new(77, 144, OpCode.NOTEQUAL),
+            new(78, 145, OpCode.DROP),
+            // Negative/mixed MOD + left/right non-negative AND
+            new(79, 146, OpCode.PUSH0),
+            new(80, 147, OpCode.PUSH5),
+            new(81, 148, OpCode.SUB),
+            new(82, 149, OpCode.LDARG1),
+            new(83, 150, OpCode.MOD),
+            new(84, 151, OpCode.DROP),
+            new(85, 152, OpCode.LDARG0),
+            new(86, 153, OpCode.PUSH0),
+            new(87, 154, OpCode.SUB),
+            new(88, 155, OpCode.PUSH5),
+            new(89, 156, OpCode.MOD),
+            new(90, 157, OpCode.DROP),
+            // Direct JMPIF narrowing on Boolean / Integer / Unknown
+            new(91, 158, OpCode.PUSH1),
+            new(92, 159, OpCode.JMPIF_L, branchTargetOffset: 900),
+        ]);
+        IrBasicBlock exitB = new(5, 900, 901, [new(93, 900, OpCode.PUSH0), new(94, 901, OpCode.RET)]);
+        entry.AddEdge(new IrControlFlowEdge(5, IrEdgeKind.ConditionalTrue));
+        entry.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        b1.AddEdge(new IrControlFlowEdge(5, IrEdgeKind.ConditionalTrue));
+        b1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalFalse));
+        b2.AddEdge(new IrControlFlowEdge(5, IrEdgeKind.ConditionalTrue));
+        b2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalFalse));
+        b3.AddEdge(new IrControlFlowEdge(5, IrEdgeKind.ConditionalTrue));
+        b3.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.ConditionalFalse));
+        body.AddEdge(new IrControlFlowEdge(5, IrEdgeKind.ConditionalTrue));
+        body.AddEdge(new IrControlFlowEdge(5, IrEdgeKind.ConditionalFalse));
+
+        IrFunction fn = new("RangeAndEval", IrFunctionKind.Ordinary, 0, true, 1, 2, 2, true, ContractParameterType.Integer,
+            [entry, b1, b2, b3, body, exitB],
+            parameters: [new("a", 0, ContractParameterType.Integer), new("b", 1, ContractParameterType.Integer)]);
+        IrFunctionDataFlow flow = IrDataFlow.Analyze(fn, [new IrSlotValue(IrValueKind.Integer), new IrSlotValue(IrValueKind.Integer)]);
+        Assert.IsNotNull(flow.GetProducedValues(body.Instructions[6])[0].IntRange); // MUL
+        Assert.IsNotNull(flow.GetProducedValues(body.Instructions[8])[0].IntRange); // DIV
+        Assert.AreEqual(false, flow.GetProducedValues(body.Instructions[46])[0].BoolConstant); // BOOLAND
+        Assert.AreEqual(true, flow.GetProducedValues(body.Instructions[48])[0].BoolConstant);  // BOOLOR
+        Assert.AreEqual(true, flow.GetProducedValues(body.Instructions[50])[0].BoolConstant);  // Bool EQUAL
+        Assert.AreEqual(true, flow.GetProducedValues(body.Instructions[52])[0].BoolConstant);  // Bool NOTEQUAL
+        Assert.AreEqual(true, flow.GetProducedValues(body.Instructions[56])[0].BoolConstant);  // Null == Null
+        Assert.AreEqual(false, flow.GetProducedValues(body.Instructions[60])[0].BoolConstant); // Null == 1
+        Assert.AreEqual(true, flow.GetProducedValues(body.Instructions[64])[0].BoolConstant);  // 1 != Null
+        Assert.IsNotNull(flow.GetProducedValues(body.Instructions[70])[0].IntRange);           // neg MOD pos
+
+        // Relational branch narrowing across JMPEQ/JMPNE/JMPLT/JMPLE/JMPGT/JMPGE & SIZE
+        IrBasicBlock rn0 = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.PUSH5),
+            new(3, 5, OpCode.JMPEQ_L, branchTargetOffset: 30),
+        ], isEntryBlock: true);
+        IrBasicBlock rn1 = new(1, 15, 20,
+        [
+            new(4, 15, OpCode.PUSH3),
+            new(5, 16, OpCode.LDARG1),
+            new(6, 17, OpCode.JMPLE_L, branchTargetOffset: 30),
+        ]);
+        IrBasicBlock rn2 = new(2, 22, 27,
+        [
+            new(7, 22, OpCode.LDARG0),
+            new(8, 23, OpCode.SIZE),
+            new(9, 24, OpCode.PUSH4),
+            new(10, 25, OpCode.JMPNE_L, branchTargetOffset: 30),
+        ]);
+        IrBasicBlock rn3 = new(3, 30, 31, [new(11, 30, OpCode.LDARG0), new(12, 31, OpCode.RET)]);
+        rn0.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalTrue));
+        rn0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        rn1.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalTrue));
+        rn1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalFalse));
+        rn2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalTrue));
+        rn2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalFalse));
+        IrFunction rnFn = new("RelNarrow", IrFunctionKind.Ordinary, 0, true, 0, 2, 2, true, ContractParameterType.Integer,
+            [rn0, rn1, rn2, rn3],
+            parameters: [new("x", 0, ContractParameterType.Integer), new("y", 1, ContractParameterType.Integer)]);
+        IrFunctionDataFlow rnFlow = IrDataFlow.Analyze(rnFn, [new IrSlotValue(IrValueKind.Integer), new IrSlotValue(IrValueKind.Integer)]);
+        Assert.AreEqual(IrValueKind.Integer, rnFlow.GetProducedValues(rn3.Instructions[0])[0].Kind);
+
+        // Direct JMPIF narrowing on Unknown / Boolean / Integer argument slots
+        foreach (ContractParameterType pType in new[] { ContractParameterType.Any, ContractParameterType.Boolean, ContractParameterType.Integer })
+        {
+            IrBasicBlock j0 = new(0, 0, 3,
+            [
+                new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+                new(1, 3, OpCode.LDARG0),
+                new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 20),
+            ], isEntryBlock: true);
+            IrBasicBlock jFalse = new(1, 10, 11, [new(3, 10, OpCode.LDARG0), new(4, 11, OpCode.RET)]);
+            IrBasicBlock jTrue = new(2, 20, 21, [new(5, 20, OpCode.LDARG0), new(6, 21, OpCode.RET)]);
+            j0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+            j0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+            IrFunction jFn = new($"DirectJmpIf_{pType}", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Any,
+                [j0, jFalse, jTrue],
+                parameters: [new("v", 0, pType)]);
+            IrValueKind seedKind = pType switch
+            {
+                ContractParameterType.Boolean => IrValueKind.Boolean,
+                ContractParameterType.Integer => IrValueKind.Integer,
+                _ => IrValueKind.Unknown,
+            };
+            IrFunctionDataFlow jFlow = IrDataFlow.Analyze(jFn, [new IrSlotValue(seedKind)]);
+            if (pType == ContractParameterType.Any)
+                Assert.IsTrue(jFlow.GetProducedValues(jTrue.Instructions[0])[0].IsKnownNonNull);
+            else if (pType == ContractParameterType.Boolean)
+                Assert.AreEqual(true, jFlow.GetProducedValues(jTrue.Instructions[0])[0].BoolConstant);
+            else
+                Assert.AreEqual(BigInteger.Zero, jFlow.GetProducedValues(jFalse.Instructions[0])[0].IntConstant);
+        }
+    }
+
+    [TestMethod]
+    public void StackVerifierExecutionAndExceptionFlowMalformedConstructsAreRejected()
+    {
+        static bool Rejects(IrFunction fn, string expectedSubstring)
+            => IrStackVerifier.Verify(fn).Any(d => d.Message.Contains(expectedSubstring, StringComparison.Ordinal));
+
+        IrBasicBlock badInitLen = new(0, 0, 2, [new(0, 0, OpCode.INITSLOT, new byte[] { 1 }), new(1, 2, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadInitLen", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, [badInitLen]), "Malformed INITSLOT"));
+
+        IrBasicBlock badInitDesc = new(0, 0, 3, [new(0, 0, OpCode.INITSLOT, new byte[] { 2, 0 }), new(1, 3, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadInitDesc", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, [badInitDesc]), "does not match function slot descriptor"));
+
+        IrBasicBlock badInitDepth = new(0, 0, 3, [new(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 }), new(1, 3, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadInitDepth", IrFunctionKind.Ordinary, 0, true, 0, 2, 1, false, ContractParameterType.Void, [badInitDepth]), "INITSLOT expects 2 argument item(s)"));
+
+        IrBasicBlock badSlotLen = new(0, 0, 2, [new(0, 0, OpCode.LDLOC), new(1, 1, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadSlotLen", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badSlotLen]), "Malformed operand length"));
+
+        IrBasicBlock outOfRangeLocal = new(0, 0, 5, [new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }), new(1, 3, OpCode.LDLOC1), new(2, 4, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("OorLocal", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, [outOfRangeLocal]), "out of bounds"));
+
+        IrBasicBlock badPushInt = new(0, 0, 2, [new(0, 0, OpCode.PUSHINT32, new byte[] { 1, 2 }), new(1, 3, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadPushInt", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badPushInt]), "PUSHINT32"));
+
+        IrBasicBlock badPushData1 = new(0, 0, 2, [new(0, 0, OpCode.PUSHDATA1, new byte[] { 5, 1, 2 }), new(1, 4, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadPD1", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badPushData1]), "PUSHDATA1"));
+
+        IrBasicBlock badNewArrayT = new(0, 0, 2, [new(0, 0, OpCode.PUSH1), new(1, 1, OpCode.NEWARRAY_T, new byte[] { 0xFF }), new(2, 3, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadNewArrT", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Array, [badNewArrayT]), "Invalid StackItemType"));
+
+        // Unannotated CALLA falls back conservatively to lower-bound depth 0; unannotated SYSCALL is rejected.
+        IrBasicBlock missingSigCalla = new(0, 0, 2, [new(0, 0, OpCode.PUSHNULL), new(1, 1, OpCode.CALLA), new(2, 2, OpCode.RET)], isEntryBlock: true);
+        Assert.AreEqual(0, IrStackVerifier.Verify(new IrFunction("NoSigCalla", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [missingSigCalla])).Count);
+
+        IrBasicBlock missingSigSyscall = new(0, 0, 1, [new(0, 0, OpCode.SYSCALL, new byte[] { 1, 2, 3, 4 }), new(1, 5, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new IrFunction("NoSigSys", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [missingSigSyscall]), "Missing call signature"));
+
+        IrBasicBlock underflow = new(0, 0, 1, [new(0, 0, OpCode.DROP), new(1, 1, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("Underflow", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [underflow]), "underflow"));
+
+        IrBasicBlock voidRet1 = new(0, 0, 1, [new(0, 0, OpCode.PUSH1), new(1, 1, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("VoidRet1", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [voidRet1]), "RET"));
+
+        IrBasicBlock valRet0 = new(0, 0, 0, [new(0, 0, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("ValRet0", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [valRet0]), "RET"));
+
+        IrBasicBlock valRet2 = new(0, 0, 2, [new(0, 0, OpCode.PUSH1), new(1, 1, OpCode.PUSH2), new(2, 2, OpCode.RET)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("ValRet2", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [valRet2]), "RET"));
+
+        IrBasicBlock ef0 = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, secondaryBranchTargetOffset: 20)], isEntryBlock: true);
+        IrBasicBlock ef1 = new(1, 10, 10, [new(1, 10, OpCode.ENDTRY_L, branchTargetOffset: 30)]);
+        IrBasicBlock efFin = new(2, 20, 21, [new(2, 20, OpCode.PUSH1), new(3, 21, OpCode.ENDFINALLY)]);
+        IrBasicBlock efExit = new(3, 30, 30, [new(4, 30, OpCode.RET)]);
+        ef0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        ef0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.TryFinally));
+        ef1.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.EndTryResume));
+        Assert.IsTrue(Rejects(new("EndFinNonZero", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [ef0, ef1, efFin, efExit]), "ENDFINALLY"));
+    }
+
+    [TestMethod]
+    public void PeepholeLeafInlinerAndDevirtualizerEdgeCasesWork()
+    {
+        // 1. Peepholes: NOT;NOT, eq+NOT, PUSHT/PUSHF+NOT, SWAP/DUP/OVER/TUCK/NIP, PUSH0+struct/map/NZ,
+        //    constant binary arithmetic & comparisons, strength reductions, and Integer algebraic identities.
+        IrBasicBlock pBlock = new(0, 0, 90,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 2 }),
+            new(1, 3, OpCode.PUSHT),
+            new(2, 4, OpCode.NOT),
+            new(3, 5, OpCode.PUSHF),
+            new(4, 6, OpCode.NOT),
+            new(5, 7, OpCode.EQUAL),
+            new(6, 8, OpCode.NOT),
+            new(7, 9, OpCode.NOT),
+            new(8, 10, OpCode.DROP),
+            new(9, 11, OpCode.LDARG0),
+            new(10, 12, OpCode.LDARG1),
+            new(11, 13, OpCode.NUMEQUAL),
+            new(12, 14, OpCode.NOT),
+            new(13, 15, OpCode.DROP),
+            new(14, 16, OpCode.LDARG0),
+            new(15, 17, OpCode.ISNULL),
+            new(16, 18, OpCode.NOT),
+            new(17, 19, OpCode.NOT),
+            new(18, 20, OpCode.DROP),
+            new(19, 21, OpCode.LDARG0),
+            new(20, 22, OpCode.LDARG1),
+            new(21, 23, OpCode.SWAP),
+            new(22, 24, OpCode.SWAP),
+            new(23, 25, OpCode.DUP),
+            new(24, 26, OpCode.SWAP),
+            new(25, 27, OpCode.DROP),
+            new(26, 28, OpCode.SWAP),
+            new(27, 29, OpCode.OVER),
+            new(28, 30, OpCode.DROP),
+            new(29, 31, OpCode.SWAP),
+            new(30, 32, OpCode.TUCK),
+            new(31, 33, OpCode.DROP),
+            new(32, 34, OpCode.SWAP),
+            new(33, 35, OpCode.DROP),
+            new(34, 36, OpCode.PUSH0),
+            new(35, 37, OpCode.NEWSTRUCT),
+            new(36, 38, OpCode.DROP),
+            new(37, 39, OpCode.PUSH0),
+            new(38, 40, OpCode.PACKMAP),
+            new(39, 41, OpCode.DROP),
+            new(40, 42, OpCode.LDARG0),
+            new(41, 43, OpCode.PUSH0),
+            new(42, 44, OpCode.NUMNOTEQUAL),
+            new(43, 45, OpCode.DROP),
+            new(44, 46, OpCode.LDARG0),
+            new(45, 47, OpCode.PUSH0),
+            new(46, 48, OpCode.NUMEQUAL),
+            new(47, 49, OpCode.NOT),
+            new(48, 50, OpCode.DROP),
+            new(49, 51, OpCode.PUSH5),
+            new(50, 52, OpCode.NZ),
+            new(51, 53, OpCode.DROP),
+            new(52, 54, OpCode.LDARG0),
+            new(53, 55, OpCode.SIZE),
+            new(54, 56, OpCode.DROP),
+            new(55, 57, OpCode.LDARG0),
+            new(56, 58, OpCode.ISNULL),
+            new(57, 59, OpCode.DROP),
+            new(58, 60, OpCode.LDARG0),
+            new(59, 61, OpCode.PUSH1),
+            new(60, 62, OpCode.ADD),
+            new(61, 63, OpCode.PUSH1),
+            new(62, 64, OpCode.SUB),
+            new(63, 65, OpCode.PUSHM1),
+            new(64, 66, OpCode.ADD),
+            new(65, 67, OpCode.PUSHM1),
+            new(66, 68, OpCode.SUB),
+            new(67, 69, OpCode.PUSHM1),
+            new(68, 70, OpCode.MUL),
+            new(69, 71, OpCode.PUSHM1),
+            new(70, 72, OpCode.XOR),
+            new(71, 73, OpCode.PUSH0),
+            new(72, 74, OpCode.ADD),
+            new(73, 75, OpCode.PUSH1),
+            new(74, 76, OpCode.MUL),
+            new(75, 77, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction pFn = new("PeepholeEdge", IrFunctionKind.Ordinary, 0, true, 1, 2, 2, true, ContractParameterType.Integer,
+            [pBlock],
+            parameters: [new("a", 0, ContractParameterType.Integer), new("b", 1, ContractParameterType.Integer)]);
+        (_, IrOptimizationReport pRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(pFn, static f => f.AnalyzeDataFlow());
+        Assert.IsTrue(pRep.InstructionsEliminated >= 10);
+
+        // Non-pure ISNULL + JMPIF and ISTYPE folding
+        IrBasicBlock np0 = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.PUSH1),
+            new(1, 1, OpCode.PUSH1),
+            new(2, 2, OpCode.PACKSTRUCT),
+            new(3, 3, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Struct }),
+            new(4, 5, OpCode.JMPIF_L, branchTargetOffset: 20),
+        ], isEntryBlock: true);
+        IrBasicBlock np1 = new(1, 10, 11, [new(5, 10, OpCode.PUSH0), new(6, 11, OpCode.RET)]);
+        IrBasicBlock np2 = new(2, 20, 21, [new(7, 20, OpCode.PUSH1), new(8, 21, OpCode.RET)]);
+        np0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        np0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        IrFunction npFn = new("NonPureIsType", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [np0, np1, np2]);
+        (IrFunction npOut, IrOptimizationReport npRep) = IrPeepholeOptimizer.OptimizeBlockInstructions(npFn, static f => f.AnalyzeDataFlow());
+        Assert.IsTrue(npRep.HasChanges);
+        Assert.IsTrue(npOut.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.PUSHT));
+
+        // 2. IrLeafInliner: 1-arg unused, 1-arg DUP, 1-arg PUSH+SWAP, 2-arg normal, 2-arg swapped.
+        IrFunction unused1 = new("Unused1", IrFunctionKind.Ordinary, 10, true, 0, 1, 1, true, ContractParameterType.Integer,
+            [new(0, 10, 15, [new(0, 10, OpCode.INITSLOT, new byte[] { 0, 1 }), new(1, 13, OpCode.PUSH7), new(2, 14, OpCode.RET)], isEntryBlock: true)]);
+        IrFunction dup1 = new("Dup1", IrFunctionKind.Ordinary, 20, true, 0, 1, 1, true, ContractParameterType.Integer,
+            [new(0, 20, 26, [new(0, 20, OpCode.INITSLOT, new byte[] { 0, 1 }), new(1, 23, OpCode.LDARG0), new(2, 24, OpCode.LDARG0), new(3, 25, OpCode.ADD), new(4, 26, OpCode.RET)], isEntryBlock: true)]);
+        IrFunction swap1 = new("Swap1", IrFunctionKind.Ordinary, 30, true, 0, 1, 1, true, ContractParameterType.Integer,
+            [new(0, 30, 36, [new(0, 30, OpCode.INITSLOT, new byte[] { 0, 1 }), new(1, 33, OpCode.PUSH5), new(2, 34, OpCode.LDARG0), new(3, 35, OpCode.SUB), new(4, 36, OpCode.RET)], isEntryBlock: true)]);
+        IrFunction norm2 = new("Norm2", IrFunctionKind.Ordinary, 40, true, 0, 2, 2, true, ContractParameterType.Integer,
+            [new(0, 40, 46, [new(0, 40, OpCode.INITSLOT, new byte[] { 0, 2 }), new(1, 43, OpCode.LDARG1), new(2, 44, OpCode.LDARG0), new(3, 45, OpCode.SUB), new(4, 46, OpCode.RET)], isEntryBlock: true)]);
+        IrFunction swap2 = new("Swap2", IrFunctionKind.Ordinary, 50, true, 0, 2, 2, true, ContractParameterType.Integer,
+            [new(0, 50, 56, [new(0, 50, OpCode.INITSLOT, new byte[] { 0, 2 }), new(1, 53, OpCode.LDARG0), new(2, 54, OpCode.LDARG1), new(3, 55, OpCode.SUB), new(4, 56, OpCode.RET)], isEntryBlock: true)]);
+        IrBasicBlock callerB = new(0, 0, 15,
+        [
+            new(0, 0, OpCode.PUSH3),
+            new(1, 1, OpCode.CALL_L, branchTargetOffset: 10) { TargetFunction = unused1 },
+            new(2, 2, OpCode.CALL_L, branchTargetOffset: 20) { TargetFunction = dup1 },
+            new(3, 3, OpCode.CALL_L, branchTargetOffset: 30) { TargetFunction = swap1 },
+            new(4, 4, OpCode.PUSH2),
+            new(5, 5, OpCode.CALL_L, branchTargetOffset: 40) { TargetFunction = norm2 },
+            new(6, 6, OpCode.PUSH1),
+            new(7, 7, OpCode.CALL_L, branchTargetOffset: 50) { TargetFunction = swap2 },
+            new(8, 8, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction caller = new("main", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [callerB], isExported: true, abiName: "main");
+        IrModule inlineMod = new("LeafInlineMod", 0, [caller, unused1, dup1, swap1, norm2, swap2]);
+        (IrModule inlinedMod, IrOptimizationReport inlineRep) = IrLeafInliner.InlineLeafFunctions(inlineMod);
+        Assert.AreEqual(5, inlineRep.CallsInlined);
+        Assert.AreEqual(0, IrStackVerifier.Verify(inlinedMod).Count);
+
+        // 3. IrDevirtualizer: disables vtable devirtualization when SETITEM/APPEND mutates arrays in module.
+        IrBasicBlock targetB = new(0, 50, 51, [new(0, 50, OpCode.PUSH7), new(1, 51, OpCode.RET)], isEntryBlock: true);
+        IrFunction targetFn = new("VtableTarget", IrFunctionKind.Ordinary, 50, false, 0, 0, 0, true, ContractParameterType.Integer, [targetB]);
+        IrBasicBlock initB = new(0, 0, 10,
+        [
+            new(0, 0, OpCode.INITSSLOT, new byte[] { 1 }),
+            new(1, 2, OpCode.PUSHA, branchTargetOffset: 50) { TargetFunction = targetFn },
+            new(2, 7, OpCode.PUSH1),
+            new(3, 8, OpCode.PACK),
+            new(4, 9, OpCode.STSFLD0),
+            new(5, 10, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction initFn = new("_initialize", IrFunctionKind.StaticInitializer, 0, false, 0, 0, 0, false, ContractParameterType.Void, [initB]);
+        IrBasicBlock mutB = new(0, 20, 28,
+        [
+            new(0, 20, OpCode.NEWARRAY0),
+            new(1, 21, OpCode.PUSH1),
+            new(2, 22, OpCode.APPEND),
+            new(3, 23, OpCode.LDSFLD0),
+            new(4, 24, OpCode.PUSH0),
+            new(5, 25, OpCode.PICKITEM),
+            new(6, 26, OpCode.CALLA, callSignature: new IrCallSignature(0, true)),
+            new(7, 27, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction mutCaller = new("run", IrFunctionKind.Ordinary, 20, false, 0, 0, 0, true, ContractParameterType.Integer, [mutB], isExported: true, abiName: "run");
+        IrModule mutMod = new("MutVtableMod", 1, [initFn, mutCaller, targetFn]);
+        (_, IrOptimizationReport mutRep) = IrDevirtualizer.Devirtualize(mutMod);
+        Assert.AreEqual(0, mutRep.InstructionsEliminated);
+    }
+
+    [TestMethod]
+    public void ClosedWorldObjectVtableDevirtAndRemainingDataFlowBranchesWork()
+    {
+        // 1. Closed-world monomorphic C# virtual dispatch (instance + non-instance variants).
+        IrBasicBlock instTargetB = new(0, 100, 102,
+        [
+            new(0, 100, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(1, 103, OpCode.DROP),
+            new(2, 104, OpCode.PUSH7),
+            new(3, 105, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction instTarget = new("VirtualInstImpl", IrFunctionKind.Ordinary, 100, true, 0, 1, 1, true, ContractParameterType.Integer, [instTargetB]);
+
+        IrBasicBlock staticTargetB = new(0, 120, 121,
+        [
+            new(0, 120, OpCode.PUSH9),
+            new(1, 121, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction staticTarget = new("VirtualStaticImpl", IrFunctionKind.Ordinary, 120, false, 0, 0, 0, true, ContractParameterType.Integer, [staticTargetB]);
+
+        IrBasicBlock initB = new(0, 0, 15,
+        [
+            new(0, 0, OpCode.INITSSLOT, new byte[] { 1 }),
+            new(1, 2, OpCode.PUSHA, branchTargetOffset: 120) { TargetFunction = staticTarget },
+            new(2, 7, OpCode.PUSHA, branchTargetOffset: 100) { TargetFunction = instTarget },
+            new(3, 12, OpCode.PUSH2),
+            new(4, 13, OpCode.PACK),
+            new(5, 14, OpCode.STSFLD0),
+            new(6, 15, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction initFn = new("_initialize", IrFunctionKind.StaticInitializer, 0, false, 0, 0, 0, false, ContractParameterType.Void, [initB]);
+
+        IrBasicBlock objCallB = new(0, 20, 50,
+        [
+            new(0, 20, OpCode.PUSH1),
+            new(1, 21, OpCode.LDSFLD0),
+            new(2, 22, OpCode.PUSH2),
+            new(3, 23, OpCode.PACKSTRUCT),
+            new(4, 24, OpCode.DUP),
+            new(5, 25, OpCode.DUP),
+            new(6, 26, OpCode.SIZE),
+            new(7, 27, OpCode.DEC),
+            new(8, 28, OpCode.PICKITEM),
+            new(9, 29, OpCode.PUSH0),
+            new(10, 30, OpCode.PICKITEM),
+            new(11, 31, OpCode.CALLA, callSignature: new IrCallSignature(1, true)),
+            new(12, 32, OpCode.DROP),
+            new(13, 33, OpCode.PUSH1),
+            new(14, 34, OpCode.LDSFLD0),
+            new(15, 35, OpCode.PUSH2),
+            new(16, 36, OpCode.PACKSTRUCT),
+            new(17, 37, OpCode.DUP),
+            new(18, 38, OpCode.DUP),
+            new(19, 39, OpCode.SIZE),
+            new(20, 40, OpCode.DEC),
+            new(21, 41, OpCode.PICKITEM),
+            new(22, 42, OpCode.PUSH1),
+            new(23, 43, OpCode.PICKITEM),
+            new(24, 44, OpCode.SWAP),
+            new(25, 45, OpCode.DROP),
+            new(26, 46, OpCode.CALLA, callSignature: new IrCallSignature(0, true)),
+            new(27, 47, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction objCaller = new("callVirtual", IrFunctionKind.Ordinary, 20, false, 0, 0, 0, true, ContractParameterType.Integer, [objCallB], isExported: true, abiName: "callVirtual");
+        IrModule vtableMod = new("ClosedWorldObjMod", 1, [initFn, objCaller, instTarget, staticTarget]);
+        (IrModule devirtMod, IrOptimizationReport devirtRep) = IrDevirtualizer.Devirtualize(vtableMod);
+        Assert.AreEqual(2, devirtRep.InstructionsEliminated);
+        var callerIns = devirtMod.Functions.Single(static f => f.Name == "callVirtual").BasicBlocks[0].Instructions;
+        Assert.IsTrue(callerIns.Any(static i => i.OpCode == OpCode.CALL_L && i.TargetFunction?.Name == "VirtualInstImpl"));
+        Assert.IsTrue(callerIns.Any(static i => i.OpCode == OpCode.CALL_L && i.TargetFunction?.Name == "VirtualStaticImpl"));
+
+        // 2. Remaining Evaluation.cs constant comparisons, ByteString NOTEQUAL, Null!=Null, and SIZE predicates.
+        IrBasicBlock evalB = new(0, 0, 80,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 }),
+            new(1, 3, OpCode.PUSH2), new(2, 4, OpCode.PUSH5), new(3, 5, OpCode.LT), new(4, 6, OpCode.DROP),
+            new(5, 7, OpCode.PUSH2), new(6, 8, OpCode.PUSH5), new(7, 9, OpCode.LE), new(8, 10, OpCode.DROP),
+            new(9, 11, OpCode.PUSH5), new(10, 12, OpCode.PUSH2), new(11, 13, OpCode.GT), new(12, 14, OpCode.DROP),
+            new(13, 15, OpCode.PUSH5), new(14, 16, OpCode.PUSH2), new(15, 17, OpCode.GE), new(16, 18, OpCode.DROP),
+            new(17, 19, OpCode.PUSH5), new(18, 20, OpCode.PUSH5), new(19, 21, OpCode.NUMEQUAL), new(20, 22, OpCode.DROP),
+            new(21, 23, OpCode.PUSH5), new(22, 24, OpCode.PUSH2), new(23, 25, OpCode.NUMNOTEQUAL), new(24, 26, OpCode.DROP),
+            new(25, 27, OpCode.PUSH5), new(26, 28, OpCode.PUSH2), new(27, 29, OpCode.NOTEQUAL), new(28, 30, OpCode.DROP),
+            new(29, 31, OpCode.PUSHDATA1, new byte[] { 0x01, 0x41 }),
+            new(30, 34, OpCode.PUSHDATA1, new byte[] { 0x01, 0x42 }),
+            new(31, 37, OpCode.NOTEQUAL), new(32, 38, OpCode.DROP),
+            new(33, 39, OpCode.PUSHNULL), new(34, 40, OpCode.PUSHNULL), new(35, 41, OpCode.NOTEQUAL), new(36, 42, OpCode.DROP),
+            new(37, 43, OpCode.LDARG0), new(38, 44, OpCode.SIZE), new(39, 45, OpCode.PUSH4), new(40, 46, OpCode.LT), new(41, 47, OpCode.DROP),
+            new(42, 48, OpCode.LDARG0), new(43, 49, OpCode.SIZE), new(44, 50, OpCode.PUSH4), new(45, 51, OpCode.LE), new(46, 52, OpCode.DROP),
+            new(47, 53, OpCode.LDARG0), new(48, 54, OpCode.SIZE), new(49, 55, OpCode.PUSH4), new(50, 56, OpCode.GT), new(51, 57, OpCode.DROP),
+            new(52, 58, OpCode.LDARG0), new(53, 59, OpCode.SIZE), new(54, 60, OpCode.PUSH4), new(55, 61, OpCode.GE), new(56, 62, OpCode.DROP),
+            new(57, 63, OpCode.LDARG0), new(58, 64, OpCode.SIZE), new(59, 65, OpCode.PUSH4), new(60, 66, OpCode.NUMEQUAL), new(61, 67, OpCode.DROP),
+            new(62, 68, OpCode.LDARG0), new(63, 69, OpCode.SIZE), new(64, 70, OpCode.PUSH4), new(65, 71, OpCode.NUMNOTEQUAL), new(66, 72, OpCode.DROP),
+            new(67, 73, OpCode.PUSH0), new(68, 74, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction evalFn = new("RemainingEval", IrFunctionKind.Ordinary, 0, true, 0, 2, 2, true, ContractParameterType.Integer, [evalB]);
+        IrFunctionDataFlow evalFlow = IrDataFlow.Analyze(evalFn, [new IrSlotValue(IrValueKind.Integer), new IrSlotValue(IrValueKind.Integer)]);
+        Assert.AreEqual(true, evalFlow.GetProducedValues(evalB.Instructions[3])[0].BoolConstant);
+        Assert.AreEqual(true, evalFlow.GetProducedValues(evalB.Instructions[31])[0].BoolConstant);
+        Assert.AreEqual(false, evalFlow.GetProducedValues(evalB.Instructions[35])[0].BoolConstant);
+        Assert.IsTrue(evalFlow.GetProducedValues(evalB.Instructions[40])[0].Predicate?.CompareToSize == true);
+        Assert.IsTrue(evalFlow.GetProducedValues(evalB.Instructions[65])[0].Predicate?.CompareToSize == true);
+
+        // 3. Direct stack-value narrowing (DUP before JMPIF) on Unknown, Boolean, and Integer.
+        foreach (IrValueKind kind in new[] { IrValueKind.Unknown, IrValueKind.Boolean, IrValueKind.Integer })
+        {
+            IrBasicBlock s0 = new(0, 0, 4,
+            [
+                new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+                new(1, 3, OpCode.LDARG0),
+                new(2, 4, OpCode.DUP),
+                new(3, 5, OpCode.JMPIF_L, branchTargetOffset: 20),
+            ], isEntryBlock: true);
+            IrBasicBlock sFalse = new(1, 10, 10, [new(4, 10, OpCode.RET)]);
+            IrBasicBlock sTrue = new(2, 20, 20, [new(5, 20, OpCode.RET)]);
+            s0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+            s0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+            IrFunction sFn = new($"StackNarrow_{kind}", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Any, [s0, sFalse, sTrue]);
+            IrFunctionDataFlow sFlow = IrDataFlow.Analyze(sFn, [new IrSlotValue(kind)]);
+            if (kind == IrValueKind.Unknown)
+                Assert.IsTrue(sFlow.GetConsumedValues(sTrue.Instructions[0])[0].IsKnownNonNull);
+            else if (kind == IrValueKind.Boolean)
+                Assert.AreEqual(true, sFlow.GetConsumedValues(sTrue.Instructions[0])[0].BoolConstant);
+            else
+                Assert.AreEqual(BigInteger.Zero, sFlow.GetConsumedValues(sFalse.Instructions[0])[0].IntConstant);
+        }
+    }
+
+    [TestMethod]
+    public void ExceptionFlowUnresolvedEdgesAndSavedDepthIntersectionsWork()
+    {
+        static bool Rejects(IrFunction fn, string expected)
+            => IrStackVerifier.Verify(fn).Any(d => d.Message.Contains(expected, StringComparison.Ordinal));
+
+        // 1. Unresolved TRY catch target offset (with valid finally) and unresolved TRY finally target offset (with valid catch).
+        IrBasicBlock badCatch = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, branchTargetOffset: 999, secondaryBranchTargetOffset: 20)], isEntryBlock: true);
+        IrBasicBlock badCatchFin = new(1, 20, 20, [new(1, 20, OpCode.ENDFINALLY)]);
+        badCatch.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.TryFinally));
+        Assert.IsTrue(Rejects(new("BadCatch", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badCatch, badCatchFin]), "TRY catch target"));
+
+        IrBasicBlock badFin = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, branchTargetOffset: 20, secondaryBranchTargetOffset: 999)], isEntryBlock: true);
+        IrBasicBlock badFinCatch = new(1, 20, 21, [new(1, 20, OpCode.DROP), new(2, 21, OpCode.RET)]);
+        badFin.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.TryCatch));
+        Assert.IsTrue(Rejects(new("BadFin", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badFin, badFinCatch]), "TRY finally target"));
+
+        // 2. Unresolved ENDTRY resume target.
+        IrBasicBlock er0 = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, branchTargetOffset: 20)], isEntryBlock: true);
+        IrBasicBlock er1 = new(1, 10, 10, [new(1, 10, OpCode.ENDTRY_L, branchTargetOffset: 999)]);
+        IrBasicBlock erCatch = new(2, 20, 21, [new(2, 20, OpCode.DROP), new(3, 21, OpCode.RET)]);
+        er0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        er0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.TryCatch));
+        Assert.IsTrue(Rejects(new("BadEndTry", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [er0, er1, erCatch]), "ENDTRY resume target"));
+
+        // 3. Conditional and unconditional branches with missing resolved target edges.
+        IrBasicBlock badCond = new(0, 0, 1, [new(0, 0, OpCode.PUSHT), new(1, 1, OpCode.JMPIF_L, branchTargetOffset: 999)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadCond", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badCond]), "missing a resolved branch target"));
+
+        IrBasicBlock badJmp = new(0, 0, 0, [new(0, 0, OpCode.JMP_L, branchTargetOffset: 999)], isEntryBlock: true);
+        Assert.IsTrue(Rejects(new("BadJmp", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [badJmp]), "target could not be resolved"));
+
+        // 4. IntersectSavedDepths (disagreeing saved DEPTH values) & FinallyStacksEqual mismatch at join.
+        IrBasicBlock f0 = new(0, 0, 3,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+            new(1, 3, OpCode.TRY_L, secondaryBranchTargetOffset: 30),
+        ], isEntryBlock: true);
+        IrBasicBlock f1 = new(1, 10, 10, [new(2, 10, OpCode.ENDTRY_L, branchTargetOffset: 40)]);
+        IrBasicBlock f2 = new(2, 20, 20, [new(3, 20, OpCode.JMP_L, branchTargetOffset: 40)]);
+        IrBasicBlock fFin = new(3, 30, 30, [new(4, 30, OpCode.ENDFINALLY)]);
+        IrBasicBlock fJoin = new(4, 40, 40, [new(5, 40, OpCode.RET)]);
+        f0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        f0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.UnconditionalBranch)); // not actually used by TRY_L
+        f0.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.TryFinally));
+        f1.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.EndTryResume));
+        f2.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.UnconditionalBranch));
+        Assert.IsTrue(IrStackVerifier.Verify(new IrFunction("FinMismatch", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void,
+            [f0, f1, f2, fFin, fJoin])).Count > 0);
+    }
+
+    [TestMethod]
+    public void ControlFlowSimplifierLicmAndOutlinerEdgeCasesWork()
+    {
+        // 1. IrControlFlowSimplifier: DataFlow-proven JMPIF_L, same-target JMPIF_L, and same-target JMPLT_L.
+        IrBasicBlock cf0 = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 2 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 20),
+        ], isEntryBlock: true);
+        IrBasicBlock cf1 = new(1, 10, 13, [new(3, 10, OpCode.LDARG0), new(4, 11, OpCode.JMPIF_L, branchTargetOffset: 20)]);
+        IrBasicBlock cf2 = new(2, 20, 24, [new(5, 20, OpCode.LDARG1), new(6, 21, OpCode.PUSH5), new(7, 22, OpCode.JMPLT_L, branchTargetOffset: 30)]);
+        IrBasicBlock cf3 = new(3, 30, 31, [new(8, 30, OpCode.PUSH1), new(9, 31, OpCode.RET)]);
+        cf0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        cf0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        cf1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        cf1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalFalse));
+        cf2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalTrue));
+        cf2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalFalse));
+        IrFunction cfFn = new("SimplifyEdges", IrFunctionKind.Ordinary, 0, true, 0, 2, 2, true, ContractParameterType.Integer, [cf0, cf1, cf2, cf3]);
+        (IrFunction cfOut, IrOptimizationReport cfRep) = IrControlFlowSimplifier.SimplifyControlFlow(
+            cfFn,
+            static f => IrDataFlow.Analyze(f, [new IrSlotValue(IrValueKind.Boolean, BoolConstant: true), new IrSlotValue(IrValueKind.Integer)]),
+            noReturnFunctions: null);
+        Assert.IsTrue(cfRep.BranchesSimplified >= 2);
+        Assert.IsNotNull(cfOut);
+
+        IrBasicBlock cfSame0 = new(0, 0, 4,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 20),
+        ], isEntryBlock: true);
+        IrBasicBlock cfSame1 = new(1, 20, 21, [new(3, 20, OpCode.PUSH1), new(4, 21, OpCode.RET)]);
+        cfSame0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalTrue));
+        cfSame0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        IrFunction cfSameFn = new("SameTargetBool", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Integer, [cfSame0, cfSame1]);
+        (_, IrOptimizationReport cfSameRep) = IrControlFlowSimplifier.SimplifyControlFlow(
+            cfSameFn,
+            static f => IrDataFlow.Analyze(f, [new IrSlotValue(IrValueKind.Boolean)]),
+            noReturnFunctions: null);
+        Assert.IsTrue(cfSameRep.BranchesSimplified >= 1);
+
+        // 2. IrLicm: hoist repeated loop-header [LDARG0, SIZE] into single-entry preheader.
+        IrBasicBlock pre = new(0, 0, 4,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 1 }),
+            new(1, 3, OpCode.PUSH0),
+            new(2, 4, OpCode.STLOC0),
+        ], isEntryBlock: true);
+        IrBasicBlock hdr = new(1, 10, 22,
+        [
+            new(3, 10, OpCode.LDLOC0),
+            new(4, 11, OpCode.LDARG0),
+            new(5, 12, OpCode.SIZE),
+            new(6, 13, OpCode.JMPGE_L, branchTargetOffset: 40),
+        ]);
+        IrBasicBlock lBody = new(2, 25, 36,
+        [
+            new(7, 25, OpCode.LDARG0),
+            new(8, 26, OpCode.SIZE),
+            new(9, 27, OpCode.DROP),
+            new(10, 28, OpCode.LDARG0),
+            new(11, 29, OpCode.SIZE),
+            new(12, 30, OpCode.DROP),
+            new(13, 31, OpCode.LDLOC0),
+            new(14, 32, OpCode.INC),
+            new(15, 33, OpCode.STLOC0),
+            new(16, 34, OpCode.JMP_L, branchTargetOffset: 10),
+        ]);
+        IrBasicBlock lExit = new(3, 40, 41, [new(17, 40, OpCode.LDLOC0), new(18, 41, OpCode.RET)]);
+        pre.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        hdr.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalTrue));
+        hdr.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalFalse));
+        lBody.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.UnconditionalBranch));
+        IrFunction licmFn = new("HoistSize", IrFunctionKind.Ordinary, 0, true, 1, 1, 1, true, ContractParameterType.Integer, [pre, hdr, lBody, lExit]);
+        (IrFunction licmOut, IrOptimizationReport licmRep) = RunGvn(licmFn);
+        Assert.IsTrue(licmRep.HasChanges);
+        Assert.AreEqual(2, licmOut.LocalSlotCount);
+
+        // 3. IrOutliner: Case A repeated 1-block cold slow path outlined into shared helper.
+        static IrBasicBlock MakeColdBlock(int id, int startOff, int mergeOff, int baseIdx) => new(id, startOff, startOff + 10,
+        [
+            new(baseIdx + 0, startOff + 0, OpCode.PUSH1),
+            new(baseIdx + 1, startOff + 1, OpCode.ADD),
+            new(baseIdx + 2, startOff + 2, OpCode.PUSH1),
+            new(baseIdx + 3, startOff + 3, OpCode.SUB),
+            new(baseIdx + 4, startOff + 4, OpCode.PUSHINT32, new byte[] { 0, 0, 0, 0x10 }),
+            new(baseIdx + 5, startOff + 5, OpCode.MOD),
+            new(baseIdx + 6, startOff + 6, OpCode.PUSHINT32, new byte[] { 1, 0, 0, 0 }),
+            new(baseIdx + 7, startOff + 7, OpCode.ADD),
+            new(baseIdx + 8, startOff + 8, OpCode.JMP_L, branchTargetOffset: mergeOff),
+        ]);
+        IrBasicBlock og1 = new(0, 0, 5,
+        [
+            new(0, 0, OpCode.PUSH1),
+            new(1, 1, OpCode.DUP),
+            new(2, 2, OpCode.SIZE),
+            new(3, 3, OpCode.PUSH4),
+            new(4, 4, OpCode.JMPLE_L, branchTargetOffset: 100),
+        ], isEntryBlock: true);
+        IrBasicBlock os1 = MakeColdBlock(1, 10, 100, 10);
+        IrBasicBlock og2 = new(2, 100, 104,
+        [
+            new(20, 100, OpCode.DUP),
+            new(21, 101, OpCode.SIZE),
+            new(22, 102, OpCode.PUSH4),
+            new(23, 103, OpCode.JMPLE_L, branchTargetOffset: 200),
+        ]);
+        IrBasicBlock os2 = MakeColdBlock(3, 110, 200, 30);
+        IrBasicBlock oEnd = new(4, 200, 200, [new(40, 200, OpCode.RET)]);
+        og1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        og1.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        os1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.UnconditionalBranch));
+        og2.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.ConditionalTrue));
+        og2.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.ConditionalFalse));
+        os2.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.UnconditionalBranch));
+        IrFunction oFn = new("OutlineCaseA", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [og1, os1, og2, os2, oEnd]);
+        IrModule oMod = new("OutlineCaseAMod", 0, [oFn]);
+        (IrModule oOut, IrOptimizationReport oRep) = IrOutliner.OutlineColdRegions(oMod);
+        Assert.IsTrue(oRep.HasChanges);
+        Assert.IsTrue(oOut.Functions.Any(static f => f.Kind == IrFunctionKind.OutlinedHelper));
+
+        // 4. InferReturnValueKind: heterogeneous returns -> Unknown; homogeneous -> Integer.
+        IrBasicBlock h0 = new(0, 0, 2, [new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }), new(1, 3, OpCode.LDARG0), new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 20)], isEntryBlock: true);
+        IrBasicBlock h1 = new(1, 10, 11, [new(3, 10, OpCode.PUSH1), new(4, 11, OpCode.RET)]);
+        IrBasicBlock h2 = new(2, 20, 21, [new(5, 20, OpCode.PUSHT), new(6, 21, OpCode.RET)]);
+        h0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        h0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        IrFunction hetFn = new("HetRet", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Any, [h0, h1, h2]);
+        Assert.AreEqual(IrValueKind.Unknown, hetFn.AnalyzeDataFlow().InferReturnValueKind());
+    }
+}

@@ -409,6 +409,22 @@ public static class IrOptimizer
         IrValueKind.Struct or
         IrValueKind.Map;
 
+    internal static bool CanEqualNullWithoutFault(IrStackValue leftOperand) => leftOperand.Kind switch
+    {
+        IrValueKind.Null or
+        IrValueKind.Boolean or
+        IrValueKind.Integer or
+        IrValueKind.Array or
+        IrValueKind.Struct or
+        IrValueKind.Map or
+        IrValueKind.Buffer or
+        IrValueKind.Pointer or
+        IrValueKind.InteropInterface => true,
+        IrValueKind.ByteString => leftOperand.ByteStringConstant is { } bs &&
+            bs.Bytes.Length <= (int)ExecutionEngineLimits.Default.MaxComparableSize,
+        _ => false,
+    };
+
     internal static void RemapTargetFunctions(
         List<IrFunction> functions,
         Dictionary<IrFunction, IrFunction> functionRemap)

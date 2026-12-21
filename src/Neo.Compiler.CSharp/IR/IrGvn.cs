@@ -409,9 +409,11 @@ internal static class IrGvn
         OpCode.EQUAL or OpCode.NOTEQUAL or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL or
         OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE;
 
+    // EQUAL and NOTEQUAL dispatch x1.Equals(x2, Limits) on the left operand and are not
+    // fault-commutative when one operand can exceed MaxComparableSize.
     private static bool IsCommutativeBinaryOp(OpCode op) => op is
         OpCode.ADD or OpCode.MUL or OpCode.AND or OpCode.OR or OpCode.XOR or
-        OpCode.MIN or OpCode.MAX or OpCode.EQUAL or OpCode.NOTEQUAL or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL;
+        OpCode.MIN or OpCode.MAX or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL;
 
     private static PureExprKey CanonicalizeBinaryKey(OpCode op, PureAtom a, PureAtom b)
     {

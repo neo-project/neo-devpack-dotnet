@@ -454,16 +454,9 @@ public static partial class IrDataFlow
             }
             else if (inputs[0].IsKnownNonNull || inputs[1].IsKnownNonNull)
             {
-                IrStackValue nonNullOther = inputs[0].Kind == IrValueKind.Null ? inputs[1] : inputs[0];
-                bool comparableSafe = nonNullOther.Kind switch
-                {
-                    IrValueKind.Boolean or IrValueKind.Integer or IrValueKind.Array or
-                    IrValueKind.Map or IrValueKind.Buffer or IrValueKind.Pointer or
-                    IrValueKind.InteropInterface => true,
-                    IrValueKind.ByteString => nonNullOther.ByteStringConstant is { } obs &&
-                        obs.Bytes.Length <= (int)ExecutionEngineLimits.Default.MaxComparableSize,
-                    _ => false,
-                };
+                bool comparableSafe = inputs[0].Kind == IrValueKind.Null
+                    ? inputs[1].IsKnownNonNull
+                    : (inputs[1].Kind == IrValueKind.Null && inputs[0].IsKnownNonNull && IrOptimizer.CanEqualNullWithoutFault(inputs[0]));
                 if (comparableSafe)
                 {
                     if (op == OpCode.EQUAL) return fresh(IrValueKind.Boolean, null, false, null);
