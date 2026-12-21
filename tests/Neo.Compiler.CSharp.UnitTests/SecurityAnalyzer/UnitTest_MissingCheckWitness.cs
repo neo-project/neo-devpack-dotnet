@@ -1164,6 +1164,121 @@ public class Contract : SmartContract
             CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "tryCatchSwallowWithFinallyVulnerable");
         }
 
+        [TestMethod]
+        public void Test_MissingCheckWitness_TracksCatchableTryInstructionsWithoutEndTryFalsePositives()
+        {
+            const string source = @"using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Native;
+using Neo.SmartContract.Framework.Services;
+using System;
+
+public class CatchableContract : SmartContract
+{
+    public static void SafeEarlyReturnInTry(UInt160 owner, UInt160 externalContract)
+    {
+        try
+        {
+            if (!Runtime.CheckWitness(owner))
+                return;
+            Contract.Call(externalContract, ""ping"", CallFlags.ReadOnly);
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, 1);
+        }
+    }
+
+    public static void VulnerableExternalCallCatchBypass(UInt160 owner, UInt160 externalContract)
+    {
+        try
+        {
+            Contract.Call(externalContract, ""ping"", CallFlags.ReadOnly);
+            if (!Runtime.CheckWitness(owner))
+                ExecutionEngine.Abort();
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x02 }, 1);
+        }
+    }
+
+    public static void VulnerableTokenCallCatchBypass(UInt160 owner)
+    {
+        try
+        {
+            _ = GAS.BalanceOf(owner);
+            ExecutionEngine.Assert(Runtime.CheckWitness(owner));
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x03 }, 1);
+        }
+    }
+
+    public static void VulnerableDivisionCatchBypass(UInt160 owner, int divisor)
+    {
+        try
+        {
+            int q = 10 / divisor;
+            if (q > 0)
+                ExecutionEngine.Assert(Runtime.CheckWitness(owner));
+            else
+                ExecutionEngine.Abort();
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x04 }, 1);
+        }
+    }
+
+    public static void ThrowInsideFinallyReachesOuterCatch(UInt160 owner)
+    {
+        try
+        {
+            try
+            {
+                if (!Runtime.CheckWitness(owner))
+                    throw new Exception();
+            }
+            finally
+            {
+                throw new Exception();
+            }
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x05 }, 1);
+        }
+    }
+
+    public static void MultipleNormalEndTryExitsWithFinally(int x)
+    {
+        try
+        {
+            if (x > 5)
+                return;
+            if (x < 0)
+                return;
+        }
+        finally
+        {
+            Runtime.Log(""cleanup"");
+        }
+
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x06 }, x);
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "safeEarlyReturnInTry");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "vulnerableExternalCallCatchBypass");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "vulnerableTokenCallCatchBypass");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "vulnerableDivisionCatchBypass");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "throwInsideFinallyReachesOuterCatch");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "multipleNormalEndTryExitsWithFinally");
+        }
+
         private static MethodToken LifecycleToken(string method, CallFlags flags)
         {
             return new MethodToken

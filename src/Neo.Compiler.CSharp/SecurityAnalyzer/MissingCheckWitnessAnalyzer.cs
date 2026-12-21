@@ -17,6 +17,7 @@ using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Native;
 using Neo.VM;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -398,6 +399,11 @@ namespace Neo.Compiler.SecurityAnalyzer
                         continue;
                     }
 
+                    if (activeTryFrames.Count > 0 && CanThrowCatchableException(instruction))
+                    {
+                        EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks);
+                    }
+
                     switch (opCode)
                     {
                         case OpCode.NOP:
@@ -462,34 +468,16 @@ namespace Neo.Compiler.SecurityAnalyzer
                                 {
                                     TryHandlerFrame ended = activeTryFrames[^1];
                                     activeTryFrames.RemoveAt(activeTryFrames.Count - 1);
-                                    if (!ended.IsFinally)
+                                    if (!ended.IsFinally && ended.FinallyAddr >= 0)
                                     {
-                                        if (ended.CatchAddr >= 0
-                                            && contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(ended.CatchAddr, out BasicBlock? catchBlock))
+                                        activeTryFrames.Add(new TryHandlerFrame(-1, ended.FinallyAddr, IsFinally: true));
+                                        if (!finallyEndPointers.TryGetValue(ended.FinallyAddr, out HashSet<int>? endTargets))
                                         {
-                                            List<TryHandlerFrame> catchFrames = new(activeTryFrames.Count + 1);
-                                            catchFrames.AddRange(activeTryFrames);
-                                            catchFrames.Add(new TryHandlerFrame(-1, ended.FinallyAddr));
-                                            EnqueueBlock(
-                                                catchBlock,
-                                                BlockEntryState.CreateConservative(catchFrames, finallyEndPointers),
-                                                methodStart,
-                                                methodEnd,
-                                                blockStates,
-                                                pendingBlocks);
+                                            endTargets = new HashSet<int>();
+                                            finallyEndPointers[ended.FinallyAddr] = endTargets;
                                         }
-
-                                        if (ended.FinallyAddr >= 0)
-                                        {
-                                            activeTryFrames.Add(new TryHandlerFrame(-1, ended.FinallyAddr, IsFinally: true));
-                                            if (!finallyEndPointers.TryGetValue(ended.FinallyAddr, out HashSet<int>? endTargets))
-                                            {
-                                                endTargets = new HashSet<int>();
-                                                finallyEndPointers[ended.FinallyAddr] = endTargets;
-                                            }
-                                            endTargets.Add(endPointer);
-                                            targetAddr = ended.FinallyAddr;
-                                        }
+                                        endTargets.Add(endPointer);
+                                        targetAddr = ended.FinallyAddr;
                                     }
                                 }
 
@@ -774,6 +762,43 @@ namespace Neo.Compiler.SecurityAnalyzer
                 returnsWithoutWitness,
                 throwsWithoutWitness,
                 returnedWitnessValue);
+        }
+
+        private static bool CanThrowCatchableException(VM.Instruction instruction)
+        {
+            switch (instruction.OpCode)
+            {
+                case OpCode.CALLT:
+                case OpCode.CALLA:
+                case OpCode.DIV:
+                case OpCode.MOD:
+                case OpCode.POW:
+                case OpCode.SQRT:
+                case OpCode.MODMUL:
+                case OpCode.MODPOW:
+                case OpCode.PICKITEM:
+                case OpCode.SETITEM:
+                case OpCode.REMOVE:
+                case OpCode.POPITEM:
+                case OpCode.SUBSTR:
+                case OpCode.LEFT:
+                case OpCode.RIGHT:
+                case OpCode.UNPACK:
+                case OpCode.CONVERT:
+                    return true;
+
+                case OpCode.SYSCALL:
+                    if (instruction.Operand.Length == 4)
+                    {
+                        uint hash = BinaryPrimitives.ReadUInt32LittleEndian(instruction.Operand.Span);
+                        return hash == ApplicationEngine.System_Contract_Call.Hash
+                            || hash == ApplicationEngine.System_Runtime_LoadScript.Hash;
+                    }
+                    return false;
+
+                default:
+                    return false;
+            }
         }
 
         private static bool EnqueueExceptionHandlers(
