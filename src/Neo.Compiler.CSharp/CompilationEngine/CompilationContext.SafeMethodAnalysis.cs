@@ -119,7 +119,7 @@ namespace Neo.Compiler
             Queue<MethodConvert> pending = new();
             HashSet<MethodConvert> reachableDelegateTargets = new();
             bool hasDelegateInvocation = false;
-            bool hasExternalDelegateParameter = roots.Any(r => r.Symbol.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate));
+            bool hasExternalDelegateSource = roots.Any(r => r.Symbol.Parameters.Any(p => p.Type.TypeKind == TypeKind.Delegate));
             bool enqueuedAllContractDelegates = false;
 
             void Enqueue(MethodConvert candidate)
@@ -151,21 +151,22 @@ namespace Neo.Compiler
                         Enqueue(delegateTarget);
                 }
 
-                if (current.HasNonVirtualCallA)
-                {
-                    if (!hasDelegateInvocation)
-                    {
-                        hasDelegateInvocation = true;
-                        foreach (MethodConvert delegateTarget in reachableDelegateTargets)
-                            Enqueue(delegateTarget);
-                    }
+                if (current.HasExternalDelegateSource)
+                    hasExternalDelegateSource = true;
 
-                    if (!enqueuedAllContractDelegates && (hasExternalDelegateParameter || reachableDelegateTargets.Count == 0))
-                    {
-                        enqueuedAllContractDelegates = true;
-                        foreach (MethodConvert contractDelegateTarget in EnumerateAllDelegateTargets())
-                            Enqueue(contractDelegateTarget);
-                    }
+                if (current.HasNonVirtualCallA && !hasDelegateInvocation)
+                {
+                    hasDelegateInvocation = true;
+                    foreach (MethodConvert delegateTarget in reachableDelegateTargets)
+                        Enqueue(delegateTarget);
+                }
+
+                if (hasDelegateInvocation && !enqueuedAllContractDelegates &&
+                    (hasExternalDelegateSource || reachableDelegateTargets.Count == 0))
+                {
+                    enqueuedAllContractDelegates = true;
+                    foreach (MethodConvert contractDelegateTarget in EnumerateAllDelegateTargets())
+                        Enqueue(contractDelegateTarget);
                 }
             }
 

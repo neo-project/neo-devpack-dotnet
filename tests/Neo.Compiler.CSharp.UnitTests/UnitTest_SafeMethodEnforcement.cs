@@ -960,5 +960,77 @@ public static class SameFullyQualifiedNameSafeExternalContract
             Assert.IsFalse(context.Success);
             Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
         }
+
+        [TestMethod]
+        public void SafeMethod_StaticFieldDelegateWithBenignLocalDelegate_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static readonly System.Func<int> s_handler = MutatingHelper;
+
+    private static int MutatingHelper()
+    {
+        Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        return 1;
+    }
+
+    private static int SafeLocal() => 2;
+
+    [Safe]
+    public static int Bypass()
+    {
+        System.Func<int> benign = SafeLocal;
+        return benign() + s_handler();
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ArrayAndHelperFieldDelegateWithBenignLocalDelegate_FailsCompilation()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static readonly System.Func<int>[] s_handlers = [MutatingHelper];
+
+    private static int MutatingHelper()
+    {
+        Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        return 1;
+    }
+
+    private static int Run(System.Func<int> fn) => fn();
+
+    [Safe]
+    public static int BypassViaArray()
+    {
+        System.Func<int> benign = () => 1;
+        return Run(benign) + Run(s_handlers[0]);
+    }"));
+
+            Assert.IsFalse(context.Success);
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_NonDelegateStaticFieldWithLocalSafeDelegate_Compiles()
+        {
+            var context = TestHelper.CompileSingleContract(Compile(@"
+    private static int s_factor = 3;
+
+    public static void Mutate()
+    {
+        System.Action writer = () => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+        writer();
+    }
+
+    [Safe]
+    public static int Compute(int x)
+    {
+        System.Func<int, int> inc = v => v + s_factor;
+        return inc(x);
+    }"));
+
+            Assert.IsTrue(context.Success, string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+        }
     }
 }
