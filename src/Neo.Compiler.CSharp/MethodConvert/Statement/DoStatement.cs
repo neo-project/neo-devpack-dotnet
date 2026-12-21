@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
 
@@ -54,8 +55,20 @@ namespace Neo.Compiler
             startTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertStatement(model, syntax.Statement);
             continueTarget.Instruction = AddInstruction(OpCode.NOP);
-            ConvertExpression(model, syntax.Condition);
-            Jump(OpCode.JMPIF_L, startTarget);
+
+            if (TryProcessZeroOrFalseCondition(model, syntax.Condition, SyntaxKind.EqualsExpression))
+            {
+                JumpIfFalseLong(startTarget);
+            }
+            else if (TryProcessZeroOrFalseCondition(model, syntax.Condition, SyntaxKind.NotEqualsExpression))
+            {
+                JumpIfTrueLong(startTarget);
+            }
+            else
+            {
+                ConvertExpression(model, syntax.Condition);
+                JumpIfTrueLong(startTarget);
+            }
             breakTarget.Instruction = AddInstruction(OpCode.NOP);
             PopContinueTarget();
             PopBreakTarget();
