@@ -1532,5 +1532,195 @@ public class InstanceSafeContract : SmartContract
                 syscallArrayMutation.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
                 string.Join('\n', syscallArrayMutation.Diagnostics.Select(d => d.ToString())));
         }
+
+        [TestMethod]
+        public void SafeMethod_InnerCatchInsideOuterFinally_PreservesOuterFinallyFrame()
+        {
+            var outerFinallyWrites = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Run()
+    {
+        System.Action action = Reader;
+        try
+        {
+            try { throw new System.Exception(); }
+            catch { }
+            action = Reader;
+        }
+        finally
+        {
+            action = Writer;
+        }
+        action();
+    }"));
+            Assert.IsFalse(outerFinallyWrites.Success);
+            Assert.IsTrue(
+                outerFinallyWrites.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', outerFinallyWrites.Diagnostics.Select(d => d.ToString())));
+
+            var outerFinallySanitizes = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Run()
+    {
+        System.Action action = Reader;
+        try
+        {
+            try { throw new System.Exception(); }
+            catch { }
+            action = Writer;
+        }
+        finally
+        {
+            action = Reader;
+        }
+        action();
+    }"));
+            Assert.IsTrue(
+                outerFinallySanitizes.Success,
+                string.Join('\n', outerFinallySanitizes.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_StackShufflesCarriersAndBranchEdges_Validated()
+        {
+            var safeComplexFlow = TestHelper.CompileSingleContract(Compile(@"
+    public enum Tag { None, One }
+    public struct PlainPair { public int A; public int B; }
+    public class LinkedNode { public LinkedNode? Next; public int Value; }
+
+    public class BaseCalc
+    {
+        public int Seed = 1;
+        public BaseCalc() { }
+        public BaseCalc(int a, int b) { Seed = a + b; }
+        public virtual int Eval() => Seed;
+        public virtual int Multi(int a, int b, int c) => Seed + a + b + c;
+    }
+
+    public class SafeChild : BaseCalc
+    {
+        public SafeChild() : base(2, 3) { }
+        public int CallImplicit() => Eval() + Multi(1, 2, 3);
+    }
+
+    public class MutatingSibling : BaseCalc
+    {
+        public override int Eval()
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+            return 0;
+        }
+    }
+
+    public static int TouchMutatingSibling() => new MutatingSibling().Eval();
+
+    private static int ReadA() => 10;
+    private static int ReadB() => 20;
+    private static System.Func<int> ChooseReader(bool pickA) => pickA ? ReadA : ReadB;
+    private static int Sum3(int a, int b, int c) => a + b + c;
+    private static int Sum4(int a, int b, int c, int d) => a + b + c + d;
+    private static int Sum5(int a, int b, int c, int d, int e) => a + b + c + d + e;
+
+    [OpCode(OpCode.OVER)]
+    private static extern int VmOver(int a, int b);
+
+    [OpCode(OpCode.TUCK)]
+    private static extern int VmTuck(int a, int b);
+
+    [OpCode(OpCode.ROT)]
+    private static extern int VmRot(int a, int b, int c);
+
+    [OpCode(OpCode.PICK)]
+    private static extern int VmPick(int a, int idx);
+
+    [OpCode(OpCode.ROLL)]
+    private static extern int VmRoll(int a, int idx);
+
+    [OpCode(OpCode.XDROP)]
+    private static extern void VmXDrop(int a, int idx);
+
+    [OpCode(OpCode.REVERSEN)]
+    private static extern void VmReverseN(int a, int count);
+
+    [OpCode(OpCode.MEMCPY)]
+    private static extern void VmMemCpy(byte[] dst, int di, byte[] src, int si, int count);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static int InlinedPushaAndCall(bool pickA)
+    {
+        System.Func<int> local = ReadA;
+        System.Func<int> chosen = ChooseReader(pickA);
+        return local() + chosen();
+    }
+
+    [Safe]
+    public static int Run(
+        bool flag,
+        int dynIdx,
+        Tag tag,
+        PlainPair pair,
+        LinkedNode? node,
+        Neo.SmartContract.Framework.List<int> intList)
+    {
+        ExecutionEngine.Assert(pair.A >= 0);
+        ExecutionEngine.Assert(pair.B >= 0, ""neg"");
+
+        Neo.SmartContract.Framework.List<System.Func<int>> fnList = new();
+        fnList.Add(ReadA);
+        fnList.Add(ReadB);
+        System.Func<int> popped = (System.Func<int>)((object)fnList[0]);
+
+        Map<int, int> m = new() { [1] = 2 };
+        int[] keys = m.Keys;
+        m.Remove(1);
+
+        byte[] buf = new byte[4];
+        byte[] dst = new byte[4];
+        VmMemCpy(dst, 0, buf, 0, 2);
+        string sub = ""abcd"".Substring(1, 2);
+
+        int shuf = VmOver(1, 2) + VmTuck(1, 2) + VmRot(1, 2, 3) + VmPick(7, dynIdx) + VmRoll(7, 0) + VmRoll(7, dynIdx);
+        VmXDrop(9, 0);
+        VmXDrop(9, dynIdx);
+        VmReverseN(9, dynIdx);
+
+        SafeChild child = new();
+        int sums = Sum3(1, 2, 3) + Sum4(1, 2, 3, 4) + Sum5(1, 2, 3, 4, 5);
+        return child.CallImplicit() + InlinedPushaAndCall(flag) + popped() + keys.Length + sub.Length + shuf + sums + (tag == Tag.One ? 1 : 0) + (node is null ? 0 : intList.Count);
+    }"));
+            Assert.IsTrue(
+                safeComplexFlow.Success,
+                string.Join('\n', safeComplexFlow.Diagnostics.Select(d => d.ToString())));
+
+            var minusOneFlags = TestHelper.CompileSingleContract(Compile(@"
+    [Safe]
+    public static object Get(UInt160 h) => Neo.SmartContract.Framework.Services.Contract.Call(h, ""m"", unchecked((CallFlags)(-1)), new object[] { 1 });"));
+            Assert.IsFalse(minusOneFlags.Success);
+            Assert.IsTrue(minusOneFlags.Diagnostics.Any(d => d.Id == SafeWriteCapableCallDiagnosticId));
+
+            var dynamicMethodExprCall = TestHelper.CompileSingleContract(Compile(@"
+    [Safe]
+    public static object Get(UInt160 h, bool alt) => Neo.SmartContract.Framework.Services.Contract.Call(h, alt ? ""a"" : ""b"", CallFlags.ReadOnly, new object[] { 1 });"));
+            Assert.IsFalse(dynamicMethodExprCall.Success);
+            Assert.IsTrue(dynamicMethodExprCall.Diagnostics.Any(d => d.Id == SafeWriteCapableCallDiagnosticId));
+
+            var rawDelegateParam = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static void Register() { System.Action a = WriteStorage; a(); }
+
+    [Safe]
+    public static void InvokeRaw(System.Delegate d, Neo.SmartContract.Framework.List<System.Action> list)
+    {
+        ((System.Action)d)();
+    }"));
+            Assert.IsFalse(rawDelegateParam.Success);
+            Assert.IsTrue(rawDelegateParam.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
     }
 }

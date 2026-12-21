@@ -109,7 +109,7 @@ namespace Neo.Compiler
         /// Tracks abstract delegate pointer targets (and optional small integer constants for
         /// stack/pack indexing) for per-<c>CALLA</c> interprocedural <c>[Safe]</c> analysis.
         /// </summary>
-        private readonly struct DelegateValue : IEquatable<DelegateValue>
+        private readonly struct DelegateValue
         {
             public static readonly DelegateValue Empty = new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, null);
             public static readonly DelegateValue Any = new(true, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, null);
@@ -162,14 +162,11 @@ namespace Neo.Compiler
                 return new(any, targets, containers, intConst);
             }
 
-            public bool Equals(DelegateValue other)
+            public bool ValueEquals(DelegateValue other)
                 => IsAny == other.IsAny
                    && IntConst == other.IntConst
                    && ContainerIds.SetEquals(other.ContainerIds)
                    && (IsAny || Targets.SetEquals(other.Targets));
-
-            public override bool Equals(object? obj) => obj is DelegateValue other && Equals(other);
-            public override int GetHashCode() => HashCode.Combine(IsAny, IntConst, Targets.Count, ContainerIds.Count);
         }
 
         private readonly record struct ActiveTryFrame(int CatchIdx, int FinallyIdx, bool IsFinally, int EntryStackDepth);
@@ -192,7 +189,7 @@ namespace Neo.Compiler
                     if (!other.FinallyEndTargets.TryGetValue(finIdx, out var otherTargets) || !targets.SetEquals(otherTargets))
                         return false;
                 for (int i = 0; i < Stack.Length; i++)
-                    if (!Stack[i].Equals(other.Stack[i]))
+                    if (!Stack[i].ValueEquals(other.Stack[i]))
                         return false;
                 return DictEquals(Locals, other.Locals) && DictEquals(Args, other.Args);
             }
@@ -206,7 +203,7 @@ namespace Neo.Compiler
                     for (int i = 0; i < Stack.Length; i++)
                     {
                         DelegateValue joined = Stack[i].Join(other.Stack[i]);
-                        if (!joined.Equals(Stack[i]))
+                        if (!joined.ValueEquals(Stack[i]))
                         {
                             sb ??= Stack.ToBuilder();
                             sb[i] = joined;
@@ -251,7 +248,7 @@ namespace Neo.Compiler
             {
                 if (a.Count != b.Count) return false;
                 foreach (var (k, v) in a)
-                    if (!b.TryGetValue(k, out var bv) || !v.Equals(bv))
+                    if (!b.TryGetValue(k, out var bv) || !v.ValueEquals(bv))
                         return false;
                 return true;
             }
@@ -267,7 +264,7 @@ namespace Neo.Compiler
                     if (builder.TryGetValue(k, out var av))
                     {
                         DelegateValue joined = av.Join(bv);
-                        if (!joined.Equals(av))
+                        if (!joined.ValueEquals(av))
                             builder[k] = joined;
                     }
                     else
@@ -372,7 +369,7 @@ namespace Neo.Compiler
                 if (map.TryGetValue(slot, out var existing))
                 {
                     DelegateValue merged = existing.UnionPayload(incoming);
-                    if (merged.Equals(existing))
+                    if (merged.ValueEquals(existing))
                         return false;
                     map[slot] = merged;
                     return true;
@@ -402,7 +399,7 @@ namespace Neo.Compiler
                 if (returnSummaries.TryGetValue(method, out var existing))
                 {
                     DelegateValue merged = existing.UnionPayload(incoming);
-                    if (merged.Equals(existing))
+                    if (merged.ValueEquals(existing))
                         return false;
                     returnSummaries[method] = merged;
                     return true;
@@ -1062,6 +1059,15 @@ namespace Neo.Compiler
                 return top;
             }
 
+            static void BlurStack(List<DelegateValue> s, int delta)
+            {
+                DelegateValue acc = DelegateValue.Empty;
+                foreach (DelegateValue v in s) acc = acc.UnionPayload(v);
+                int newCount = Math.Max(0, s.Count + delta);
+                s.Clear();
+                for (int i = 0; i < newCount; i++) s.Add(acc);
+            }
+
             switch (op)
             {
                 case OpCode.DUP:
@@ -1083,59 +1089,35 @@ namespace Neo.Compiler
                 case OpCode.REVERSE4 when stack.Count >= 4:
                     stack.Reverse(stack.Count - 4, 4); return true;
                 case OpCode.PICK:
-                    {
-                        if (Pop(stack).IntConst is int pickIdx && (uint)pickIdx < (uint)stack.Count)
-                            stack.Add(stack[stack.Count - 1 - pickIdx]);
-                        else
-                        {
-                            DelegateValue acc = DelegateValue.Empty;
-                            foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
-                            stack.Add(acc);
-                        }
-                        return true;
-                    }
+                    if (Pop(stack).IntConst is int pickIdx && (uint)pickIdx < (uint)stack.Count)
+                        stack.Add(stack[stack.Count - 1 - pickIdx]);
+                    else
+                        BlurStack(stack, 1);
+                    return true;
                 case OpCode.ROLL:
+                    if (Pop(stack).IntConst is int rollIdx && (uint)rollIdx < (uint)stack.Count)
                     {
-                        if (Pop(stack).IntConst is int rollIdx && (uint)rollIdx < (uint)stack.Count)
-                        {
-                            int pos = stack.Count - 1 - rollIdx;
-                            DelegateValue picked = stack[pos];
-                            stack.RemoveAt(pos);
-                            stack.Add(picked);
-                        }
-                        else
-                        {
-                            DelegateValue acc = DelegateValue.Empty;
-                            foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
-                            stack.Clear();
-                            stack.Add(acc);
-                        }
-                        return true;
+                        int pos = stack.Count - 1 - rollIdx;
+                        DelegateValue picked = stack[pos];
+                        stack.RemoveAt(pos);
+                        stack.Add(picked);
                     }
+                    else
+                    {
+                        BlurStack(stack, 0);
+                    }
+                    return true;
                 case OpCode.XDROP:
                     if (Pop(stack).IntConst is int dropIdx && (uint)dropIdx < (uint)stack.Count)
-                    {
                         stack.RemoveAt(stack.Count - 1 - dropIdx);
-                    }
-                    else if (stack.Count > 0)
-                    {
-                        DelegateValue acc = DelegateValue.Empty;
-                        foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
-                        stack.RemoveAt(stack.Count - 1);
-                        for (int i = 0; i < stack.Count; i++) stack[i] = acc;
-                    }
+                    else
+                        BlurStack(stack, -1);
                     return true;
                 case OpCode.REVERSEN:
                     if (Pop(stack).IntConst is int revCount && revCount >= 0 && revCount <= stack.Count)
-                    {
                         stack.Reverse(stack.Count - revCount, revCount);
-                    }
-                    else if (stack.Count > 0)
-                    {
-                        DelegateValue acc = DelegateValue.Empty;
-                        foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
-                        for (int i = 0; i < stack.Count; i++) stack[i] = acc;
-                    }
+                    else
+                        BlurStack(stack, 0);
                     return true;
                 default:
                     return false;

@@ -152,7 +152,7 @@ internal partial class MethodConvert
 
             HandleInstanceOnStack(symbol, instanceOnStack, methodCallingConvention);
 
-            EmitMethodCall(convert, symbol, ResolveReceiverStaticType(model, symbol, evaluatedInstanceExpression));
+            EmitMethodCall(model, convert, symbol, evaluatedInstanceExpression);
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -248,7 +248,7 @@ internal partial class MethodConvert
             else
                 HandleInstanceExpression(model, symbol, instanceExpression, methodCallingConvention, beforeArguments: false);
 
-            EmitMethodCall(convert, symbol, ResolveReceiverStaticType(model, symbol, instanceExpression));
+            EmitMethodCall(model, convert, symbol, instanceExpression);
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -916,14 +916,14 @@ internal partial class MethodConvert
         return symbol.ContainingType;
     }
 
-    private void EmitMethodCall(MethodConvert? convert, IMethodSymbol symbol, INamedTypeSymbol? receiverType = null)
+    private void EmitMethodCall(SemanticModel model, MethodConvert? convert, IMethodSymbol symbol, ExpressionSyntax? instanceExpression)
     {
         Dictionary<byte, byte>? aliases = _byRefAliasParameters.Count > 0 && _byRefAliasParameters.Peek().Count > 0
             ? _byRefAliasParameters.Peek().ToDictionary(p => p.Value.Original, p => p.Value.Alias)
             : null;
 
         if (convert is null)
-            CallVirtual(symbol, receiverType ?? symbol.ContainingType, aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
+            CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression), aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
         else if (aliases is not null)
             EmitCall(_context.AddByRefAliasMethod(convert, aliases));
         else
