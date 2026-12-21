@@ -357,10 +357,7 @@ internal partial class MethodConvert
                 // Conditional access has already evaluated the receiver below the arguments.
                 HandleInstanceOnStack(symbol, true, CallingConvention.Cdecl);
             Instruction callInstruction = CallA();
-            IR.IrValueKind retKind = symbol.ReturnsVoid
-                ? IR.IrValueKind.Unknown
-                : IR.IrValueKindExtensions.FromRoslynType(symbol.ReturnType);
-            callInstruction.IndirectCallSignature = new IR.IrCallSignature(symbol.Parameters.Length, !symbol.ReturnsVoid, retKind);
+            callInstruction.IndirectCallSignature = new IR.IrCallSignature(symbol.Parameters.Length, !symbol.ReturnsVoid);
             return true;
         }
 

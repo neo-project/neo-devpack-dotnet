@@ -236,6 +236,8 @@ public static partial class IrDataFlow
                 {
                     ByteStringConstant = loadedSlot.ByteStringConstant,
                     PointerTarget = loadedSlot.PointerTarget,
+                    LoadedStaticSlot = slotKind == IrSlotKind.Static ? slotIndex : null,
+                    ObjectVtableSlotsMask = loadedSlot.ObjectVtableSlotsMask,
                     SourceSlot = sourceSlot,
                 };
                 stack.Add(loaded);
@@ -384,7 +386,15 @@ public static partial class IrDataFlow
             {
                 int itemCount = op == OpCode.PACKMAP ? 2 * (int)count : (int)count;
                 IrStackValue[] items = PopMany(stack, itemCount, allocateId);
-                IrStackValue packed = Fresh(resultKind);
+                // NeoVM PACK/PACKSTRUCT pops elements top-down into index 0..count-1, so items[0]
+                // (the bottom-most element of the packed slice) lands at index count-1 (the vtable slot).
+                ulong vtableMask = op is OpCode.PACK or OpCode.PACKSTRUCT &&
+                    itemCount >= 1 &&
+                    items[0].LoadedStaticSlot is int s &&
+                    s >= 0 && s < 64
+                    ? (1UL << s)
+                    : 0;
+                IrStackValue packed = Fresh(resultKind) with { ObjectVtableSlotsMask = vtableMask };
                 stack.Add(packed);
                 consumedMap[defIdx] = [.. items, countVal];
                 producedMap[defIdx] = [packed];

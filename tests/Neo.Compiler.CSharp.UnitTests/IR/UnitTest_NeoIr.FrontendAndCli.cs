@@ -135,7 +135,8 @@ public partial class UnitTest_NeoIr
             .Where(static i => i.OpCode == OpCode.CALLA)
             .ToArray();
         Assert.IsGreaterThanOrEqualTo(2, callaInstructions.Length);
-        Assert.IsTrue(callaInstructions.All(static i => i.CallSignature is { ReturnsValue: true, ReturnValueKind: IrValueKind.Integer }));
+        // Indirect CALLA signatures must not assume the declared Roslyn return type at runtime.
+        Assert.IsTrue(callaInstructions.All(static i => i.CallSignature is { ReturnsValue: true, ReturnValueKind: IrValueKind.Unknown }));
 
         IrFunction forwarder = module.Functions.Single(static f => f.Kind == IrFunctionKind.AbiForwarder && f.AbiName == "addWithInstanceBias");
         Assert.IsFalse(forwarder.HasInitSlot);

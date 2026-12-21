@@ -59,12 +59,13 @@ internal static class IrInterproceduralSummary
             }
         }
 
-        // Step A (bottom-up post-order): refine ReturnValueKind for non-recursive reachable helpers
-        // whose Roslyn return type was Unknown (e.g. object / interface helpers returning concrete types).
+        // Step A (bottom-up post-order): refine ReturnValueKind from bytecode for reachable helpers.
+        // Functions start at ReturnValueKind.Unknown, so recursive self-calls yield Unknown and any
+        // inferred return kind is sound by induction.
         Dictionary<IrFunction, IrValueKind> refinedReturns = new(ReferenceEqualityComparer.Instance);
         foreach (IrFunction fn in callGraph.PostOrderFunctions)
         {
-            if (!fn.ReturnsValue || fn.ReturnValueKind != IrValueKind.Unknown || callGraph.IsRecursive(fn))
+            if (!fn.ReturnsValue || fn.ReturnValueKind != IrValueKind.Unknown)
                 continue;
 
             IrFunctionDataFlow fnFlow = fn.AnalyzeDataFlow();

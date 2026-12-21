@@ -235,6 +235,8 @@ public readonly record struct IrStackValue(
 {
     internal IrByteStringConstant? ByteStringConstant { get; init; }
     internal IrFunction? PointerTarget { get; init; }
+    internal int? LoadedStaticSlot { get; init; }
+    internal ulong ObjectVtableSlotsMask { get; init; }
     internal IrSlotRef? SourceSlot { get; init; }
     internal int? SizeOfValueId { get; init; }
     internal IrSlotRef? SizeOfSlot { get; init; }
@@ -246,10 +248,11 @@ public readonly record struct IrStackValue(
 
     internal IrStackValue StripBlockLocalMetadata()
     {
-        if (SourceSlot is null && SizeOfValueId is null && SizeOfSlot is null && Predicate is null)
+        if (LoadedStaticSlot is null && SourceSlot is null && SizeOfValueId is null && SizeOfSlot is null && Predicate is null)
             return this;
         return this with
         {
+            LoadedStaticSlot = null,
             SourceSlot = null,
             SizeOfValueId = null,
             SizeOfSlot = null,

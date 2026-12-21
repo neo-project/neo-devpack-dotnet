@@ -298,34 +298,57 @@ public partial class UnitTest_NeoIr
         IrModule module = context.CreateIrModule();
         Assert.AreEqual(0, module.VerifyStack().Count);
 
-        // Verify sound ReturnValueKind classification on direct calls in the IR.
+        // Verify sound ReturnValueKind classification: IrBuilder leaves direct calls as Unknown until
+        // IrInterproceduralSummary proves the return kind from bytecode.
         IrFunction checkStructFn = module.Functions.Single(static f => f.AbiName == "checkNativeIntAndLocalStruct");
-        IrInstruction callNativeSigned = checkStructFn.BasicBlocks
+        Assert.AreEqual(IrValueKind.Unknown, checkStructFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".NativeSigned(", StringComparison.Ordinal) == true)
+            .CallSignature!.Value.ReturnValueKind);
+        Assert.AreEqual(IrValueKind.Unknown, checkStructFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".LongSpan(", StringComparison.Ordinal) == true)
+            .CallSignature!.Value.ReturnValueKind);
+
+        IrFunction preCheckManifestFn = module.Functions.Single(static f => f.AbiName == "checkDefaultMetadataStructIsNull");
+        IrInstruction preCallEmptyManifest = preCheckManifestFn.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Single(static i => i.TargetFunction?.Name.Contains(".EmptyManifest(", StringComparison.Ordinal) == true);
+        Assert.AreEqual(IrValueKind.Unknown, preCallEmptyManifest.CallSignature!.Value.ReturnValueKind);
+        IrFunctionDataFlow preManifestFlow = preCheckManifestFn.AnalyzeDataFlow();
+        Assert.AreEqual(IrValueKind.Unknown, preManifestFlow.GetProducedValues(preCallEmptyManifest)[0].Kind,
+            "Framework struct return must remain Unknown before bytecode summary so ISNULL cannot assume Struct from Roslyn metadata.");
+
+        (IrModule summarizedModule, _) = IrInterproceduralSummary.ComputeInterproceduralSummaries(module);
+        IrFunction sumCheckStructFn = summarizedModule.Functions.Single(static f => f.AbiName == "checkNativeIntAndLocalStruct");
+        IrInstruction callNativeSigned = sumCheckStructFn.BasicBlocks
             .SelectMany(static b => b.Instructions)
             .Single(static i => i.TargetFunction?.Name.Contains(".NativeSigned(", StringComparison.Ordinal) == true);
-        IrInstruction callNativeUnsigned = checkStructFn.BasicBlocks
+        IrInstruction callNativeUnsigned = sumCheckStructFn.BasicBlocks
             .SelectMany(static b => b.Instructions)
             .Single(static i => i.TargetFunction?.Name.Contains(".NativeUnsigned(", StringComparison.Ordinal) == true);
-        IrInstruction callLongSpan = checkStructFn.BasicBlocks
+        IrInstruction callLongSpan = sumCheckStructFn.BasicBlocks
             .SelectMany(static b => b.Instructions)
             .Single(static i => i.TargetFunction?.Name.Contains(".LongSpan(", StringComparison.Ordinal) == true);
-        IrInstruction callMakePair = checkStructFn.BasicBlocks
+        IrInstruction callMakePair = sumCheckStructFn.BasicBlocks
             .SelectMany(static b => b.Instructions)
             .Single(static i => i.TargetFunction?.Name.Contains(".MakePair(", StringComparison.Ordinal) == true);
 
         Assert.AreEqual(IrValueKind.Integer, callNativeSigned.CallSignature!.Value.ReturnValueKind);
         Assert.AreEqual(IrValueKind.Integer, callNativeUnsigned.CallSignature!.Value.ReturnValueKind);
-        Assert.AreEqual(IrValueKind.Unknown, callLongSpan.CallSignature!.Value.ReturnValueKind);
+        // LongSpan() pushes a 33-byte UTF-8 ByteString literal, so bytecode summary infers ByteString
+        // rather than Struct (preserving >32-byte JMPIF fault semantics).
+        Assert.AreEqual(IrValueKind.ByteString, callLongSpan.CallSignature!.Value.ReturnValueKind);
         Assert.AreEqual(IrValueKind.Struct, callMakePair.CallSignature!.Value.ReturnValueKind);
 
-        IrFunction checkManifestFn = module.Functions.Single(static f => f.AbiName == "checkDefaultMetadataStructIsNull");
+        IrFunction checkManifestFn = summarizedModule.Functions.Single(static f => f.AbiName == "checkDefaultMetadataStructIsNull");
         IrInstruction callEmptyManifest = checkManifestFn.BasicBlocks
             .SelectMany(static b => b.Instructions)
             .Single(static i => i.TargetFunction?.Name.Contains(".EmptyManifest(", StringComparison.Ordinal) == true);
-        Assert.AreEqual(IrValueKind.Unknown, callEmptyManifest.CallSignature!.Value.ReturnValueKind);
+        // CreateDefaultStruct emits PACKSTRUCT for default(ContractManifest), so bytecode summary soundly infers Struct.
+        Assert.AreEqual(IrValueKind.Struct, callEmptyManifest.CallSignature!.Value.ReturnValueKind);
         IrFunctionDataFlow manifestFlow = checkManifestFn.AnalyzeDataFlow();
-        Assert.AreEqual(IrValueKind.Unknown, manifestFlow.GetProducedValues(callEmptyManifest)[0].Kind,
-            "Framework struct return must remain Unknown in DataFlow so ISNULL cannot constant-fold to false.");
+        Assert.AreEqual(IrValueKind.Struct, manifestFlow.GetProducedValues(callEmptyManifest)[0].Kind);
 
         // Standalone OptimizeFunction on a static-field-reading function must preserve optimizations without static-slot false rollback.
         IrFunction nativeSignedFn = module.Functions.Single(static f => f.Name.Contains(".NativeSigned(", StringComparison.Ordinal));

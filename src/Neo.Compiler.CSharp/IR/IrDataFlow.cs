@@ -69,6 +69,7 @@ public static partial class IrDataFlow
             {
                 ByteStringConstant = slotVal.ByteStringConstant,
                 PointerTarget = slotVal.PointerTarget,
+                ObjectVtableSlotsMask = slotVal.ObjectVtableSlotsMask,
             };
 
         int localCount = Math.Max(0, function.LocalSlotCount);

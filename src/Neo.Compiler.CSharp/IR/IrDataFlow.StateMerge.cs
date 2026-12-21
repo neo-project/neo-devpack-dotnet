@@ -223,11 +223,16 @@ public static partial class IrDataFlow
         IrFunction? metPtr = metKind == IrValueKind.Pointer && cur.PointerTarget is not null && ReferenceEquals(cur.PointerTarget, inc.PointerTarget)
             ? cur.PointerTarget
             : null;
+        ulong metVtableMask = metKind is IrValueKind.Array or IrValueKind.Struct &&
+            cur.ObjectVtableSlotsMask != 0 && inc.ObjectVtableSlotsMask != 0
+            ? cur.ObjectVtableSlotsMask | inc.ObjectVtableSlotsMask
+            : 0;
         bool metNonNull = metKind == IrValueKind.Unknown && cur.IsKnownNonNull && inc.IsKnownNonNull;
         return new IrStackValue(id, metKind, metInt, metBool, definingInstructionIndex, phiBlockId, metRange, metNonNull)
         {
             ByteStringConstant = metBs,
             PointerTarget = metPtr,
+            ObjectVtableSlotsMask = metVtableMask,
         };
     }
 

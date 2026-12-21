@@ -223,10 +223,7 @@ internal partial class MethodConvert
             PrepareArgumentsForMethod(model, invoke, arguments);
             AccessSlot(OpCode.LDLOC, targetSlot);
             Instruction callInstruction = AddInstruction(OpCode.CALLA);
-            IR.IrValueKind retKind = invoke.ReturnsVoid
-                ? IR.IrValueKind.Unknown
-                : IR.IrValueKindExtensions.FromRoslynType(invoke.ReturnType);
-            callInstruction.IndirectCallSignature = new IR.IrCallSignature(invoke.Parameters.Length, !invoke.ReturnsVoid, retKind);
+            callInstruction.IndirectCallSignature = new IR.IrCallSignature(invoke.Parameters.Length, !invoke.ReturnsVoid);
             EmitOutStaticFieldSync(invoke.Parameters);
         }
         finally

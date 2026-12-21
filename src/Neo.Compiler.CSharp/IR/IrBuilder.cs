@@ -208,9 +208,10 @@ internal static class IrBuilder
             : method.Symbol.ReturnsVoid
                 ? ContractParameterType.Void
                 : method.Symbol.ReturnType.GetContractParameterType();
-        IrValueKind returnValueKind = isAllocatingExternCtor || method.Symbol.ReturnsVoid
-            ? IrValueKind.Unknown
-            : IrValueKindExtensions.FromRoslynType(method.Symbol.ReturnType);
+        // Derive return value kinds strictly from bytecode (IrInterproceduralSummary), not from
+        // declared Roslyn return types, because raw VM inputs (such as Null) can propagate through
+        // internal helpers unchanged.
+        IrValueKind returnValueKind = IrValueKind.Unknown;
 
         List<IrInstruction> irInstructions = new(rawInstructions.Count);
         HashSet<int> functionOffsets = new(rawInstructions.Count);

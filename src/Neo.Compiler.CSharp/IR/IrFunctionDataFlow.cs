@@ -133,7 +133,8 @@ internal readonly record struct IrSlotValue(
     IrIntRange? IntRange = null,
     bool KnownNonNull = false,
     IrByteStringConstant? ByteStringConstant = null,
-    IrFunction? PointerTarget = null)
+    IrFunction? PointerTarget = null,
+    ulong ObjectVtableSlotsMask = 0)
 {
     public static readonly IrSlotValue Unknown = new(IrValueKind.Unknown);
     public static readonly IrSlotValue Null = new(IrValueKind.Null);
@@ -149,8 +150,9 @@ internal readonly record struct IrSlotValue(
         bool? boolConst = value.Kind == IrValueKind.Boolean ? value.BoolConstant : null;
         IrByteStringConstant? bsConst = value.Kind == IrValueKind.ByteString ? value.ByteStringConstant : null;
         IrFunction? ptrTarget = value.Kind == IrValueKind.Pointer ? value.PointerTarget : null;
+        ulong vtableMask = value.Kind is IrValueKind.Array or IrValueKind.Struct ? value.ObjectVtableSlotsMask : 0;
         bool nonNull = value.Kind == IrValueKind.Unknown && value.IsKnownNonNull;
-        return new IrSlotValue(value.Kind, intConst, boolConst, intRange, nonNull, bsConst, ptrTarget);
+        return new IrSlotValue(value.Kind, intConst, boolConst, intRange, nonNull, bsConst, ptrTarget, vtableMask);
     }
 
     public IrSlotValue Meet(IrSlotValue other, bool widen = false)
@@ -178,8 +180,12 @@ internal readonly record struct IrSlotValue(
         IrFunction? metPtr = metKind == IrValueKind.Pointer && PointerTarget is not null && ReferenceEquals(PointerTarget, other.PointerTarget)
             ? PointerTarget
             : null;
+        ulong metVtableMask = metKind is IrValueKind.Array or IrValueKind.Struct &&
+            ObjectVtableSlotsMask != 0 && other.ObjectVtableSlotsMask != 0
+            ? ObjectVtableSlotsMask | other.ObjectVtableSlotsMask
+            : 0;
         bool metNonNull = metKind == IrValueKind.Unknown && IsKnownNonNull && other.IsKnownNonNull;
-        return new IrSlotValue(metKind, metInt, metBool, metRange, metNonNull, metBs, metPtr);
+        return new IrSlotValue(metKind, metInt, metBool, metRange, metNonNull, metBs, metPtr, metVtableMask);
     }
 }
 

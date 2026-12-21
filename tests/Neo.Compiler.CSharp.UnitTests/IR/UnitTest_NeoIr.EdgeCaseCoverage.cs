@@ -688,8 +688,9 @@ public partial class UnitTest_NeoIr
 
         IrBasicBlock objCallB = new(0, 20, 50,
         [
-            new(0, 20, OpCode.PUSH1),
-            new(1, 21, OpCode.LDSFLD0),
+            // NeoVM PACKSTRUCT pops top-down into 0..count-1, so LDSFLD0 is pushed first (index size-1).
+            new(0, 20, OpCode.LDSFLD0),
+            new(1, 21, OpCode.PUSH1),
             new(2, 22, OpCode.PUSH2),
             new(3, 23, OpCode.PACKSTRUCT),
             new(4, 24, OpCode.DUP),
@@ -701,8 +702,8 @@ public partial class UnitTest_NeoIr
             new(10, 30, OpCode.PICKITEM),
             new(11, 31, OpCode.CALLA, callSignature: new IrCallSignature(1, true)),
             new(12, 32, OpCode.DROP),
-            new(13, 33, OpCode.PUSH1),
-            new(14, 34, OpCode.LDSFLD0),
+            new(13, 33, OpCode.LDSFLD0),
+            new(14, 34, OpCode.PUSH1),
             new(15, 35, OpCode.PUSH2),
             new(16, 36, OpCode.PACKSTRUCT),
             new(17, 37, OpCode.DUP),
@@ -724,6 +725,64 @@ public partial class UnitTest_NeoIr
         var callerIns = devirtMod.Functions.Single(static f => f.Name == "callVirtual").BasicBlocks[0].Instructions;
         Assert.IsTrue(callerIns.Any(static i => i.OpCode == OpCode.CALL_L && i.TargetFunction?.Name == "VirtualInstImpl"));
         Assert.IsTrue(callerIns.Any(static i => i.OpCode == OpCode.CALL_L && i.TargetFunction?.Name == "VirtualStaticImpl"));
+
+        // Negative cases: empty NEWSTRUCT0, wrong field/vtable layout, and out-of-range vtable index must NOT devirtualize.
+        IrBasicBlock emptyStructB = new(0, 20, 32,
+        [
+            new(0, 20, OpCode.NEWSTRUCT0),
+            new(1, 21, OpCode.DUP),
+            new(2, 22, OpCode.DUP),
+            new(3, 23, OpCode.SIZE),
+            new(4, 24, OpCode.DEC),
+            new(5, 25, OpCode.PICKITEM),
+            new(6, 26, OpCode.PUSH0),
+            new(7, 27, OpCode.PICKITEM),
+            new(8, 28, OpCode.CALLA, callSignature: new IrCallSignature(1, true)),
+            new(9, 29, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction emptyStructCaller = new("callEmpty", IrFunctionKind.Ordinary, 20, false, 0, 0, 0, true, ContractParameterType.Integer, [emptyStructB], isExported: true, abiName: "callEmpty");
+        (_, IrOptimizationReport emptyRep) = IrDevirtualizer.Devirtualize(new IrModule("EmptyStructMod", 1, [initFn, emptyStructCaller, instTarget, staticTarget]));
+        Assert.AreEqual(0, emptyRep.InstructionsEliminated);
+
+        IrBasicBlock swappedLayoutB = new(0, 20, 35,
+        [
+            new(0, 20, OpCode.PUSH1),
+            new(1, 21, OpCode.LDSFLD0),
+            new(2, 22, OpCode.PUSH2),
+            new(3, 23, OpCode.PACKSTRUCT),
+            new(4, 24, OpCode.DUP),
+            new(5, 25, OpCode.DUP),
+            new(6, 26, OpCode.SIZE),
+            new(7, 27, OpCode.DEC),
+            new(8, 28, OpCode.PICKITEM),
+            new(9, 29, OpCode.PUSH0),
+            new(10, 30, OpCode.PICKITEM),
+            new(11, 31, OpCode.CALLA, callSignature: new IrCallSignature(1, true)),
+            new(12, 32, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction swappedCaller = new("callSwapped", IrFunctionKind.Ordinary, 20, false, 0, 0, 0, true, ContractParameterType.Integer, [swappedLayoutB], isExported: true, abiName: "callSwapped");
+        (_, IrOptimizationReport swappedRep) = IrDevirtualizer.Devirtualize(new IrModule("SwappedLayoutMod", 1, [initFn, swappedCaller, instTarget, staticTarget]));
+        Assert.AreEqual(0, swappedRep.InstructionsEliminated);
+
+        IrBasicBlock oobIndexB = new(0, 20, 35,
+        [
+            new(0, 20, OpCode.LDSFLD0),
+            new(1, 21, OpCode.PUSH1),
+            new(2, 22, OpCode.PUSH2),
+            new(3, 23, OpCode.PACKSTRUCT),
+            new(4, 24, OpCode.DUP),
+            new(5, 25, OpCode.DUP),
+            new(6, 26, OpCode.SIZE),
+            new(7, 27, OpCode.DEC),
+            new(8, 28, OpCode.PICKITEM),
+            new(9, 29, OpCode.PUSH5),
+            new(10, 30, OpCode.PICKITEM),
+            new(11, 31, OpCode.CALLA, callSignature: new IrCallSignature(1, true)),
+            new(12, 32, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction oobCaller = new("callOob", IrFunctionKind.Ordinary, 20, false, 0, 0, 0, true, ContractParameterType.Integer, [oobIndexB], isExported: true, abiName: "callOob");
+        (_, IrOptimizationReport oobRep) = IrDevirtualizer.Devirtualize(new IrModule("OobIndexMod", 1, [initFn, oobCaller, instTarget, staticTarget]));
+        Assert.AreEqual(0, oobRep.InstructionsEliminated);
 
         // 2. Remaining Evaluation.cs constant comparisons, ByteString NOTEQUAL, Null!=Null, and SIZE predicates.
         IrBasicBlock evalB = new(0, 0, 80,
@@ -963,5 +1022,151 @@ public partial class UnitTest_NeoIr
         h0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
         IrFunction hetFn = new("HetRet", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Any, [h0, h1, h2]);
         Assert.AreEqual(IrValueKind.Unknown, hetFn.AnalyzeDataFlow().InferReturnValueKind());
+    }
+
+    [TestMethod]
+    public void InternalCallReturnKindPreservesRawNullArgumentsUnderNoInline()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.Numerics;
+
+            public class Echo
+            {
+                public virtual BigInteger Pass(BigInteger value) => value;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static BigInteger Identity(BigInteger value) => value;
+
+                public static bool TestDirect(BigInteger value)
+                    => (object)Identity(value) is null;
+
+                public static bool TestDelegate(BigInteger value)
+                {
+                    Func<BigInteger, BigInteger> fn = Identity;
+                    return (object)fn(value) is null;
+                }
+
+                public static bool TestVirtual(BigInteger value)
+                    => (object)new Echo().Pass(value) is null;
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.NoInline = true;
+        baseOpts.UseNeoIr = false;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        var (baseNef, baseManifest, _) = baseCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.NoInline = true;
+        irOpts.UseNeoIr = true;
+        irOpts.Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        var (irNef, irManifest, _) = irCtx.CreateResults();
+
+        var baseEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var baseContract = baseEngine.Deploy<RawNullReturnContract>(baseNef, baseManifest);
+        var irEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var irContract = irEngine.Deploy<RawNullReturnContract>(irNef, irManifest);
+
+        Assert.AreEqual(true, baseContract.TestDirect(null));
+        Assert.AreEqual(true, irContract.TestDirect(null));
+        Assert.AreEqual(false, baseContract.TestDirect(42));
+        Assert.AreEqual(false, irContract.TestDirect(42));
+
+        Assert.AreEqual(true, baseContract.TestDelegate(null));
+        Assert.AreEqual(true, irContract.TestDelegate(null));
+        Assert.AreEqual(false, baseContract.TestDelegate(42));
+        Assert.AreEqual(false, irContract.TestDelegate(42));
+
+        Assert.AreEqual(true, baseContract.TestVirtual(null));
+        Assert.AreEqual(true, irContract.TestVirtual(null));
+        Assert.AreEqual(false, baseContract.TestVirtual(42));
+        Assert.AreEqual(false, irContract.TestVirtual(42));
+    }
+
+    public abstract class RawNullReturnContract(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("testDirect")]
+        public abstract bool? TestDirect(object? value);
+        [System.ComponentModel.DisplayName("testDelegate")]
+        public abstract bool? TestDelegate(object? value);
+        [System.ComponentModel.DisplayName("testVirtual")]
+        public abstract bool? TestVirtual(object? value);
+    }
+
+    [TestMethod]
+    public void EndToEndMonomorphicVirtualDispatchDevirtualizesSafely()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class Counter
+            {
+                public int Offset = 10;
+                public virtual int Compute(int x) => x + Offset;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int x)
+                {
+                    Counter c = new();
+                    return c.Compute(x);
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.NoInline = true;
+        baseOpts.UseNeoIr = false;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        var (baseNef, baseManifest, _) = baseCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.NoInline = true;
+        irOpts.UseNeoIr = true;
+        irOpts.Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        var (irNef, irManifest, _) = irCtx.CreateResults();
+
+        Script irScript = new(irNef.Script);
+        bool hasCalla = false;
+        for (int ip = 0; ip < irScript.Length;)
+        {
+            VM.Instruction ins = irScript.GetInstruction(ip);
+            if (ins.OpCode == OpCode.CALLA)
+            {
+                hasCalla = true;
+                break;
+            }
+            ip += ins.Size;
+        }
+        Assert.IsFalse(hasCalla,
+            "Monomorphic virtual dispatch on a proven object vtable should devirtualize under NeoIR.");
+
+        var baseEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var baseContract = baseEngine.Deploy<VirtualDispatchContract>(baseNef, baseManifest);
+        var irEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        var irContract = irEngine.Deploy<VirtualDispatchContract>(irNef, irManifest);
+
+        Assert.AreEqual(new BigInteger(17), baseContract.Run(7));
+        Assert.AreEqual(new BigInteger(17), irContract.Run(7));
+    }
+
+    public abstract class VirtualDispatchContract(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("run")]
+        public abstract BigInteger? Run(BigInteger x);
     }
 }

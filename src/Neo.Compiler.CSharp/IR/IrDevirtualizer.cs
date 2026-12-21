@@ -29,8 +29,8 @@ internal static class IrDevirtualizer
     private sealed class VtableAnalysisResult
     {
         public Dictionary<int, IrFunction[]> DirectReadOnlyVtables { get; } = [];
-        public List<IrFunction[]> ClosedWorldObjectVtables { get; } = [];
-        public bool ClosedWorldObjectVtablesComplete { get; set; }
+        public Dictionary<int, IrFunction?[]> ObjectVtablesBySlot { get; } = [];
+        public bool HasContainerMutation { get; set; }
     }
 
     public static (IrModule Module, IrOptimizationReport Report) Devirtualize(
@@ -216,10 +216,12 @@ internal static class IrDevirtualizer
             return new DevirtMatch(entries[(int)idxBig], PrefixInstructionsToRemove: 3, EmitReceiverDrop: false);
         }
 
-        // Closed-world monomorphic C# virtual dispatch emitted by CallHelpers:
+        // Proven object vtable dispatch emitted by CallHelpers:
         //   Instance:     [DUP, DUP, SIZE, DEC, PICKITEM, PUSH idx, PICKITEM, CALLA]
         //   Non-instance: [DUP, DUP, SIZE, DEC, PICKITEM, PUSH idx, PICKITEM, SWAP, DROP, CALLA]
-        if (vtables.ClosedWorldObjectVtablesComplete && vtables.ClosedWorldObjectVtables.Count > 0)
+        // Require proven receiver layout (final element loaded from an immutable _initialize vtable slot),
+        // absence of container mutation, and valid in-bounds vtable slot index across every possible vtable.
+        if (!vtables.HasContainerMutation && vtables.ObjectVtablesBySlot.Count > 0)
         {
             bool nonInstanceVariant = callaIndex >= 9 &&
                 instructions[callaIndex - 1].OpCode == OpCode.DROP &&
@@ -237,32 +239,43 @@ internal static class IrDevirtualizer
                 instructions[pickEnd - 6].OpCode == OpCode.DUP &&
                 instructions[pickEnd - 7].OpCode == OpCode.DUP)
             {
-                // Receiver consumed by the first DUP must be proven non-null Struct so SIZE; DEC; PICKITEM cannot fault.
                 var dupConsumed = flow.GetConsumedValues(instructions[pickEnd - 7]);
-                if (dupConsumed is [{ Kind: IrValueKind.Struct }])
+                if (dupConsumed is [var recv] &&
+                    recv.Kind is IrValueKind.Array or IrValueKind.Struct &&
+                    recv.ObjectVtableSlotsMask != 0)
                 {
                     int vIdx = (int)vIdxBig;
+                    ulong mask = recv.ObjectVtableSlotsMask;
                     IrFunction? uniqueTarget = null;
-                    bool conflict = false;
+                    bool valid = true;
 
-                    foreach (IrFunction[] table in vtables.ClosedWorldObjectVtables)
+                    for (int s = 0; s < 64 && mask != 0; s++)
                     {
-                        if (vIdx >= table.Length)
+                        ulong bit = 1UL << s;
+                        if ((mask & bit) == 0)
                             continue;
-                        IrFunction candidate = table[vIdx];
-                        if (candidate.EntryStackDepth != sig.ArgumentCount || candidate.ReturnsValue != sig.ReturnsValue)
-                            continue;
+                        mask &= ~bit;
+
+                        if (!vtables.ObjectVtablesBySlot.TryGetValue(s, out IrFunction?[]? table) ||
+                            vIdx >= table.Length ||
+                            table[vIdx] is not { } candidate ||
+                            candidate.EntryStackDepth != sig.ArgumentCount ||
+                            candidate.ReturnsValue != sig.ReturnsValue)
+                        {
+                            valid = false;
+                            break;
+                        }
 
                         if (uniqueTarget is null)
                             uniqueTarget = candidate;
                         else if (!ReferenceEquals(uniqueTarget, candidate))
                         {
-                            conflict = true;
+                            valid = false;
                             break;
                         }
                     }
 
-                    if (!conflict && uniqueTarget is not null)
+                    if (valid && uniqueTarget is not null)
                     {
                         return new DevirtMatch(uniqueTarget, PrefixInstructionsToRemove: prefixLen, EmitReceiverDrop: nonInstanceVariant);
                     }
@@ -317,10 +330,8 @@ internal static class IrDevirtualizer
 
         HashSet<int> writtenOutside = [];
         HashSet<int> directEscapingSlots = [];
-        HashSet<int> structPackEscapingSlots = [];
         bool anyArrayResizeOrReorderOp = false;
         bool anySetItemOp = false;
-        bool anyPushaOutsideInit = false;
 
         foreach (IrFunction fn in module.Functions)
         {
@@ -335,8 +346,6 @@ internal static class IrDevirtualizer
                         anyArrayResizeOrReorderOp = true;
                     if (ins.OpCode == OpCode.SETITEM)
                         anySetItemOp = true;
-                    if (!isInit && ins.OpCode == OpCode.PUSHA)
-                        anyPushaOutsideInit = true;
 
                     if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
                         kind == IrSlotKind.Static)
@@ -356,13 +365,6 @@ internal static class IrDevirtualizer
                             if (!safeDirectRead)
                             {
                                 directEscapingSlots.Add(slot);
-                                // Object vtables are loaded by constructors strictly before `PUSH count; PACKSTRUCT`.
-                                bool safeStructVtableLoad =
-                                    idx + 2 < insList.Count &&
-                                    IrOpStackEffect.TryDecodePushInteger(insList[idx + 1].OpCode, insList[idx + 1].Operand.Span, out _) &&
-                                    insList[idx + 2].OpCode == OpCode.PACKSTRUCT;
-                                if (!safeStructVtableLoad)
-                                    structPackEscapingSlots.Add(slot);
                             }
                         }
                     }
@@ -380,10 +382,8 @@ internal static class IrDevirtualizer
             }
         }
 
+        result.HasContainerMutation = anyArrayResizeOrReorderOp || anySetItemOp;
         bool sawCallOrBranchInInit = false;
-        HashSet<int> objectVtableSlots = [];
-        bool allInitPushaAccounted = true;
-        HashSet<int> accountedPushaIndices = [];
 
         for (int i = 2; i < initIns.Count; i++)
         {
@@ -419,56 +419,46 @@ internal static class IrDevirtualizer
                 continue;
 
             // NeoVM PACK pops elements top-down into index 0..count-1, so initIns[i - 3] is index 0.
-            IrFunction[] table = new IrFunction[count];
+            // Abstract virtual slots emit PUSHNULL and stay null in objectVtable.
+            IrFunction?[] nullableTable = new IrFunction?[count];
+            bool allValidEntries = true;
             bool allPointers = true;
             for (int k = 0; k < count; k++)
             {
                 IrInstruction pIns = initIns[i - 3 - k];
-                if (pIns.OpCode != OpCode.PUSHA || pIns.TargetFunction is null)
+                if (pIns.OpCode == OpCode.PUSHA && pIns.TargetFunction is { } targetFn)
                 {
+                    nullableTable[k] = targetFn;
+                }
+                else if (pIns.OpCode == OpCode.PUSHNULL)
+                {
+                    nullableTable[k] = null;
+                    allPointers = false;
+                }
+                else
+                {
+                    allValidEntries = false;
                     allPointers = false;
                     break;
                 }
-                table[k] = pIns.TargetFunction;
             }
 
-            if (!allPointers)
+            if (!allValidEntries)
                 continue;
 
-            for (int k = 0; k < count; k++)
-                accountedPushaIndices.Add(i - 3 - k);
-
-            if (!anyArrayResizeOrReorderOp && !anySetItemOp && !directEscapingSlots.Contains(slot))
-                result.DirectReadOnlyVtables[slot] = table;
-
-            if (!anyArrayResizeOrReorderOp && !anySetItemOp && !structPackEscapingSlots.Contains(slot))
+            if (!result.HasContainerMutation && allPointers && !directEscapingSlots.Contains(slot))
             {
-                objectVtableSlots.Add(slot);
-                result.ClosedWorldObjectVtables.Add(table);
+                IrFunction[] nonNullTable = new IrFunction[count];
+                for (int k = 0; k < count; k++)
+                    nonNullTable[k] = nullableTable[k]!;
+                result.DirectReadOnlyVtables[slot] = nonNullTable;
             }
-            else
+
+            if (!result.HasContainerMutation && slot >= 0 && slot < 64)
             {
-                allInitPushaAccounted = false;
+                result.ObjectVtablesBySlot[slot] = nullableTable;
             }
         }
-
-        for (int i = 0; i < initIns.Count; i++)
-        {
-            if (initIns[i].OpCode == OpCode.PUSHA && !accountedPushaIndices.Contains(i))
-            {
-                allInitPushaAccounted = false;
-                break;
-            }
-        }
-
-        // Only treat object vtables as a complete closed world when every PUSHA in the module
-        // belongs strictly to the extracted immutable, non-escaping object vtables.
-        result.ClosedWorldObjectVtablesComplete =
-            !anyArrayResizeOrReorderOp &&
-            !anySetItemOp &&
-            !anyPushaOutsideInit &&
-            allInitPushaAccounted &&
-            objectVtableSlots.Count > 0;
 
         return result;
     }
