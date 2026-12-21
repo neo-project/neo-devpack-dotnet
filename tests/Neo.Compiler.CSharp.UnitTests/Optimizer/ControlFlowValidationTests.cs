@@ -735,6 +735,100 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
         }
 
+        [TestMethod]
+        public void CyclicTryInFinallyTerminatesAndKeepsContinuation()
+        {
+            //   0: TRY 0, +5          (outer finally = 5)
+            //   3: ENDTRY +12         (to 15)
+            //   5: TRY 0, +8          (inner finally = 13)
+            //   8: PUSH0
+            //   9: JMPIF -4           (back to 5)
+            //  11: ENDTRY +3          (to 14)
+            //  13: ENDFINALLY
+            //  14: ENDFINALLY
+            //  15: PUSH2
+            //  16: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x0C,
+                (byte)OpCode.TRY, 0x00, 0x08,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.JMPIF, 0xFC,
+                (byte)OpCode.ENDTRY, 0x03,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[14]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[15]);
+            Assert.IsTrue(coverage.basicBlockJump.ContainsKey(14));
+            Assert.IsTrue(coverage.basicBlockJump[14].Contains(15));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            using ExecutionEngine engine = new();
+            engine.LoadScript(optimizedNef.Script);
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+            Assert.AreEqual(1, engine.ResultStack.Count);
+            Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+        }
+
+        [TestMethod]
+        public void InnerCatchInFinallyEndingWithRetKeepsOuterContinuation()
+        {
+            //   0: TRY 0, +5          (outer finally = 5)
+            //   3: ENDTRY +15         (to 18)
+            //   5: TRY +8, 0          (inner catch = 13)
+            //   8: NEWMAP
+            //   9: PUSH0
+            //  10: PICKITEM           (throws catchable exception to 13)
+            //  11: PUSH1
+            //  12: RET                (inner try ends with RET, not THROW/CALL)
+            //  13: DROP
+            //  14: ENDTRY +3          (to 17 -> outer ENDFINALLY)
+            //  16: NOP
+            //  17: ENDFINALLY
+            //  18: PUSH2
+            //  19: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x0F,
+                (byte)OpCode.TRY, 0x08, 0x00,
+                (byte)OpCode.NEWMAP,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.PICKITEM,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET,
+                (byte)OpCode.DROP,
+                (byte)OpCode.ENDTRY, 0x03,
+                (byte)OpCode.NOP,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[17]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[18]);
+            Assert.IsTrue(coverage.basicBlockJump.ContainsKey(17));
+            Assert.IsTrue(coverage.basicBlockJump[17].Contains(18));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            using ExecutionEngine engine = new();
+            engine.LoadScript(optimizedNef.Script);
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+            Assert.AreEqual(1, engine.ResultStack.Count);
+            Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+        }
+
         private static NefFile CreateNefFile(byte[] script)
         {
             return new NefFile

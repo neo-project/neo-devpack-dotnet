@@ -123,7 +123,24 @@ namespace Neo.Compiler.ControlFlow
 
         private readonly Dictionary<int, HashSet<int>> _finallyEndBlocks = new();
 
-        private sealed record InnerTryNode(int CatchAddr, int FinallyAddr, bool InFinally, int EndPointer, InnerTryNode? Parent);
+        private sealed record InnerTryNode(
+            int TryAddr,
+            int CatchAddr,
+            int FinallyAddr,
+            bool InFinally,
+            int EndPointer,
+            int Depth,
+            InnerTryNode? Parent);
+
+        private static bool HasActiveTry(InnerTryNode? node, int tryAddr)
+        {
+            for (InnerTryNode? cur = node; cur is not null; cur = cur.Parent)
+            {
+                if (!cur.InFinally && cur.TryAddr == tryAddr)
+                    return true;
+            }
+            return false;
+        }
 
         private HashSet<int> CollectFinallyEndBlocks(int finallyEntryAddr)
         {
@@ -136,6 +153,8 @@ namespace Neo.Compiler.ControlFlow
 
             void EnqueueState(int addr, InnerTryNode? inner)
             {
+                if (inner is not null && inner.Depth > MaxControlFlowAnalysisDepth)
+                    return;
                 if (visited.Add((addr, inner)))
                     queue.Enqueue((addr, inner));
             }
@@ -149,14 +168,15 @@ namespace Neo.Compiler.ControlFlow
                         node = node.Parent;
                         continue;
                     }
+                    int nextDepth = (node.Parent?.Depth ?? 0) + 1;
                     if (node.CatchAddr != -1)
                     {
-                        EnqueueState(node.CatchAddr, new InnerTryNode(-1, node.FinallyAddr, InFinally: false, EndPointer: -1, node.Parent));
+                        EnqueueState(node.CatchAddr, new InnerTryNode(node.TryAddr, -1, node.FinallyAddr, InFinally: false, EndPointer: -1, nextDepth, node.Parent));
                         return;
                     }
                     if (node.FinallyAddr != -1)
                     {
-                        EnqueueState(node.FinallyAddr, new InnerTryNode(-1, node.FinallyAddr, InFinally: true, EndPointer: -1, node.Parent));
+                        EnqueueState(node.FinallyAddr, new InnerTryNode(node.TryAddr, -1, node.FinallyAddr, InFinally: true, EndPointer: -1, nextDepth, node.Parent));
                         return;
                     }
                     node = node.Parent;
@@ -201,7 +221,11 @@ namespace Neo.Compiler.ControlFlow
                 }
 
                 if (op is OpCode.RET or OpCode.ABORT or OpCode.ABORTMSG)
+                {
+                    if (inner is not null)
+                        UnwindInner(inner);
                     continue;
+                }
 
                 if (op == OpCode.THROW)
                 {
@@ -211,20 +235,33 @@ namespace Neo.Compiler.ControlFlow
 
                 if (op is OpCode.TRY or OpCode.TRY_L)
                 {
-                    (int catchTarget, int finallyTarget) = ComputeTryTarget(lastAddr, lastIns);
-                    EnqueueState(lastAddr + lastIns.Size, new InnerTryNode(catchTarget, finallyTarget, InFinally: false, EndPointer: -1, inner));
+                    if (!HasActiveTry(inner, lastAddr))
+                    {
+                        (int catchTarget, int finallyTarget) = ComputeTryTarget(lastAddr, lastIns);
+                        int nextDepth = (inner?.Depth ?? 0) + 1;
+                        EnqueueState(lastAddr + lastIns.Size, new InnerTryNode(lastAddr, catchTarget, finallyTarget, InFinally: false, EndPointer: -1, nextDepth, inner));
+                    }
                     continue;
                 }
 
                 if (op is OpCode.ENDTRY or OpCode.ENDTRY_L)
                 {
-                    if (inner is not null && !inner.InFinally)
+                    if (inner is not null)
                     {
-                        int endPtr = ComputeJumpTarget(lastAddr, lastIns);
-                        if (inner.FinallyAddr != -1)
-                            EnqueueState(inner.FinallyAddr, new InnerTryNode(-1, inner.FinallyAddr, InFinally: true, EndPointer: endPtr, inner.Parent));
-                        else
-                            EnqueueState(endPtr, inner.Parent);
+                        UnwindInner(inner);
+                        if (!inner.InFinally)
+                        {
+                            int endPtr = ComputeJumpTarget(lastAddr, lastIns);
+                            if (inner.FinallyAddr != -1)
+                            {
+                                int nextDepth = (inner.Parent?.Depth ?? 0) + 1;
+                                EnqueueState(inner.FinallyAddr, new InnerTryNode(inner.TryAddr, -1, inner.FinallyAddr, InFinally: true, EndPointer: endPtr, nextDepth, inner.Parent));
+                            }
+                            else
+                            {
+                                EnqueueState(endPtr, inner.Parent);
+                            }
+                        }
                     }
                     continue;
                 }
