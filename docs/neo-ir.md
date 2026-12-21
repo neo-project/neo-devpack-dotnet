@@ -66,28 +66,32 @@ Across the repository's 117 compilable `TestContracts` and 16 `examples/Example.
 
 | Suite | `Basic` -> `Basic + NeoIR` | `All` -> `All + NeoIR` | Static Opcode GAS (`Basic`) | `VerifyIr` (`NC5002`) |
 |---|---:|---:|---:|---:|
-| 117 `TestContracts` | 118,090 -> 102,072 B (**-13.56%**, 110/0) | 108,790 -> 101,971 B (**-6.27%**, 71/0) | **-13.93%** (-2,282,512 datoshi) | **117 / 117 PASS** |
-| 16 `examples/` contracts | 18,083 -> 15,179 B (**-16.06%**, 16/0) | 15,792 -> 15,171 B (**-3.93%**, 11/0) | **-1,845,294 datoshi** | **16 / 16 PASS** |
+| 117 `TestContracts` | 118,090 -> 77,434 B (**-34.43%**, 110/0) | 108,790 -> 77,348 B (**-28.90%**, 89/0) | **-11.30%** (-1,851,244 datoshi) | **117 / 117 PASS** |
+| 16 `examples/` contracts | 18,083 -> 14,390 B (**-20.42%**, 16/0) | 15,792 -> 14,380 B (**-8.94%**, 11/0) | **-1,843,837 datoshi** | **16 / 16 PASS** |
 
-In both suites, `Basic + NeoIR` alone produces significantly smaller scripts than classic `--optimize=All` (6,718 B smaller on `TestContracts`, 613 B smaller on `examples/`) while coming within 0.1% of `All + NeoIR` and preserving exact debug info with zero regressions.
+In both suites, `Basic + NeoIR` alone produces significantly smaller scripts than classic `--optimize=All` (31,356 B smaller on `TestContracts`, 1,402 B smaller on `examples/`) while coming within ~0.1% of `All + NeoIR` and preserving exact debug info with zero regressions.
 
 ## Components (`Neo.Compiler.IR`)
 
-- **`IrModule` / `IrFunction` / `IrBasicBlock` / `IrInstruction`**: Typed contract IR preserving static fields, method tokens, ABI export flags, basic-block edges (`FallThrough`, `UnconditionalBranch`, `ConditionalTrue`, `ConditionalFalse`, `TryCatch`, `TryFinally`, `EndTryResume`), and source locations.
-- **`IrBuilder`**: Lowers compiled `CompilationContext` method units into `IrModule`, resolving direct calls, `PUSHA` pointers, ABI forwarder tail jumps, `SYSCALL` / `CALLT` / `CALLA` signatures, and sound non-null Roslyn return kinds.
+- **`IrModule` / `IrFunction` / `IrBasicBlock` / `IrInstruction`**: Typed contract IR preserving static fields, method tokens, ABI export flags, basic-block edges (`FallThrough`, `UnconditionalBranch`, `ConditionalTrue`, `ConditionalFalse`, `TryCatch`, `TryFinally`, `EndTryResume`), synthesized cold outlined helpers (`IrFunctionKind.OutlinedHelper`), and source locations.
+- **`IrBuilder`**: Lowers compiled `CompilationContext` method units (including synthesized outlined helpers) into `IrModule`, resolving direct calls, `PUSHA` pointers, ABI forwarder tail jumps, `SYSCALL` / `CALLT` / `CALLA` signatures, and sound non-null Roslyn return kinds.
 - **`IrStackVerifier` (`NC5002`)**: Abstractly checks evaluation-stack height balance, underflow, join-point depth consistency, `RET` return arity, `ENDFINALLY` net zero stack delta, nested `TRY`/`ENDTRY` exception scopes, and static/local/argument slot bounds, reporting exact C# source locations when available.
 - **`IrCallGraph`**: Computes module root reachability, post-order traversal, address-taken (`PUSHA`) targets, direct/indirect (`CALLA`) recursion, and interprocedural `NoReturn` functions (`IsNoReturn`).
-- **`IrDataFlow`**: Reconstructs Stack-SSA value identities, block-entry stack phis, Def-Use chains, NeoVM value-kind lattice (`IrValueKind`), `ByteString` constants, signed integer interval ranges (`IrIntRange`) with landmark widening at join points, and SCCP-style provably-dead edge pruning with path-sensitive branch-edge narrowing. External ABI parameters remain conservatively `Unknown`.
-- **`IrOptimizer`**:
+- **`IrDominatorTree` / `IrLoopInfo`**: Computes Cooper-Harvey-Kennedy immediate dominators, O(1) Euler-tour dominance queries, dominance frontiers, natural loops via back-edges, loop preheaders, and per-block loop nesting depths.
+- **`IrDataFlow`**: Reconstructs Stack-SSA value identities, block-entry stack phis, Def-Use chains, NeoVM value-kind lattice (`IrValueKind`), `PUSHA` pointer targets, `ByteString` constants, signed integer interval ranges (`IrIntRange`) with landmark widening at join points, and SCCP-style provably-dead edge pruning with path-sensitive branch-edge narrowing. External ABI parameters remain conservatively `Unknown`.
+- **`IrDevirtualizer`**: Closed-world monomorphic `CALLA` devirtualization using `IrDataFlow` pointer targets (including interprocedurally seeded private-helper arguments) and non-escaping immutable `_initialize` vtable arrays, rewriting indirect `CALLA` into direct `CALL_L` to unlock downstream inlining and dead-function elimination.
+- **`IrInliner`**: Bottom-up multi-block CFG inlining for single-caller private helpers (in addition to single-block leaf inlining), with caller/callee slot remapping, sound entry-live `PUSHNULL` local initialization, `RET -> JMP` continuation rewriting, and guards against `TRY`/`ENDTRY` and tail-jumping ABI forwarders.
+- **`IrGvn`**: Dominator-tree copy propagation, mutation-aware pure unary/binary CSE/GVN (including commutative canonicalization), single-use temporary stackification (`STLOC; LDLOC` removal and `STLOC; P; LDLOC -> P; SWAP`), and zero-bloat fault-safe loop-invariant code motion (LICM) for repeated loop-header `SIZE` expressions.
+- **`IrSlotAllocator`**: Chaitin-Briggs interference-graph local-slot coloring with Appel-George move coalescing (`LDLOC a; STLOC b` elimination), frame-private non-`try` backward liveness, loop-depth-weighted packing of hot locals into 1-byte `LDLOC0..6`/`STLOC0..6`, debug-info slot remap composition, and unused `INITSLOT 0, 0` removal.
+- **`IrTailMerger`**: Stack-depth-verified identical-block deduplication and cross-jumping common-suffix tail merging across terminating and joining blocks.
+- **`IrOutliner`**: Cold-path outlining for repeated guard slow paths (such as signed 32-bit/64-bit integer wraparound normalization blocks) into shared `INITSLOT`-free `IrFunctionKind.OutlinedHelper` functions with zero hot-path GAS overhead and exact inferred return kinds.
+- **`IrOptimizer`**: Orchestrates the full multi-pass optimization pipeline:
   - Interprocedural unreachable function elimination (plus `MethodToken` and inferred permission compaction on lowering).
-  - Read-only static-field constant propagation, static-slot compaction (preserving `.nefdbgnfo` `static-variables`), and empty `_initialize` elimination.
-  - Small single-block leaf-function inlining (respecting `--no-inline`, guarding against code bloat and recursion).
-  - Interprocedural argument and return kind/constant/range propagation for non-exported, non-address-taken, non-recursive private helpers.
-  - DataFlow-driven constant materialization, `CONVERT`/`NZ` elimination, `ISNULL`/`ISTYPE`/`SIZE`/`SHL`/`SHR`/`ByteString` equality folding, unconditional NeoVM strength reductions (`INC`/`DEC`/`NEGATE`/`INVERT`), typed comparison-branch fusion (`LT`/`LE`/`GT`/`GE` + `JMPIF`/`JMPIFNOT`), and stack peepholes (including post-increment `DUP; INC/DEC; ST*; DROP`).
-  - Range- and constant-driven conditional branch folding (automatically eliminating provably safe 32-bit/64-bit integer wraparound guards while preserving true overflow behavior), interprocedural `NoReturn` dead-tail pruning, jump threading, adjacent-return collapse, unreachable block pruning, and linear block coalescing.
-  - Backward live-local dead-store elimination and hot local-slot compaction (preserving debug slot mappings and eliminating unused `INITSLOT 0, 0`).
+  - Read-only static-field constant propagation, hot-frequency static-slot reordering into 1-byte `LDSFLD0..6`/`STSFLD0..6` (preserving `.nefdbgnfo` `static-variables`), and empty `_initialize` elimination.
+  - Devirtualization, leaf + multi-block single-caller inlining, and interprocedural argument/return kind/constant/range/pointer summaries for non-exported, non-address-taken, non-recursive private helpers.
+  - DataFlow-driven constant materialization, `CONVERT`/`NZ` elimination, `ISNULL`/`ISTYPE`/`SIZE`/`SHL`/`SHR`/`ByteString` equality folding, unconditional NeoVM strength reductions (`INC`/`DEC`/`NEGATE`/`INVERT`), typed comparison-branch fusion (`LT`/`LE`/`GT`/`GE` + `JMPIF`/`JMPIFNOT`), stack peepholes (including post-increment `DUP; INC/DEC; ST*; DROP` and `PurePush; SWAP; ST*; DROP`), dominator-tree GVN/LICM, range-driven branch folding, `NoReturn` dead-tail pruning, jump threading, adjacent-return collapse, tail merging, backward live-local dead-store elimination, interference-graph slot allocation, and cold-path outlining.
   - Automatic `IrStackVerifier` rollback guard so an invalid transformation is never emitted.
-- **`IrLowerer`**: Materializes optimized IR back into `MethodConvert` streams, rebuilds jump targets and `_callees`, preserves `.nefdbgnfo` static/local slot indices and sequence points, and relaxes jumps.
+- **`IrLowerer`**: Materializes optimized IR (including synthesized outlined helpers) back into `MethodConvert` streams, rebuilds jump targets and `_callees`, preserves `.nefdbgnfo` static/local slot indices and sequence points, and relaxes jumps.
 - **`IrComparisonReporter`**: Benchmarks compiled contracts across `Basic`, `Basic+NeoIR`, `All`, and `All+NeoIR` (bytes, instructions, method tokens, static opcode GAS via `ApplicationEngine.OpCodePriceTable`, and `NC5002` verification) without mutating the original `CompilationContext`.
 - **`IrPrinter`**: Emits deterministic textual dumps with optional Stack-SSA definitions, phis, and use annotations.
 
@@ -104,6 +108,8 @@ IrComparisonReporter.Print(new IrComparisonSummary([comparison]), Console.Out);
 IrModule ir = context.CreateIrModule();
 IReadOnlyList<IrVerificationDiagnostic> diagnostics = ir.VerifyStack();
 IrCallGraph callGraph = ir.BuildCallGraph();
+IrDominatorTree domTree = ir.Functions[0].BuildDominatorTree();
+IrLoopInfo loopInfo = ir.Functions[0].BuildLoopInfo();
 IrFunctionDataFlow flow = ir.Functions[0].AnalyzeDataFlow();
 string dump = ir.Dump(includeDataFlow: true);
 ```

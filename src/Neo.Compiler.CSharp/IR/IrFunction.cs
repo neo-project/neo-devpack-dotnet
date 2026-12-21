@@ -113,4 +113,16 @@ public sealed class IrFunction
     /// </summary>
     public IrFunctionDataFlow AnalyzeDataFlow()
         => IrDataFlow.Analyze(this);
+
+    /// <summary>
+    /// Computes the dominator tree, immediate dominators, and dominance frontiers for this function's CFG.
+    /// </summary>
+    public IrDominatorTree BuildDominatorTree()
+        => IrDominatorTree.Build(this);
+
+    /// <summary>
+    /// Detects natural loops and per-block loop nesting depths from this function's dominator tree.
+    /// </summary>
+    public IrLoopInfo BuildLoopInfo()
+        => IrLoopInfo.Build(this, BuildDominatorTree());
 }

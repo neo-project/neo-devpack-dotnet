@@ -807,9 +807,11 @@ public class UnitTest_NeoIr
         Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics));
 
         IrFunction aliasFunc = module.Functions.First(static f => f.Kind == IrFunctionKind.ByRefAlias);
-        var aliasCallas = aliasFunc.BasicBlocks.SelectMany(static b => b.Instructions).Where(static i => i.OpCode == OpCode.CALLA).ToArray();
-        Assert.IsGreaterThanOrEqualTo(1, aliasCallas.Length);
-        Assert.IsTrue(aliasCallas.All(static i => i.CallSignature is { ArgumentCount: 1, ReturnsValue: true }));
+        var aliasCalls = aliasFunc.BasicBlocks.SelectMany(static b => b.Instructions)
+            .Where(static i => i.OpCode is OpCode.CALLA or OpCode.CALL or OpCode.CALL_L)
+            .ToArray();
+        Assert.IsGreaterThanOrEqualTo(1, aliasCalls.Length);
+        Assert.IsTrue(aliasCalls.All(static i => i.CallSignature is { ArgumentCount: 1, ReturnsValue: true }));
 
         string dump = module.Dump();
         Assert.IsFalse(dump.Contains("\r\n", StringComparison.Ordinal), "IrPrinter.Dump should normalize line endings to LF.");
@@ -2397,12 +2399,16 @@ public class UnitTest_NeoIr
             .Any(static ins => IrOpStackEffect.TryDecodePushInteger(ins.OpCode, ins.Operand.Span, out BigInteger c) && c == 0xFFFFFFFF);
         Assert.IsFalse(hasWraparoundMask, "Bounded loop should eliminate its redundant 32-bit wraparound guard.");
 
-        // Verify the unconstrained external increment KEEPS its wraparound guard so int.MaxValue wraps soundly.
+        // Verify the unconstrained external increment KEEPS its wraparound guard (either inline 0xFFFFFFFF
+        // or via an outlined cold helper) so int.MaxValue wraps soundly to int.MinValue.
         IrFunction extInc = irModule.Functions.Single(static f => f.AbiName == "uncheckedExternalIncrement");
-        bool extHasMask = extInc.BasicBlocks
+        bool extHasInlineMask = extInc.BasicBlocks
             .SelectMany(static b => b.Instructions)
             .Any(static ins => IrOpStackEffect.TryDecodePushInteger(ins.OpCode, ins.Operand.Span, out BigInteger c) && c == 0xFFFFFFFF);
-        Assert.IsTrue(extHasMask, "Unconstrained external int increment must preserve its 32-bit wraparound guard.");
+        bool extCallsColdWrap = extInc.BasicBlocks
+            .SelectMany(static b => b.Instructions)
+            .Any(static ins => IrOpStackEffect.IsDirectCall(ins.OpCode) && ins.TargetFunction is { Kind: IrFunctionKind.OutlinedHelper });
+        Assert.IsTrue(extHasInlineMask || extCallsColdWrap, "Unconstrained external int increment must preserve its 32-bit wraparound guard.");
 
         var (optNef, optManifest, _) = irCtx.CreateResults();
         Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
@@ -2950,6 +2956,571 @@ public class UnitTest_NeoIr
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void DominatorTreeAndLoopInfoAnalyzeDiamondsAndNestedLoops()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class DomLoopContract : SmartContract
+            {
+                public static BigInteger Nested(bool flag, BigInteger rows, BigInteger cols)
+                {
+                    BigInteger acc = flag ? 1 : 2;
+                    for (BigInteger r = 0; r < rows; r++)
+                    {
+                        for (BigInteger c = 0; c < cols; c++)
+                        {
+                            acc += r + c;
+                        }
+                    }
+                    return acc;
+                }
+            }
+            """;
+
+        CompilationOptions opts = TestHelper.CreateDefaultOptions();
+        opts.Optimize = CompilationOptions.OptimizationType.Basic;
+        CompilationContext ctx = TestHelper.CompileSingleContract(source, opts);
+        Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+
+        IrFunction fn = ctx.CreateIrModule().Functions.Single(static f => f.AbiName == "nested");
+        IrDominatorTree dom = fn.BuildDominatorTree();
+        IrLoopInfo loops = fn.BuildLoopInfo();
+
+        Assert.IsNull(dom.GetImmediateDominator(fn.EntryBlock.Id));
+        Assert.IsNotEmpty(dom.GetChildren(fn.EntryBlock.Id));
+        Assert.IsTrue(dom.Dominates(fn.EntryBlock.Id, fn.BasicBlocks[^1].Id));
+        Assert.IsTrue(dom.StrictlyDominates(fn.EntryBlock.Id, fn.BasicBlocks[^1].Id));
+        Assert.IsFalse(dom.Dominates(9999, fn.EntryBlock.Id));
+        Assert.IsTrue(fn.BasicBlocks.Any(b => dom.GetDominanceFrontier(b.Id).Count > 0));
+        Assert.IsGreaterThanOrEqualTo(2, loops.Loops.Count);
+        Assert.IsTrue(fn.BasicBlocks.Any(b => loops.GetLoopDepth(b.Id) >= 2));
+        Assert.IsTrue(loops.Loops.Any(static l => l.PreheaderBlockId.HasValue));
+    }
+
+    [TestMethod]
+    public void GvnCopyPropagationStackificationAndLicmPreserveSemantics()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class GvnLicmContract : SmartContract
+            {
+                public static BigInteger CopyAndCse(BigInteger a, BigInteger b)
+                {
+                    BigInteger c1 = a;
+                    BigInteger c2 = c1;
+                    BigInteger sum = c2 + b;
+                    BigInteger again = (b + c2) + (c2 + b);
+                    BigInteger neg = -a;
+                    BigInteger negAgain = -a;
+                    return sum + again + neg + negAgain;
+                }
+
+                public static BigInteger RepeatedLoopInvariantSize(BigInteger[] items)
+                {
+                    BigInteger total = 0;
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        total += items[i] + items.Length + items.Length;
+                    }
+                    return total;
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        var (baseNef, _, _) = baseCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        Assert.AreEqual(0, irCtx.CreateIrModule().VerifyStack().Count);
+
+        var (optNef, optManifest, _) = irCtx.CreateResults();
+        Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<GvnLicmProxy>(optNef, optManifest);
+        Assert.AreEqual((BigInteger)((10 + 3) + 2 * (10 + 3) - 20), contract.CopyAndCse(10, 3));
+        Assert.AreEqual((BigInteger)((1 + 6) + (2 + 6) + (5 + 6)), contract.RepeatedLoopInvariantSize([1, 2, 5]));
+        Assert.AreEqual((BigInteger)0, contract.RepeatedLoopInvariantSize([]));
+
+        // Direct synthetic IR test for IrGvn stackification: `STLOC 0; PUSH2; LDLOC 0 -> PUSH2; SWAP`.
+        IrInstruction[] stackifyIns =
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 1 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.STLOC0),
+            new(3, 5, OpCode.PUSH2),
+            new(4, 6, OpCode.LDLOC0),
+            new(5, 7, OpCode.SUB),
+            new(6, 8, OpCode.RET),
+        ];
+        IrBasicBlock stBlock = new(0, 0, 8, stackifyIns, isEntryBlock: true);
+        IrFunction stFn = new("Stackify", IrFunctionKind.Ordinary, 0, true, 1, 1, 1, true, ContractParameterType.Integer, [stBlock]);
+        var (optStFn, stRep) = IrOptimizer.OptimizeFunction(stFn);
+        Assert.IsTrue(stRep.HasChanges);
+        Assert.AreEqual(0, optStFn.LocalSlotCount);
+        Assert.AreEqual(0, IrStackVerifier.Verify(optStFn).Count);
+    }
+
+    [TestMethod]
+    public void SlotAllocatorColorsDisjointLiveRangesCoalescesMovesAndPreservesEntryNull()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class SlotColorContract : SmartContract
+            {
+                public static BigInteger SequentialScopes(BigInteger x)
+                {
+                    BigInteger acc = 0;
+                    BigInteger t0 = x + 1; acc += t0 * t0 + t0;
+                    BigInteger t1 = x + 2; acc += t1 * t1 + t1;
+                    BigInteger t2 = x + 3; acc += t2 * t2 + t2;
+                    BigInteger t3 = x + 4; acc += t3 * t3 + t3;
+                    BigInteger t4 = x + 5; acc += t4 * t4 + t4;
+                    BigInteger t5 = x + 6; acc += t5 * t5 + t5;
+                    BigInteger t6 = x + 7; acc += t6 * t6 + t6;
+                    BigInteger t7 = x + 8; acc += t7 * t7 + t7;
+                    BigInteger t8 = x + 9; acc += t8 * t8 + t8;
+                    return acc;
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        IrFunction baseFn = baseCtx.CreateIrModule().Functions.Single(static f => f.AbiName == "sequentialScopes");
+        Assert.IsGreaterThanOrEqualTo(9, baseFn.LocalSlotCount);
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        IrFunction optFn = irCtx.CreateIrModule().Functions.Single(static f => f.AbiName == "sequentialScopes");
+        Assert.IsLessThanOrEqualTo(3, optFn.LocalSlotCount);
+        Assert.AreEqual(0, irCtx.CreateIrModule().VerifyStack().Count);
+
+        var (optNef, optManifest, _) = irCtx.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<SlotColorProxy>(optNef, optManifest);
+        BigInteger expected = 0;
+        for (int k = 1; k <= 9; k++)
+        {
+            BigInteger t = 5 + k;
+            expected += t * t + t;
+        }
+        Assert.AreEqual(expected, contract.SequentialScopes(5));
+
+        // Soundness check: local 1 is NEVER written and relies on INITSLOT's default Null,
+        // while local 0 is written and read before local 1. Slot allocator must NOT color them together.
+        IrInstruction[] entryNullIns =
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 2, 0 }),
+            new(1, 3, OpCode.PUSH5),
+            new(2, 4, OpCode.STLOC0),
+            new(3, 5, OpCode.LDLOC0),
+            new(4, 6, OpCode.DROP),
+            new(5, 7, OpCode.LDLOC1),
+            new(6, 8, OpCode.ISNULL),
+            new(7, 9, OpCode.RET),
+        ];
+        IrBasicBlock enBlock = new(0, 0, 9, entryNullIns, isEntryBlock: true);
+        IrFunction enFn = new("EntryNullSoundness", IrFunctionKind.Ordinary, 0, true, 2, 0, 0, true, ContractParameterType.Boolean, [enBlock]);
+        IrFunctionDataFlow enFlow = enFn.AnalyzeDataFlow();
+        IrLoopInfo enLoops = enFn.BuildLoopInfo();
+        var (coloredEnFn, _) = IrSlotAllocator.Allocate(enFn, enFlow, enLoops);
+        Assert.AreEqual(2, coloredEnFn.LocalSlotCount, "Entry-live Null local must not share a slot with an earlier written local.");
+
+        // Coalescing check: LDLOC 0; STLOC 1 with non-interfering live ranges coalesces into 1 slot and deletes move.
+        IrInstruction[] coalIns =
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 2, 1 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.INC),
+            new(3, 5, OpCode.STLOC0),
+            new(4, 6, OpCode.LDLOC0),
+            new(5, 7, OpCode.STLOC1),
+            new(6, 8, OpCode.LDLOC1),
+            new(7, 9, OpCode.INC),
+            new(8, 10, OpCode.RET),
+        ];
+        IrBasicBlock coalBlock = new(0, 0, 10, coalIns, isEntryBlock: true);
+        IrFunction coalFn = new("CoalesceMove", IrFunctionKind.Ordinary, 0, true, 2, 1, 1, true, ContractParameterType.Integer, [coalBlock]);
+        var (coloredCoal, coalRep) = IrSlotAllocator.Allocate(coalFn, coalFn.AnalyzeDataFlow(), coalFn.BuildLoopInfo());
+        Assert.IsTrue(coalRep.HasChanges);
+        Assert.AreEqual(1, coloredCoal.LocalSlotCount);
+        Assert.AreEqual(0, IrStackVerifier.Verify(coloredCoal).Count);
+    }
+
+    [TestMethod]
+    public void DevirtualizerAndMultiBlockInlinerCollapseDelegatesAndBranchyHelpers()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.Numerics;
+
+            public class DevirtInlineContract : SmartContract
+            {
+                private static BigInteger AddFive(BigInteger v) => v + 5;
+
+                private static BigInteger ApplyDelegate(BigInteger x, Func<BigInteger, BigInteger> fn)
+                    => fn(x) * 2;
+
+                private static BigInteger BranchyPrivateHelper(BigInteger a, BigInteger b)
+                {
+                    BigInteger acc = 0;
+                    if (a > b)
+                        acc = a - b;
+                    else
+                        acc = b - a;
+                    return acc + 10;
+                }
+
+                public static BigInteger RunAll(BigInteger n)
+                {
+                    Func<BigInteger, BigInteger> f = AddFive;
+                    BigInteger d1 = f(n);
+                    BigInteger d2 = ApplyDelegate(n, AddFive);
+                    BigInteger loopSum = 0;
+                    for (BigInteger i = 0; i < 3; i++)
+                        loopSum += BranchyPrivateHelper(n + i, 2);
+                    return d1 + d2 + loopSum;
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        var (baseNef, _, _) = baseCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+
+        IrModule optMod = irCtx.CreateIrModule();
+        Assert.AreEqual(0, optMod.VerifyStack().Count);
+        // All monomorphic delegate CALLA sites were devirtualized and single-caller BranchyPrivateHelper was inlined.
+        Assert.IsFalse(optMod.Functions.SelectMany(static f => f.BasicBlocks).SelectMany(static b => b.Instructions)
+            .Any(static ins => ins.OpCode == OpCode.CALLA));
+        Assert.IsFalse(optMod.Functions.Any(static f => f.Name.Contains("BranchyPrivateHelper", StringComparison.Ordinal)));
+
+        var (optNef, optManifest, _) = irCtx.CreateResults();
+        Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<DevirtInlineProxy>(optNef, optManifest);
+        BigInteger n = 3;
+        BigInteger expected = (n + 5) + (n + 5) * 2 + (1 + 10) + (2 + 10) + (3 + 10);
+        Assert.AreEqual(expected, contract.RunAll(n));
+    }
+
+    [TestMethod]
+    public void TailMergerDeduplicatesIdenticalBlocksAndMergesCommonTerminatingSuffixes()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.Numerics;
+
+            public class TailMergeContract : SmartContract
+            {
+                public static BigInteger ValidateAndCompute(BigInteger code, BigInteger x)
+                {
+                    if (code == 1)
+                        throw new Exception("invalid-request-payload");
+                    if (code == 2)
+                        throw new Exception("invalid-request-payload");
+                    if (code == 3)
+                        throw new Exception("invalid-request-payload");
+
+                    if (code == 10)
+                        return ((x + 1) * 3 + 7) ^ 15;
+                    if (code == 20)
+                        return ((x + 2) * 3 + 7) ^ 15;
+                    return ((x + 3) * 3 + 7) ^ 15;
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        var (baseNef, _, _) = baseCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        Assert.AreEqual(0, irCtx.CreateIrModule().VerifyStack().Count);
+
+        var (optNef, optManifest, _) = irCtx.CreateResults();
+        Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<TailMergeProxy>(optNef, optManifest);
+        Assert.ThrowsExactly<TestException>(() => contract.ValidateAndCompute(1, 5));
+        Assert.ThrowsExactly<TestException>(() => contract.ValidateAndCompute(2, 5));
+        Assert.ThrowsExactly<TestException>(() => contract.ValidateAndCompute(3, 5));
+        Assert.AreEqual((BigInteger)(((5 + 1) * 3 + 7) ^ 15), contract.ValidateAndCompute(10, 5));
+        Assert.AreEqual((BigInteger)(((5 + 2) * 3 + 7) ^ 15), contract.ValidateAndCompute(20, 5));
+        Assert.AreEqual((BigInteger)(((5 + 3) * 3 + 7) ^ 15), contract.ValidateAndCompute(99, 5));
+    }
+
+    [TestMethod]
+    public void OutlinerExtractsRepeatedColdWraparoundPathsAndHotStaticSlotsReorder()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class OutlineAndHotStaticContract : SmartContract
+            {
+                private static BigInteger s0 = 0;
+                private static BigInteger s1 = 0;
+                private static BigInteger s2 = 0;
+                private static BigInteger s3 = 0;
+                private static BigInteger s4 = 0;
+                private static BigInteger s5 = 0;
+                private static BigInteger s6 = 0;
+                private static BigInteger s7 = 0;
+                private static BigInteger sHot = 10;
+
+                public static int MultiWrap(int a, int b, int c)
+                {
+                    int r1 = unchecked(a + b);
+                    int r2 = unchecked(r1 + c);
+                    int r3 = unchecked(r2 - a);
+                    int r4 = unchecked(r3 * 3);
+                    return r4;
+                }
+
+                public static BigInteger TouchHotStatic(BigInteger delta)
+                {
+                    s0 += 1; s1 += 1; s2 += 1; s3 += 1; s4 += 1; s5 += 1; s6 += 1; s7 += 1;
+                    sHot += delta;
+                    sHot += delta;
+                    sHot += delta;
+                    sHot += delta;
+                    sHot += delta;
+                    return sHot + s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7;
+                }
+            }
+            """;
+
+        CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
+        Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
+        var (baseNef, _, _) = baseCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+
+        // Verify cold wraparound helper was synthesized, round-trips via CreateIrModule(), passes VerifyStack(),
+        // and renders cleanly in CreateAssembly().
+        IrModule optMod = irCtx.CreateIrModule();
+        Assert.AreEqual(0, optMod.VerifyStack().Count);
+        Assert.IsTrue(optMod.Functions.Any(static f => f.Kind == IrFunctionKind.OutlinedHelper));
+        Assert.IsTrue(irCtx.CreateAssembly().Contains("(Outlined)"));
+
+        // Verify sHot was promoted into a 1-byte static slot (< 7).
+        IrSlotDescriptor hotDesc = optMod.StaticFields.Single(static f => f.Name.EndsWith(".sHot", StringComparison.Ordinal));
+        Assert.IsLessThan((byte)7, hotDesc.Index);
+
+        var (optNef, optManifest, optDebug) = irCtx.CreateResults();
+        Assert.IsLessThan(baseNef.Script.Length, optNef.Script.Length);
+        Assert.IsTrue(((JArray)optDebug["static-variables"]!).Any(v => v!.AsString().StartsWith($"sHot,Integer,{hotDesc.Index}", StringComparison.Ordinal)));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<OutlineAndHotStaticProxy>(optNef, optManifest);
+
+        // Verify exact 32-bit overflow wraparound semantics through the outlined helper!
+        Assert.AreEqual((BigInteger)unchecked(((int.MaxValue + 1) + 0 - int.MaxValue) * 3), contract.MultiWrap(int.MaxValue, 1, 0));
+        Assert.AreEqual((BigInteger)unchecked(((100 + 200) + 300 - 100) * 3), contract.MultiWrap(100, 200, 300));
+        Assert.AreEqual((BigInteger)(10 + 5 * 7 + 8), contract.TouchHotStatic(7));
+    }
+
+    [TestMethod]
+    public void SoundnessEdgeCasesAcrossInlinerGvnDevirtualizerAndOutlinerHold()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public struct MutablePair
+            {
+                public BigInteger X;
+            }
+
+            public class ExtremeSoundnessContract : SmartContract
+            {
+                private readonly BigInteger _instanceVal;
+                private static readonly BigInteger StaticA;
+                private static readonly BigInteger StaticB;
+                private static readonly Func<BigInteger>[] ReversedTable = [ReturnTen, ReturnTwenty];
+
+                static ExtremeSoundnessContract()
+                {
+                    StaticA = 1;
+                    BigInteger first = StaticA + 10;
+                    StaticA = 5;
+                    BigInteger second = StaticA + 10;
+                    StaticB = first * 100 + second;
+                }
+
+                public ExtremeSoundnessContract()
+                {
+                    BigInteger seed = Runtime.Time;
+                    if (seed > 0)
+                        _instanceVal = 42;
+                    else
+                        _instanceVal = 7;
+                }
+
+                private static BigInteger ReturnTen() => 10;
+                private static BigInteger ReturnTwenty() => 20;
+
+                // Exercises 0-param AbiForwarder tail-jump soundness (must not double-INITSLOT).
+                public BigInteger ReadInstanceValue() => _instanceVal;
+
+                // Exercises static initializer read-only static GVN soundness.
+                public static BigInteger ReadStaticB() => StaticB;
+
+                // Exercises Map.Count across SETITEM (GVN must not CSE stale Map SIZE).
+                public static BigInteger CheckMapCountAcrossSetItem()
+                {
+                    Map<BigInteger, BigInteger> m = new();
+                    BigInteger before = m.Count;
+                    m[1] = 99;
+                    BigInteger after = m.Count;
+                    return before * 10 + after;
+                }
+
+                // Exercises mutable Struct equality across SETITEM (GVN must not CSE stale Struct EQUAL).
+                public static BigInteger CheckStructEqualityAcrossMutation()
+                {
+                    MutablePair a = new() { X = 1 };
+                    MutablePair b = new() { X = 1 };
+                    bool eqBefore = a.Equals(b);
+                    a.X = 2;
+                    bool eqAfter = a.Equals(b);
+                    return (eqBefore ? 10 : 0) + (eqAfter ? 1 : 0);
+                }
+
+                // Exercises REVERSEITEMS on static delegate array (Devirtualizer must not freeze index 0).
+                public static BigInteger CheckReversedVtable()
+                {
+                    Array.Reverse(ReversedTable);
+                    return ReversedTable[0]();
+                }
+            }
+            """;
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        Assert.AreEqual(0, irCtx.CreateIrModule().VerifyStack().Count);
+
+        var (optNef, optManifest, _) = irCtx.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<ExtremeSoundnessProxy>(optNef, optManifest);
+
+        Assert.AreEqual((BigInteger)42, contract.ReadInstanceValue());
+        Assert.AreEqual((BigInteger)1115, contract.ReadStaticB());
+        Assert.AreEqual((BigInteger)1, contract.CheckMapCountAcrossSetItem());
+        Assert.AreEqual((BigInteger)10, contract.CheckStructEqualityAcrossMutation());
+        Assert.AreEqual((BigInteger)20, contract.CheckReversedVtable());
+    }
+
+    public abstract class ExtremeSoundnessProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("readInstanceValue")]
+        public abstract BigInteger? ReadInstanceValue();
+
+        [DisplayName("readStaticB")]
+        public abstract BigInteger? ReadStaticB();
+
+        [DisplayName("checkMapCountAcrossSetItem")]
+        public abstract BigInteger? CheckMapCountAcrossSetItem();
+
+        [DisplayName("checkStructEqualityAcrossMutation")]
+        public abstract BigInteger? CheckStructEqualityAcrossMutation();
+
+        [DisplayName("checkReversedVtable")]
+        public abstract BigInteger? CheckReversedVtable();
+    }
+
+    public abstract class GvnLicmProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("copyAndCse")]
+        public abstract BigInteger? CopyAndCse(BigInteger a, BigInteger b);
+
+        [DisplayName("repeatedLoopInvariantSize")]
+        public abstract BigInteger? RepeatedLoopInvariantSize(object[] items);
+    }
+
+    public abstract class SlotColorProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("sequentialScopes")]
+        public abstract BigInteger? SequentialScopes(BigInteger x);
+    }
+
+    public abstract class DevirtInlineProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("runAll")]
+        public abstract BigInteger? RunAll(BigInteger n);
+    }
+
+    public abstract class TailMergeProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("validateAndCompute")]
+        public abstract BigInteger? ValidateAndCompute(BigInteger code, BigInteger x);
+    }
+
+    public abstract class OutlineAndHotStaticProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("multiWrap")]
+        public abstract BigInteger? MultiWrap(BigInteger a, BigInteger b, BigInteger c);
+
+        [DisplayName("touchHotStatic")]
+        public abstract BigInteger? TouchHotStatic(BigInteger delta);
     }
 
     public abstract class RangeSampleProxy(SmartContractInitialize initialize)

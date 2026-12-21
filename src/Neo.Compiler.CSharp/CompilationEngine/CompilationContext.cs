@@ -57,10 +57,39 @@ namespace Neo.Compiler
         private readonly HashSet<string> _trusts = new();
         private readonly JObject _manifestExtra = new();
         // We can not reuse these converted methods as the offsets are determined while converting
+        internal sealed class SynthesizedIrMethod
+        {
+            public SynthesizedIrMethod(
+                string name,
+                int entryStackDepth,
+                bool returnsValue,
+                ContractParameterType returnType,
+                IR.IrValueKind returnValueKind,
+                System.Collections.Generic.List<Instruction> instructions)
+            {
+                Name = name;
+                EntryStackDepth = entryStackDepth;
+                ReturnsValue = returnsValue;
+                ReturnType = returnType;
+                ReturnValueKind = returnValueKind;
+                Instructions = instructions;
+                StartTarget = new JumpTarget { Instruction = instructions[0] };
+            }
+
+            public string Name { get; }
+            public int EntryStackDepth { get; }
+            public bool ReturnsValue { get; }
+            public ContractParameterType ReturnType { get; }
+            public IR.IrValueKind ReturnValueKind { get; }
+            public JumpTarget StartTarget { get; }
+            public System.Collections.Generic.List<Instruction> Instructions { get; }
+        }
+
         private readonly MethodConvertCollection _methodsConverted = new();
         private readonly MethodConvertCollection _methodsForward = new();
         private readonly System.Collections.Generic.List<MethodConvert> _methodsByRefAliases = new();
         private readonly System.Collections.Generic.List<MethodConvert> _contextualLambdas = new();
+        private readonly System.Collections.Generic.List<SynthesizedIrMethod> _synthesizedIrMethods = new();
         private readonly Dictionary<(MethodConvert Method, int Signature), MethodConvert> _byRefAliasMethods = new();
         private readonly System.Collections.Generic.List<IReadOnlyDictionary<byte, byte>> _byRefAliasSignatures = new();
         private readonly System.Collections.Generic.List<MethodToken> _methodTokens = new();
@@ -98,6 +127,7 @@ namespace Neo.Compiler
         internal IEnumerable<MethodConvert> ContextualLambdas => _contextualLambdas;
         internal IEnumerable<MethodConvert> ByRefAliasMethods => _methodsByRefAliases;
         internal IEnumerable<MethodConvert> ForwardMethods => _methodsForward;
+        internal IReadOnlyList<SynthesizedIrMethod> SynthesizedIrMethods => _synthesizedIrMethods;
         internal IReadOnlyList<AbiMethod> ExportedMethods => _methodsExported;
         internal IReadOnlyDictionary<IFieldSymbol, byte> StaticFieldSlots => _staticFields;
         internal IReadOnlyList<MethodToken> MethodTokens => _methodTokens;
@@ -323,7 +353,14 @@ namespace Neo.Compiler
             return _methodsConverted.SelectMany(p => p.Instructions)
                 .Concat(_contextualLambdas.SelectMany(p => p.Instructions))
                 .Concat(_methodsByRefAliases.SelectMany(p => p.Instructions))
-                .Concat(_methodsForward.SelectMany(p => p.Instructions));
+                .Concat(_methodsForward.SelectMany(p => p.Instructions))
+                .Concat(_synthesizedIrMethods.SelectMany(p => p.Instructions));
+        }
+
+        internal void SetSynthesizedIrMethods(System.Collections.Generic.List<SynthesizedIrMethod> helpers)
+        {
+            _synthesizedIrMethods.Clear();
+            _synthesizedIrMethods.AddRange(helpers);
         }
 
         internal void PruneUnreachableMethods(ISet<MethodConvert> survivingMethods)
@@ -670,6 +707,21 @@ namespace Neo.Compiler
                 builder.AppendLine(" (Forward)");
                 builder.AppendLine();
                 WriteMethod(builder, method);
+            }
+            foreach (SynthesizedIrMethod synth in _synthesizedIrMethods)
+            {
+                builder.Append("// ");
+                builder.Append(synth.Name);
+                builder.AppendLine(" (Outlined)");
+                builder.AppendLine();
+                foreach (Instruction i in synth.Instructions)
+                {
+                    builder.Append($"{i.Offset:x8}: ");
+                    i.ToString(builder, stringInJson: true);
+                    builder.AppendLine();
+                }
+                builder.AppendLine();
+                builder.AppendLine();
             }
             return builder.ToString();
         }

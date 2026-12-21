@@ -28,22 +28,28 @@ public sealed class IrFunctionDataFlow
     private readonly Dictionary<int, IReadOnlyList<IrStackValue>> _producedByInstructionIndex;
     private readonly Dictionary<int, IReadOnlyList<IrBlockStackPhi>> _phisByBlockId;
     private readonly Dictionary<int, List<IrInstruction>> _usesByValueId;
+    private readonly Dictionary<int, int> _entryStackDepthByBlockId;
 
     internal IrFunctionDataFlow(
         IrFunction function,
         Dictionary<int, IReadOnlyList<IrStackValue>> consumedByInstructionIndex,
         Dictionary<int, IReadOnlyList<IrStackValue>> producedByInstructionIndex,
         Dictionary<int, IReadOnlyList<IrBlockStackPhi>> phisByBlockId,
-        Dictionary<int, List<IrInstruction>> usesByValueId)
+        Dictionary<int, List<IrInstruction>> usesByValueId,
+        Dictionary<int, int> entryStackDepthByBlockId)
     {
         Function = function;
         _consumedByInstructionIndex = consumedByInstructionIndex;
         _producedByInstructionIndex = producedByInstructionIndex;
         _phisByBlockId = phisByBlockId;
         _usesByValueId = usesByValueId;
+        _entryStackDepthByBlockId = entryStackDepthByBlockId;
     }
 
     public IrFunction Function { get; }
+
+    internal int? GetBlockEntryStackDepth(int blockId)
+        => _entryStackDepthByBlockId.TryGetValue(blockId, out int depth) ? depth : null;
 
     public IReadOnlyList<IrStackValue> GetConsumedValues(IrInstruction instruction)
         => _consumedByInstructionIndex.TryGetValue(instruction.Index, out var list) ? list : [];
@@ -120,7 +126,8 @@ internal readonly record struct IrSlotValue(
     bool? BoolConstant = null,
     IrIntRange? IntRange = null,
     bool KnownNonNull = false,
-    IrByteStringConstant? ByteStringConstant = null)
+    IrByteStringConstant? ByteStringConstant = null,
+    IrFunction? PointerTarget = null)
 {
     public static readonly IrSlotValue Unknown = new(IrValueKind.Unknown);
     public static readonly IrSlotValue Null = new(IrValueKind.Null);
@@ -135,8 +142,9 @@ internal readonly record struct IrSlotValue(
         IrIntRange? intRange = value.Kind == IrValueKind.Integer && !intConst.HasValue ? value.IntRange : null;
         bool? boolConst = value.Kind == IrValueKind.Boolean ? value.BoolConstant : null;
         IrByteStringConstant? bsConst = value.Kind == IrValueKind.ByteString ? value.ByteStringConstant : null;
+        IrFunction? ptrTarget = value.Kind == IrValueKind.Pointer ? value.PointerTarget : null;
         bool nonNull = value.Kind == IrValueKind.Unknown && value.IsKnownNonNull;
-        return new IrSlotValue(value.Kind, intConst, boolConst, intRange, nonNull, bsConst);
+        return new IrSlotValue(value.Kind, intConst, boolConst, intRange, nonNull, bsConst, ptrTarget);
     }
 
     public IrSlotValue Meet(IrSlotValue other, bool widen = false)
@@ -161,8 +169,11 @@ internal readonly record struct IrSlotValue(
         IrByteStringConstant? metBs = metKind == IrValueKind.ByteString && ByteStringConstant.HasValue && ByteStringConstant == other.ByteStringConstant
             ? ByteStringConstant
             : null;
+        IrFunction? metPtr = metKind == IrValueKind.Pointer && PointerTarget is not null && ReferenceEquals(PointerTarget, other.PointerTarget)
+            ? PointerTarget
+            : null;
         bool metNonNull = metKind == IrValueKind.Unknown && IsKnownNonNull && other.IsKnownNonNull;
-        return new IrSlotValue(metKind, metInt, metBool, metRange, metNonNull, metBs);
+        return new IrSlotValue(metKind, metInt, metBool, metRange, metNonNull, metBs, metPtr);
     }
 }
 
@@ -214,6 +225,7 @@ public static class IrDataFlow
                 slotVal.KnownNonNull)
             {
                 ByteStringConstant = slotVal.ByteStringConstant,
+                PointerTarget = slotVal.PointerTarget,
             };
 
         int localCount = Math.Max(0, function.LocalSlotCount);
@@ -540,7 +552,14 @@ public static class IrDataFlow
             }
         }
 
-        return new IrFunctionDataFlow(function, consumedMap, producedMap, phisByBlock, usesByValueId);
+        Dictionary<int, int> entryStackDepthByBlockId = [];
+        foreach (var (blockId, state) in blockStates)
+        {
+            if (!state.IsDynamicDepth)
+                entryStackDepthByBlockId[blockId] = state.EntryStack.Length;
+        }
+
+        return new IrFunctionDataFlow(function, consumedMap, producedMap, phisByBlock, usesByValueId, entryStackDepthByBlockId);
     }
 
     private static (HashSet<int> Locals, HashSet<int> Args) CollectFinallyWrittenSlots(IrFunction function)
@@ -851,10 +870,14 @@ public static class IrDataFlow
         IrByteStringConstant? metBs = metKind == IrValueKind.ByteString && cur.ByteStringConstant.HasValue && cur.ByteStringConstant == inc.ByteStringConstant
             ? cur.ByteStringConstant
             : null;
+        IrFunction? metPtr = metKind == IrValueKind.Pointer && cur.PointerTarget is not null && ReferenceEquals(cur.PointerTarget, inc.PointerTarget)
+            ? cur.PointerTarget
+            : null;
         bool metNonNull = metKind == IrValueKind.Unknown && cur.IsKnownNonNull && inc.IsKnownNonNull;
         return new IrStackValue(id, metKind, metInt, metBool, definingInstructionIndex, phiBlockId, metRange, metNonNull)
         {
             ByteStringConstant = metBs,
+            PointerTarget = metPtr,
         };
     }
 
@@ -1354,7 +1377,7 @@ public static class IrDataFlow
 
         if (op == OpCode.PUSHA)
         {
-            IrStackValue val = Fresh(IrValueKind.Pointer);
+            IrStackValue val = Fresh(IrValueKind.Pointer) with { PointerTarget = instruction.TargetFunction };
             stack.Add(val);
             consumedMap[defIdx] = [];
             producedMap[defIdx] = [val];
@@ -1422,6 +1445,7 @@ public static class IrDataFlow
                     KnownNonNull: loadedSlot.KnownNonNull)
                 {
                     ByteStringConstant = loadedSlot.ByteStringConstant,
+                    PointerTarget = loadedSlot.PointerTarget,
                     SourceSlot = sourceSlot,
                 };
                 stack.Add(loaded);

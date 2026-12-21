@@ -77,6 +77,12 @@ internal static class IrBuilder
             functions.Add(BuildFunction(context, method, kind, baseName, exported));
         }
 
+        foreach (CompilationContext.SynthesizedIrMethod synth in context.SynthesizedIrMethods)
+        {
+            if (synth.Instructions.Count > 0)
+                functions.Add(BuildSynthesizedFunction(context, synth));
+        }
+
         IrSlotDescriptor[] staticFields = context.StaticFieldSlots
             .OrderBy(static kv => kv.Value)
             .Select(static kv => new IrSlotDescriptor(
@@ -284,6 +290,82 @@ internal static class IrBuilder
         {
             SourceMethod = method,
             ReturnValueKind = returnValueKind,
+        };
+    }
+
+    private static IrFunction BuildSynthesizedFunction(CompilationContext context, CompilationContext.SynthesizedIrMethod synth)
+    {
+        IReadOnlyList<Instruction> rawInstructions = synth.Instructions;
+        int entryOffset = rawInstructions[0].Offset;
+
+        List<IrInstruction> irInstructions = new(rawInstructions.Count);
+        HashSet<int> functionOffsets = new(rawInstructions.Count);
+        foreach (Instruction raw in rawInstructions)
+            functionOffsets.Add(raw.Offset);
+
+        HashSet<int> leaderOffsets = [entryOffset];
+        for (int i = 0; i < rawInstructions.Count; i++)
+        {
+            Instruction raw = rawInstructions[i];
+            (int? primaryTarget, int? secondaryTarget) = ResolveTargets(raw);
+            (IrCallSignature? callSig, string? interopName) = ResolveCallInfo(context, raw);
+
+            irInstructions.Add(new IrInstruction(
+                i,
+                raw.Offset,
+                raw.OpCode,
+                raw.Operand ?? ReadOnlyMemory<byte>.Empty,
+                primaryTarget,
+                secondaryTarget,
+                callSig,
+                interopName)
+            {
+                SourceLocation = raw.Location,
+            });
+
+            bool isIntraFunctionBranch = raw.OpCode != OpCode.PUSHA && !IrOpStackEffect.IsDirectCall(raw.OpCode);
+            if (isIntraFunctionBranch)
+            {
+                if (primaryTarget is int t1 && functionOffsets.Contains(t1))
+                    leaderOffsets.Add(t1);
+                if (secondaryTarget is int t2 && functionOffsets.Contains(t2))
+                    leaderOffsets.Add(t2);
+            }
+
+            if (IrOpStackEffect.SplitsBasicBlockAfter(raw.OpCode) && i + 1 < rawInstructions.Count)
+                leaderOffsets.Add(rawInstructions[i + 1].Offset);
+        }
+
+        List<IrBasicBlock> blocks = [];
+        List<IrInstruction> currentSlice = [];
+        for (int i = 0; i < irInstructions.Count; i++)
+        {
+            IrInstruction current = irInstructions[i];
+            if (i > 0 && leaderOffsets.Contains(current.Offset) && currentSlice.Count > 0)
+            {
+                blocks.Add(CreateBlock(blocks.Count, currentSlice));
+                currentSlice = [];
+            }
+            currentSlice.Add(current);
+        }
+        if (currentSlice.Count > 0)
+            blocks.Add(CreateBlock(blocks.Count, currentSlice));
+
+        WireBlockEdges(blocks);
+
+        return new IrFunction(
+            synth.Name,
+            IrFunctionKind.OutlinedHelper,
+            entryOffset,
+            hasInitSlot: false,
+            localSlotCount: 0,
+            parameterSlotCount: synth.EntryStackDepth,
+            entryStackDepth: synth.EntryStackDepth,
+            returnsValue: synth.ReturnsValue,
+            returnType: synth.ReturnType,
+            blocks)
+        {
+            ReturnValueKind = synth.ReturnValueKind,
         };
     }
 

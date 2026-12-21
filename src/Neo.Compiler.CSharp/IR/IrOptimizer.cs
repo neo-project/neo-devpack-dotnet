@@ -31,7 +31,7 @@ public static class IrOptimizer
     private const int MaxInlineReplacementBytes = 5;
     private const int MaxSingleCallerInlineInstructions = 16;
 
-    private sealed class MutableBlock
+    internal sealed class MutableBlock
     {
         public int Id;
         public List<IrInstruction> Instructions = [];
@@ -78,7 +78,8 @@ public static class IrOptimizer
             StaticSlotRemap = module.StaticSlotRemap,
         };
 
-        // Pass 1b: Propagate read-only literal static fields initialized in _initialize and remove empty _initialize.
+        // Pass 1b: Propagate read-only literal static fields, sort hot static slots into 1-byte 0..6,
+        // and remove empty _initialize when all static slots are eliminated.
         if (hasExplicitRoots)
         {
             (workingModule, IrOptimizationReport staticPropReport) = PropagateReadOnlyStaticFields(workingModule);
@@ -86,21 +87,55 @@ public static class IrOptimizer
             workingFunctions = workingModule.Functions;
         }
 
-        // Pass 2: Small single-block leaf-function inlining (respecting enableInlining / --no-inline).
+        // Pass 2: Closed-world monomorphic CALLA devirtualization (before inlining to unlock direct-call inlining).
+        {
+            (workingModule, IrOptimizationReport devirtReport) = IrDevirtualizer.Devirtualize(workingModule);
+            totalReport += devirtReport;
+            workingFunctions = workingModule.Functions;
+        }
+
+        // Pass 3: Single-block leaf inlining + multi-block single-caller private-helper CFG inlining.
         if (enableInlining)
         {
             (workingModule, IrOptimizationReport inlineReport) = InlineLeafFunctions(workingModule);
             totalReport += inlineReport;
+            (workingModule, IrOptimizationReport multiInlineReport) = IrInliner.InlineMultiBlockPrivateHelpers(workingModule);
+            totalReport += multiInlineReport;
             workingFunctions = workingModule.Functions;
         }
 
-        // Pass 3: Interprocedural private-helper argument/return summaries (sound only when module roots are known).
+        // Pass 4: Interprocedural private-helper argument/return summaries (sound only when module roots are known).
         Dictionary<IrFunction, IrSlotValue[]>? seedArgsByFunction = null;
         if (hasExplicitRoots)
         {
             (workingModule, seedArgsByFunction) = ComputeInterproceduralSummaries(workingModule);
             workingFunctions = workingModule.Functions;
         }
+
+        // Re-run devirtualization after inlining and interprocedural summaries (inlining can expose
+        // direct PUSHA -> CALLA flows inside callers, and seeded arguments expose monomorphic helpers).
+        {
+            (workingModule, IrOptimizationReport seededDevirt) = IrDevirtualizer.Devirtualize(workingModule, seedArgsByFunction);
+            if (seededDevirt.HasChanges)
+            {
+                totalReport += seededDevirt;
+                if (enableInlining)
+                {
+                    (workingModule, IrOptimizationReport postDevirtLeaf) = InlineLeafFunctions(workingModule);
+                    totalReport += postDevirtLeaf;
+                    (workingModule, IrOptimizationReport postDevirtMulti) = IrInliner.InlineMultiBlockPrivateHelpers(workingModule);
+                    totalReport += postDevirtMulti;
+                }
+                workingFunctions = workingModule.Functions;
+                if (hasExplicitRoots)
+                {
+                    (workingModule, seedArgsByFunction) = ComputeInterproceduralSummaries(workingModule);
+                    workingFunctions = workingModule.Functions;
+                }
+            }
+        }
+
+        HashSet<int>? readOnlyStaticSlots = hasExplicitRoots ? CollectReadOnlyStaticSlots(workingModule) : null;
 
         IrCallGraph workingGraph = workingModule.BuildCallGraph();
         HashSet<IrFunction> noReturnFunctions = new(ReferenceEqualityComparer.Instance);
@@ -119,7 +154,12 @@ public static class IrOptimizer
             IReadOnlyList<IrSlotValue>? seedArgs = seedArgsByFunction is not null && seedArgsByFunction.TryGetValue(fn, out var seeded)
                 ? seeded
                 : null;
-            (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunctionCore(fn, maxIterations, seedArgs, noReturnFunctions);
+            (IrFunction optFn, IrOptimizationReport fnReport) = OptimizeFunctionCore(
+                fn,
+                maxIterations,
+                seedArgs,
+                noReturnFunctions,
+                fn.Kind == IrFunctionKind.StaticInitializer ? null : readOnlyStaticSlots);
             optimizedFunctions.Add(optFn);
             functionRemap[fn] = optFn;
             if (!ReferenceEquals(optFn, fn))
@@ -152,7 +192,13 @@ public static class IrOptimizer
             StaticSlotRemap = workingModule.StaticSlotRemap,
         };
 
-        // Pass 4: Final interprocedural sweep in case inlining or constant branch folding eliminated the last call to a helper.
+        // Pass 5: Cold-path outlining (LLVM MachineOutliner style) for repeated guard slow paths.
+        {
+            (currentModule, IrOptimizationReport outlineReport) = IrOutliner.OutlineColdRegions(currentModule);
+            totalReport += outlineReport;
+        }
+
+        // Pass 6: Final interprocedural sweep in case inlining or constant branch folding eliminated the last call to a helper.
         if (hasExplicitRoots)
         {
             IrCallGraph postGraph = currentModule.BuildCallGraph();
@@ -187,7 +233,12 @@ public static class IrOptimizer
         if (maxIterations < 1)
             maxIterations = 1;
 
-        (IrFunction optimized, IrOptimizationReport report) = OptimizeFunctionCore(function, maxIterations, seedArguments: null, noReturnFunctions: null);
+        (IrFunction optimized, IrOptimizationReport report) = OptimizeFunctionCore(
+            function,
+            maxIterations,
+            seedArguments: null,
+            noReturnFunctions: null,
+            readOnlyStaticSlots: null);
         if (!ReferenceEquals(optimized, function))
         {
             int baselineStaticSlots = InferBaselineStaticSlotCount(function);
@@ -312,11 +363,10 @@ public static class IrOptimizer
             }
         }
 
-        if (slotsToInline.Count == 0)
-            return (module, default);
-
-        // Determine surviving static slots after removing inlined slots.
+        // Determine surviving static slots and access counts across the module to also reorder
+        // the hottest static slots into 1-byte LDSFLD0..6 / STSFLD0..6 encodings.
         bool[] survivingSlotUsed = new bool[totalStaticSlots];
+        int[] survivingAccessCounts = new int[totalStaticSlots];
         for (int i = 1; i < initIns.Count; i++)
         {
             if (initIndicesToRemove.Contains(i))
@@ -325,6 +375,7 @@ public static class IrOptimizer
                 kind == IrSlotKind.Static && slot >= 0 && slot < totalStaticSlots)
             {
                 survivingSlotUsed[slot] = true;
+                survivingAccessCounts[slot]++;
             }
         }
         foreach (IrFunction fn in module.Functions)
@@ -340,19 +391,32 @@ public static class IrOptimizer
                         !slotsToInline.ContainsKey(slot))
                     {
                         survivingSlotUsed[slot] = true;
+                        survivingAccessCounts[slot]++;
                     }
                 }
             }
         }
 
-        Dictionary<byte, byte> staticSlotRemap = [];
-        byte nextStaticSlot = 0;
+        List<int> survivingList = [];
         for (int s = 0; s < totalStaticSlots; s++)
         {
             if (survivingSlotUsed[s])
-                staticSlotRemap[(byte)s] = nextStaticSlot++;
+                survivingList.Add(s);
         }
-        int newStaticSlotCount = nextStaticSlot;
+
+        bool canImproveHotStaticEncoding = survivingList.Count < totalStaticSlots ||
+            survivingList.Any(s => s >= 7 && survivingList.Any(low => low < 7 && survivingAccessCounts[s] > survivingAccessCounts[low]));
+
+        if (slotsToInline.Count == 0 && !canImproveHotStaticEncoding)
+            return (module, default);
+
+        Dictionary<byte, byte> staticSlotRemap = [];
+        int[] orderedSurviving = canImproveHotStaticEncoding
+            ? survivingList.OrderByDescending(s => survivingAccessCounts[s]).ThenBy(static s => s).ToArray()
+            : survivingList.ToArray();
+        for (int newIdx = 0; newIdx < orderedSurviving.Length; newIdx++)
+            staticSlotRemap[(byte)orderedSurviving[newIdx]] = (byte)newIdx;
+        int newStaticSlotCount = orderedSurviving.Length;
 
         int instructionsEliminated = 0;
         int functionsRemoved = 0;
@@ -491,13 +555,38 @@ public static class IrOptimizer
             UnreachableBlocksRemoved: 0,
             BlocksCoalesced: 0,
             BranchesSimplified: 0,
-            InstructionsEliminated: instructionsEliminated,
+            InstructionsEliminated: Math.Max(instructionsEliminated, slotsToInline.Count == 0 && canImproveHotStaticEncoding ? 1 : 0),
             RedundantConversionsRemoved: 0,
             DeadLocalStoresRemoved: 0,
             LocalSlotsCompacted: 0,
             InitSlotsEliminated: 0);
 
         return (updatedModule, report);
+    }
+
+    private static HashSet<int> CollectReadOnlyStaticSlots(IrModule module)
+    {
+        HashSet<int> writtenOutsideInit = [];
+        HashSet<int> allSeen = [];
+        foreach (IrFunction fn in module.Functions)
+        {
+            bool isInit = fn.Kind == IrFunctionKind.StaticInitializer;
+            foreach (IrBasicBlock b in fn.BasicBlocks)
+            {
+                foreach (IrInstruction ins in b.Instructions)
+                {
+                    if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
+                        kind == IrSlotKind.Static && slot >= 0)
+                    {
+                        allSeen.Add(slot);
+                        if (!isInit && isStore)
+                            writtenOutsideInit.Add(slot);
+                    }
+                }
+            }
+        }
+        allSeen.ExceptWith(writtenOutsideInit);
+        return allSeen;
     }
 
     private static (IrModule Module, IrOptimizationReport Report) InlineLeafFunctions(IrModule module)
@@ -1002,7 +1091,8 @@ public static class IrOptimizer
         IrFunction function,
         int maxIterations,
         IReadOnlyList<IrSlotValue>? seedArguments,
-        HashSet<IrFunction>? noReturnFunctions)
+        HashSet<IrFunction>? noReturnFunctions,
+        IReadOnlySet<int>? readOnlyStaticSlots)
     {
         IrFunction current = function;
         IrOptimizationReport total = default;
@@ -1024,13 +1114,23 @@ public static class IrOptimizer
             (current, IrOptimizationReport peepReport) = OptimizeBlockInstructions(current, GetFlow);
             iterReport += peepReport;
 
+            IrDominatorTree domTree = IrDominatorTree.Build(current);
+            IrLoopInfo loopInfo = IrLoopInfo.Build(current, domTree);
+            (current, IrOptimizationReport gvnReport) = IrGvn.Run(current, GetFlow(current), domTree, loopInfo, readOnlyStaticSlots);
+            iterReport += gvnReport;
+
             (current, IrOptimizationReport cfgReport) = SimplifyControlFlow(current, GetFlow, noReturnFunctions);
             iterReport += cfgReport;
+
+            (current, IrOptimizationReport tailReport) = IrTailMerger.Merge(current, GetFlow(current));
+            iterReport += tailReport;
 
             (current, IrOptimizationReport deadStoreReport) = EliminateDeadLocalStores(current, GetFlow);
             iterReport += deadStoreReport;
 
-            (current, IrOptimizationReport slotReport) = CompactLocalSlots(current);
+            IrDominatorTree allocDom = IrDominatorTree.Build(current);
+            IrLoopInfo allocLoops = IrLoopInfo.Build(current, allocDom);
+            (current, IrOptimizationReport slotReport) = IrSlotAllocator.Allocate(current, GetFlow(current), allocLoops);
             iterReport += slotReport;
 
             total += iterReport;
@@ -1399,6 +1499,17 @@ public static class IrOptimizer
                             // DUP; STLOC/STARG/STSFLD; DROP -> STLOC/STARG/STSFLD.
                             dst.RemoveAt(dst.Count - 2);
                             instructionsEliminated += 2;
+                            continue;
+                        }
+                        if (dst.Count >= 3 &&
+                            IsReorderablePurePush(dst[^3].OpCode) &&
+                            dst[^2].OpCode == OpCode.SWAP &&
+                            IrOpStackEffect.TryDecodeSlotAccess(prev.OpCode, prev.Operand.Span, out _, out bool swapStore, out _) &&
+                            swapStore)
+                        {
+                            // PurePush; SWAP; STLOC/STARG/STSFLD; DROP -> STLOC/STARG/STSFLD.
+                            dst.RemoveRange(dst.Count - 3, 2);
+                            instructionsEliminated += 3;
                             continue;
                         }
                         if (dst.Count >= 3 &&
@@ -2002,6 +2113,7 @@ public static class IrOptimizer
 
         int slotCount = function.LocalSlotCount;
         ulong allLocalsMask = slotCount == 64 ? ulong.MaxValue : ((1UL << slotCount) - 1UL);
+        bool hasExceptionHandling = HasExceptionHandling(function);
         IrFunctionDataFlow flow = getFlow(function);
 
         Dictionary<int, ulong> liveIn = function.BasicBlocks.ToDictionary(static b => b.Id, static _ => 0UL);
@@ -2020,10 +2132,10 @@ public static class IrOptimizer
             if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
                 continue;
 
-            ulong live = ComputeBlockLiveOut(block, liveIn, allLocalsMask);
+            ulong live = ComputeBlockLiveOut(block, liveIn, allLocalsMask, hasExceptionHandling);
             for (int i = block.Instructions.Count - 1; i >= 0; i--)
             {
-                live = TransferLivenessBackward(block.Instructions[i], live, slotCount, allLocalsMask, flow);
+                live = TransferLivenessBackward(block.Instructions[i], live, slotCount, allLocalsMask, flow, hasExceptionHandling);
             }
 
             if (live != liveIn[blockId])
@@ -2048,7 +2160,7 @@ public static class IrOptimizer
         {
             IrBasicBlock origBlock = function.BasicBlocks[bIdx];
             MutableBlock mb = mutableBlocks[bIdx];
-            ulong live = ComputeBlockLiveOut(origBlock, liveIn, allLocalsMask);
+            ulong live = ComputeBlockLiveOut(origBlock, liveIn, allLocalsMask, hasExceptionHandling);
 
             for (int i = origBlock.Instructions.Count - 1; i >= 0; i--)
             {
@@ -2066,7 +2178,7 @@ public static class IrOptimizer
                     continue;
                 }
 
-                live = TransferLivenessBackward(ins, live, slotCount, allLocalsMask, flow);
+                live = TransferLivenessBackward(ins, live, slotCount, allLocalsMask, flow, hasExceptionHandling);
             }
         }
 
@@ -2087,11 +2199,37 @@ public static class IrOptimizer
         return (RebuildFunction(function, mutableBlocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
     }
 
-    private static ulong ComputeBlockLiveOut(IrBasicBlock block, Dictionary<int, ulong> liveIn, ulong allLocalsMask)
+    internal static bool HasExceptionHandling(IrFunction function)
+    {
+        foreach (IrBasicBlock block in function.BasicBlocks)
+        {
+            if (block.IsCatchHandlerEntry || block.IsFinallyHandlerEntry)
+                return true;
+            foreach (IrInstruction ins in block.Instructions)
+            {
+                if (IrOpStackEffect.IsTry(ins.OpCode) ||
+                    ins.OpCode is OpCode.ENDTRY or OpCode.ENDTRY_L or OpCode.ENDFINALLY)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    internal static ulong ComputeBlockLiveOut(
+        IrBasicBlock block,
+        Dictionary<int, ulong> liveIn,
+        ulong allLocalsMask,
+        bool hasExceptionHandling = true)
     {
         if (block.OutgoingEdges.Count == 0)
         {
-            return block.Terminator.OpCode == OpCode.RET ? 0UL : allLocalsMask;
+            if (block.Terminator.OpCode == OpCode.RET)
+                return 0UL;
+            if (!hasExceptionHandling && block.Terminator.OpCode is OpCode.THROW or OpCode.ABORT or OpCode.ABORTMSG)
+                return 0UL;
+            return allLocalsMask;
         }
 
         ulong live = 0UL;
@@ -2105,12 +2243,13 @@ public static class IrOptimizer
         return live;
     }
 
-    private static ulong TransferLivenessBackward(
+    internal static ulong TransferLivenessBackward(
         IrInstruction ins,
         ulong live,
         int slotCount,
         ulong allLocalsMask,
-        IrFunctionDataFlow flow)
+        IrFunctionDataFlow flow,
+        bool hasExceptionHandling = true)
     {
         if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot))
         {
@@ -2122,11 +2261,16 @@ public static class IrOptimizer
             return live;
         }
 
+        // Without local try/catch/finally handlers in this function, NeoVM local slots are strictly
+        // frame-private and any uncaught fault or exception unwinds out of the frame without reading locals.
+        if (!hasExceptionHandling)
+            return live;
+
         if (IsLivenessPreservingNonFaulting(ins, flow))
             return live;
 
-        // Conservatively treat calls, throws, aborts, asserts, exception barriers, and
-        // potentially-faulting instructions as observing all local slots.
+        // Inside a function with exception handlers, conservatively treat calls, throws, aborts,
+        // asserts, exception barriers, and potentially-faulting instructions as observing all local slots.
         return allLocalsMask;
     }
 
@@ -2157,155 +2301,6 @@ public static class IrOptimizer
         }
 
         return false;
-    }
-
-    private static (IrFunction Function, IrOptimizationReport Report) CompactLocalSlots(IrFunction function)
-    {
-        if (!function.HasInitSlot || function.LocalSlotCount <= 0)
-            return (function, default);
-
-        int slotCount = function.LocalSlotCount;
-        int[] readCounts = new int[slotCount];
-        int[] writeCounts = new int[slotCount];
-
-        foreach (IrBasicBlock block in function.BasicBlocks)
-        {
-            foreach (IrInstruction ins in block.Instructions)
-            {
-                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
-                    kind == IrSlotKind.Local && slot >= 0 && slot < slotCount)
-                {
-                    if (isStore)
-                        writeCounts[slot]++;
-                    else
-                        readCounts[slot]++;
-                }
-            }
-        }
-
-        int deadStores = 0;
-        List<int> liveSlots = [];
-        for (int s = 0; s < slotCount; s++)
-        {
-            if (readCounts[s] > 0)
-                liveSlots.Add(s);
-            else if (writeCounts[s] > 0)
-                deadStores += writeCounts[s];
-        }
-
-        // Order live slots by descending access count when compacting or moving hot slots (>= 7) into 1-byte LDLOC0..6.
-        bool canImproveHotEncoding = liveSlots.Count < slotCount ||
-            liveSlots.Any(s => s >= 7 && liveSlots.Any(low => low < 7 && (readCounts[s] + writeCounts[s]) > (readCounts[low] + writeCounts[low])));
-
-        Dictionary<int, byte> slotRemap = [];
-        if (canImproveHotEncoding)
-        {
-            int[] ordered = liveSlots
-                .OrderByDescending(s => readCounts[s] + writeCounts[s])
-                .ThenBy(static s => s)
-                .ToArray();
-            for (int newIdx = 0; newIdx < ordered.Length; newIdx++)
-                slotRemap[ordered[newIdx]] = (byte)newIdx;
-        }
-        else
-        {
-            for (int i = 0; i < liveSlots.Count; i++)
-                slotRemap[liveSlots[i]] = (byte)liveSlots[i];
-        }
-
-        bool changedMapping = slotRemap.Any(static kv => kv.Key != kv.Value);
-        int newLocalCount = liveSlots.Count;
-        bool eliminateInitSlot = newLocalCount == 0 && function.ParameterSlotCount == 0;
-        int slotsCompacted = slotCount - newLocalCount;
-
-        if (deadStores == 0 && slotsCompacted == 0 && !changedMapping && !eliminateInitSlot)
-            return (function, default);
-
-        List<MutableBlock> blocks = ToMutableBlocks(function);
-        int initSlotsEliminated = 0;
-
-        foreach (MutableBlock block in blocks)
-        {
-            List<IrInstruction> updated = new(block.Instructions.Count);
-            foreach (IrInstruction ins in block.Instructions)
-            {
-                if (ins.OpCode == OpCode.INITSLOT)
-                {
-                    if (eliminateInitSlot)
-                    {
-                        initSlotsEliminated++;
-                        continue;
-                    }
-                    updated.Add(ins.CloneWith(operand: new byte[] { (byte)newLocalCount, (byte)function.ParameterSlotCount }));
-                    continue;
-                }
-
-                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var kind, out bool isStore, out int slot) &&
-                    kind == IrSlotKind.Local && slot >= 0 && slot < slotCount)
-                {
-                    if (!slotRemap.TryGetValue(slot, out byte mappedSlot))
-                    {
-                        // Unread local store -> pop stored value directly.
-                        updated.Add(new IrInstruction(0, ins.Offset, OpCode.DROP) { SourceLocation = ins.SourceLocation });
-                        continue;
-                    }
-
-                    (OpCode encodedOp, ReadOnlyMemory<byte> encodedOperand) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Local, isStore, mappedSlot);
-                    updated.Add(ins.CloneWith(opCode: encodedOp, operand: encodedOperand));
-                    continue;
-                }
-
-                updated.Add(ins);
-            }
-
-            if (updated.Count == 0)
-                updated.Add(new IrInstruction(0, block.Instructions[0].Offset, OpCode.NOP));
-
-            block.Instructions = updated;
-        }
-
-        Dictionary<byte, byte> composedLocalRemap = [];
-        if (function.LocalSlotRemap is { } previousRemap)
-        {
-            foreach (var (origSlot, prevSlot) in previousRemap)
-            {
-                if (slotRemap.TryGetValue(prevSlot, out byte newSlot))
-                    composedLocalRemap[origSlot] = newSlot;
-            }
-        }
-        else
-        {
-            foreach (var (oldSlot, newSlot) in slotRemap)
-                composedLocalRemap[(byte)oldSlot] = newSlot;
-        }
-
-        List<IrSlotDescriptor> remappedLocals = [];
-        foreach (IrSlotDescriptor desc in function.Locals)
-        {
-            if (slotRemap.TryGetValue(desc.Index, out byte mapped))
-                remappedLocals.Add(new IrSlotDescriptor(desc.Name, mapped, desc.ParameterType));
-        }
-
-        IrFunction rebuilt = RebuildFunction(
-            function,
-            blocks,
-            hasInitSlot: !eliminateInitSlot,
-            localSlotCount: newLocalCount,
-            locals: remappedLocals,
-            localSlotRemap: composedLocalRemap);
-
-        IrOptimizationReport report = new(
-            UnreachableFunctionsRemoved: 0,
-            UnreachableBlocksRemoved: 0,
-            BlocksCoalesced: 0,
-            BranchesSimplified: 0,
-            InstructionsEliminated: initSlotsEliminated,
-            RedundantConversionsRemoved: 0,
-            DeadLocalStoresRemoved: deadStores,
-            LocalSlotsCompacted: slotsCompacted,
-            InitSlotsEliminated: initSlotsEliminated);
-
-        return (rebuilt, report);
     }
 
     private static int[] CountLocalReads(IrFunction function)
@@ -2408,7 +2403,7 @@ public static class IrOptimizer
                nonNop[2].OpCode is OpCode.JMPLE or OpCode.JMPLE_L;
     }
 
-    private static List<MutableBlock> ToMutableBlocks(IrFunction function)
+    internal static List<MutableBlock> ToMutableBlocks(IrFunction function)
     {
         List<MutableBlock> result = new(function.BasicBlocks.Count);
         foreach (IrBasicBlock block in function.BasicBlocks)
@@ -2468,7 +2463,7 @@ public static class IrOptimizer
         IrValueKind.Struct or
         IrValueKind.Map;
 
-    private static void RemapTargetFunctions(
+    internal static void RemapTargetFunctions(
         List<IrFunction> functions,
         Dictionary<IrFunction, IrFunction> functionRemap)
     {
@@ -2488,7 +2483,7 @@ public static class IrOptimizer
         }
     }
 
-    private static IrFunction CloneFunction(IrFunction function, IrValueKind? overrideReturnValueKind = null)
+    internal static IrFunction CloneFunction(IrFunction function, IrValueKind? overrideReturnValueKind = null)
     {
         List<IrBasicBlock> clonedBlocks = new(function.BasicBlocks.Count);
         foreach (IrBasicBlock block in function.BasicBlocks)
@@ -2536,7 +2531,7 @@ public static class IrOptimizer
         };
     }
 
-    private static IrFunction RebuildFunction(
+    internal static IrFunction RebuildFunction(
         IrFunction template,
         List<MutableBlock> mutableBlocks,
         bool hasInitSlot,

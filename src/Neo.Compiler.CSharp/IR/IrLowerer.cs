@@ -45,12 +45,15 @@ internal static class IrLowerer
 
         // Materialize lowered Instruction lists per IrFunction while tracking block leader instructions.
         Dictionary<IrFunction, List<Instruction>> loweredByFunction = new(ReferenceEqualityComparer.Instance);
+        Dictionary<IrFunction, JumpTarget> synthesizedEntryTargets = new(ReferenceEqualityComparer.Instance);
+        List<CompilationContext.SynthesizedIrMethod> synthesizedHelpers = [];
         Dictionary<(IrFunction Function, int BlockStartOffset), JumpTarget> blockTargets = [];
         List<(IrFunction Function, IrBasicBlock Block, IrInstruction IrIns, Instruction RawIns)> pendingLinks = [];
 
         foreach (IrFunction fn in module.Functions)
         {
-            if (fn.SourceMethod is null)
+            bool isSynthesized = fn.SourceMethod is null && fn.Kind == IrFunctionKind.OutlinedHelper;
+            if (fn.SourceMethod is null && !isSynthesized)
                 continue;
 
             List<Instruction> rawList = [];
@@ -90,9 +93,26 @@ internal static class IrLowerer
                 rawList.Add(new Instruction { OpCode = OpCode.RET });
             }
 
-            fn.SourceMethod.ApplyLoweredIr(rawList, fn.Locals, fn.LocalSlotRemap);
+            if (isSynthesized)
+            {
+                CompilationContext.SynthesizedIrMethod synth = new(
+                    fn.Name,
+                    fn.EntryStackDepth,
+                    fn.ReturnsValue,
+                    fn.ReturnType,
+                    fn.ReturnValueKind,
+                    rawList);
+                synthesizedHelpers.Add(synth);
+                synthesizedEntryTargets[fn] = synth.StartTarget;
+            }
+            else
+            {
+                fn.SourceMethod!.ApplyLoweredIr(rawList, fn.Locals, fn.LocalSlotRemap);
+            }
             loweredByFunction[fn] = rawList;
         }
+
+        context.SetSynthesizedIrMethods(synthesizedHelpers);
 
         // Resolve intra-function block targets and cross-function _startTarget links.
         foreach (var (fn, block, irIns, raw) in pendingLinks)
@@ -143,6 +163,13 @@ internal static class IrLowerer
                 continue;
             }
 
+            if (irIns.TargetFunction is { } synthTarget &&
+                synthesizedEntryTargets.TryGetValue(synthTarget, out JumpTarget? synthStart))
+            {
+                raw.Target = synthStart;
+                continue;
+            }
+
             // Intra-function branch or ENDTRY_L: resolve via outgoing edge first (only for terminators,
             // never for interior CALL_L / PUSHA instructions), then BranchTargetOffset.
             JumpTarget? targetLeader = null;
@@ -168,6 +195,8 @@ internal static class IrLowerer
                     IrFunction? crossFn = module.Functions.FirstOrDefault(f => f.EntryOffset == targetOffset);
                     if (crossFn?.SourceMethod is not null)
                         targetLeader = crossFn.SourceMethod.StartTarget;
+                    else if (crossFn is not null && synthesizedEntryTargets.TryGetValue(crossFn, out JumpTarget? crossSynth))
+                        targetLeader = crossSynth;
                 }
             }
 

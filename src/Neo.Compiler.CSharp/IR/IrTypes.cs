@@ -28,6 +28,7 @@ public enum IrFunctionKind
     AbiForwarder,
     ContextualLambda,
     ByRefAlias,
+    OutlinedHelper,
 }
 
 /// <summary>
@@ -315,6 +316,7 @@ public readonly record struct IrStackValue(
     bool KnownNonNull = false)
 {
     internal IrByteStringConstant? ByteStringConstant { get; init; }
+    internal IrFunction? PointerTarget { get; init; }
     internal IrSlotRef? SourceSlot { get; init; }
     internal int? SizeOfValueId { get; init; }
     internal IrSlotRef? SizeOfSlot { get; init; }
