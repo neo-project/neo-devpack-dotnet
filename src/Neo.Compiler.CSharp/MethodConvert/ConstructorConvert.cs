@@ -12,6 +12,7 @@
 extern alias scfx;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.IO;
 using Neo.VM;
@@ -73,6 +74,7 @@ internal partial class MethodConvert
         HashSet<INamedTypeSymbol> initializedClasses = new(SymbolEqualityComparer.Default);
         HashSet<INamedTypeSymbol> initializingClasses = new(SymbolEqualityComparer.Default);
         HashSet<IFieldSymbol> fieldsReadDuringInitialization = new(SymbolEqualityComparer.Default);
+        HashSet<ISymbol> reachableVisited = new(SymbolEqualityComparer.Default);
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
         int staticFieldInitializationStart = _instructions.Count;
         bool initializedAny;
@@ -139,7 +141,7 @@ internal partial class MethodConvert
 
             foreach (INamedTypeSymbol @class in _context.StaticFieldSymbols
                 .Select(p => p.ContainingType)
-                .Concat(GetTypesWithNonConstantStaticInitializers())
+                .Append(_context.TargetContract)
                 .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
                 .ToArray())
             {
@@ -148,7 +150,21 @@ internal partial class MethodConvert
 
             if (Symbol.MethodKind == MethodKind.StaticConstructor)
             {
-                ScanMember(Symbol, new HashSet<ISymbol>(SymbolEqualityComparer.Default), recordReadFields: false);
+                ScanMember(Symbol, reachableVisited, recordReadFields: false);
+            }
+
+            foreach (var exported in _context.ExportedMethods)
+            {
+                if (exported.Symbol.Name != "_initialize")
+                    ScanMember(exported.Symbol, reachableVisited, recordReadFields: false);
+            }
+
+            if (_context.ExportedMethods.Any(e => _context.NeedInstanceConstructor(e.Symbol)))
+            {
+                ScanMember(
+                    _context.TargetContract.InstanceConstructors.FirstOrDefault(c => c.Parameters.IsEmpty),
+                    reachableVisited,
+                    recordReadFields: false);
             }
         }
         while (initializedAny);
@@ -222,23 +238,54 @@ internal partial class MethodConvert
                         InitializeClass(field.ContainingType);
                         break;
                     case IPropertySymbol property:
-                        if (property.IsStatic)
                         {
-                            if (recordReadFields)
+                            // Skip the child SimpleNameSyntax of a qualified access so the enclosing
+                            // MemberAccessExpressionSyntax or MemberBindingExpressionSyntax determines
+                            // read vs write context once.
+                            if (node is SimpleNameSyntax &&
+                                ((node.Parent is MemberAccessExpressionSyntax ma && ReferenceEquals(ma.Name, node)) ||
+                                 (node.Parent is MemberBindingExpressionSyntax mb && ReferenceEquals(mb.Name, node))))
+                                break;
+
+                            var (readsGetter, writesSetter) = ClassifyPropertyAccess(node);
+                            if (property.IsStatic)
                             {
-                                foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
-                                    if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
-                                        fieldsReadDuringInitialization.Add(backingField);
+                                if (readsGetter && recordReadFields)
+                                {
+                                    foreach (IFieldSymbol backingField in property.ContainingType.GetMembers().OfType<IFieldSymbol>())
+                                        if (SymbolEqualityComparer.Default.Equals(backingField.AssociatedSymbol, property))
+                                            fieldsReadDuringInitialization.Add(backingField);
+                                }
+                                InitializeClass(property.ContainingType);
                             }
-                            InitializeClass(property.ContainingType);
+                            if (readsGetter)
+                                ScanMember(property.GetMethod, visitedMembers, recordReadFields);
+                            if (writesSetter)
+                                ScanMember(property.SetMethod, visitedMembers, recordReadFields);
+                            break;
                         }
-                        ScanMember(property.GetMethod, visitedMembers, recordReadFields);
-                        ScanMember(property.SetMethod, visitedMembers, recordReadFields);
-                        break;
                     case IMethodSymbol method:
-                        if (method.IsStatic)
-                            InitializeClass(method.ContainingType);
+                        InitializeClass(method.ContainingType);
                         ScanMember(method, visitedMembers, recordReadFields);
+                        if (method.IsVirtualMethod())
+                        {
+                            foreach (var (_, vtableType) in _context.VTables.ToArray())
+                            {
+                                if (vtableType is not INamedTypeSymbol namedType)
+                                    continue;
+                                if (!SymbolEqualityComparer.Default.Equals(namedType, method.ContainingType)
+                                    && !Helper.InheritsFrom(namedType, method.ContainingType))
+                                    continue;
+                                foreach (IMethodSymbol candidate in namedType.GetMembers().OfType<IMethodSymbol>())
+                                {
+                                    if (OverridesOrEqualsMethod(candidate, method))
+                                    {
+                                        InitializeClass(candidate.ContainingType);
+                                        ScanMember(candidate, visitedMembers, recordReadFields);
+                                    }
+                                }
+                            }
+                        }
                         break;
                 }
             }
@@ -294,35 +341,42 @@ internal partial class MethodConvert
                 ScanMember(method.ContainingType.BaseType?.InstanceConstructors.FirstOrDefault(p => p.Parameters.IsEmpty), visitedMembers, recordReadFields);
         }
 
-        IEnumerable<INamedTypeSymbol> GetTypesWithNonConstantStaticInitializers()
+        static (bool ReadsGetter, bool WritesSetter) ClassifyPropertyAccess(SyntaxNode node)
         {
-            foreach (INamedTypeSymbol candidate in _context.ConvertedMethods
-                .Select(m => m.Symbol.ContainingType)
-                .Append(_context.TargetContract)
-                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default))
+            SyntaxNode unwrapped = node;
+            while (unwrapped.Parent is ParenthesizedExpressionSyntax parenthesized)
+                unwrapped = parenthesized;
+
+            if (unwrapped.Parent is AssignmentExpressionSyntax assignment && ReferenceEquals(assignment.Left, unwrapped))
             {
-                if (candidate.DeclaringSyntaxReferences.IsEmpty) continue;
-                if (candidate.GetAllMembers().OfType<IFieldSymbol>().Any(HasNonConstantStaticInitializer))
-                    yield return candidate;
+                return assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
+                    ? (false, true)
+                    : (true, true);
             }
+
+            if (unwrapped.Parent is PrefixUnaryExpressionSyntax prefix &&
+                (prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression)))
+            {
+                return (true, true);
+            }
+
+            if (unwrapped.Parent is PostfixUnaryExpressionSyntax postfix &&
+                (postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression)))
+            {
+                return (true, true);
+            }
+
+            return (true, false);
         }
 
-        bool HasNonConstantStaticInitializer(IFieldSymbol field)
+        static bool OverridesOrEqualsMethod(IMethodSymbol candidate, IMethodSymbol target)
         {
-            if (field.IsConst || !field.IsStatic) return false;
-            if (_context.GetInitialValueAttribute(field, out _) is not null) return false;
-            SyntaxNode? declaration = (field.AssociatedSymbol ?? field).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-            EqualsValueClauseSyntax? initializer = declaration switch
+            for (IMethodSymbol? current = candidate; current is not null; current = current.OverriddenMethod)
             {
-                VariableDeclaratorSyntax variable => variable.Initializer,
-                PropertyDeclarationSyntax property => property.Initializer,
-                _ => null
-            };
-            if (initializer is null || field.ContainingAssembly is not ISourceAssemblySymbol sourceAssembly)
-                return false;
-
-            SemanticModel initModel = sourceAssembly.Compilation.GetSemanticModel(initializer.SyntaxTree);
-            return !initModel.GetConstantValue(initializer.Value).HasValue;
+                if (SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, target.OriginalDefinition))
+                    return true;
+            }
+            return false;
         }
     }
 }

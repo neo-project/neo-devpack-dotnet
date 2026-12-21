@@ -238,6 +238,167 @@ public class UnitTest_StaticInitializerOptimization
         }
     }
 
+    [TestMethod]
+    public void ReadingPropertyDoesNotTriggerSetterOnlyTypeStaticInitializer()
+    {
+        var readContext = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class SetterOnlyHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Value => 7;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public static class Holder
+            {
+                private static int s_value = 5;
+                public static int Prop
+                {
+                    get => s_value;
+                    set => s_value = value + SetterOnlyHelper.Value;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    _ = Holder.Prop;
+                    return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """);
+        Assert.IsTrue(readContext.Success, string.Join(Environment.NewLine, readContext.Diagnostics));
+        var (readNef, readManifest, _) = readContext.CreateResults();
+        var readEngine = new TestEngine(true);
+        var readContract = readEngine.Deploy<StaticInitializerContract>(readNef, readManifest);
+        Assert.AreEqual(BigInteger.Zero, readContract.Get());
+
+        var writeContext = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class SetterOnlyHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Value => 7;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public static class Holder
+            {
+                private static int s_value = 5;
+                public static int Prop
+                {
+                    get => s_value;
+                    set => s_value = value + SetterOnlyHelper.Value;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    Holder.Prop = 1;
+                    return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """);
+        Assert.IsTrue(writeContext.Success, string.Join(Environment.NewLine, writeContext.Diagnostics));
+        var (writeNef, writeManifest, _) = writeContext.CreateResults();
+        var writeEngine = new TestEngine(true);
+        var writeContract = writeEngine.Deploy<StaticInitializerContract>(writeNef, writeManifest);
+        Assert.AreEqual(new BigInteger(99), writeContract.Get());
+    }
+
+    [TestMethod]
+    public void UnreachablePrivateMethodDoesNotTriggerHelperStaticInitializer()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Unused() => Helper.Ping();
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(BigInteger.Zero, contract.Get());
+    }
+
+    [TestMethod]
+    public void TypeFirstInstantiatedInStaticConstructorRunsItsStaticInitializer()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public class Holder
+            {
+                private static readonly int s_boot = Mark();
+                public int Value = 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                static Contract()
+                {
+                    var holder = new Holder();
+                    Storage.Put(Storage.CurrentContext, "value", holder.Value);
+                }
+
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(99), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
