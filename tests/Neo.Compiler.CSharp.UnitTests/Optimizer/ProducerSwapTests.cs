@@ -89,6 +89,57 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
+        public void Canonicalization_ReordersProducersBeforeReverse3AndReverse4()
+        {
+            byte[] original =
+            [
+                (byte)OpCode.PUSHDATA1, 0x01, 0x2A,
+                (byte)OpCode.PUSHINT16, 0x34, 0x12,
+                (byte)OpCode.PUSH7,
+                (byte)OpCode.REVERSE3,
+                (byte)OpCode.LDARG0,
+                (byte)OpCode.LDLOC1,
+                (byte)OpCode.LDSFLD0,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.REVERSE4,
+                (byte)OpCode.RET
+            ];
+            byte[] expected =
+            [
+                (byte)OpCode.PUSH7,
+                (byte)OpCode.PUSHINT16, 0x34, 0x12,
+                (byte)OpCode.PUSHDATA1, 0x01, 0x2A,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.LDSFLD0,
+                (byte)OpCode.LDLOC1,
+                (byte)OpCode.LDARG0,
+                (byte)OpCode.RET
+            ];
+            byte[] optimized = CanonicalizeGraph(original);
+            CollectionAssert.AreEqual(expected, optimized);
+            Assert.IsLessThan(original.Length, optimized.Length);
+            CollectionAssert.AreEqual(optimized, CanonicalizeGraph(optimized));
+        }
+
+        [TestMethod]
+        public void Canonicalization_CoversDisjointReverseRunsInOnePass()
+        {
+            byte[] original =
+            [
+                (byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3, (byte)OpCode.REVERSE3,
+                (byte)OpCode.PUSH4, (byte)OpCode.PUSH5, (byte)OpCode.PUSH6, (byte)OpCode.PUSH7, (byte)OpCode.REVERSE4, (byte)OpCode.RET
+            ];
+            byte[] expected =
+            [
+                (byte)OpCode.PUSH3, (byte)OpCode.PUSH2, (byte)OpCode.PUSH1,
+                (byte)OpCode.PUSH7, (byte)OpCode.PUSH6, (byte)OpCode.PUSH5, (byte)OpCode.PUSH4, (byte)OpCode.RET
+            ];
+            byte[] optimized = CanonicalizeGraph(original);
+            CollectionAssert.AreEqual(expected, optimized);
+            AssertSameBehavior(original, optimized);
+        }
+
+        [TestMethod]
         public void Canonicalization_PreservesVariableEncodingAndJumpTargets()
         {
             byte[] variableSize = [(byte)OpCode.PUSHDATA1, 0x01, 0x2A, (byte)OpCode.PUSH7, (byte)OpCode.SWAP, (byte)OpCode.RET];
