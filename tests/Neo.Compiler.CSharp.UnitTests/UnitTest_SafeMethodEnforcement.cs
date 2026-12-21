@@ -1150,5 +1150,308 @@ public static class SameFullyQualifiedNameSafeExternalContract
             Assert.IsFalse(baseReceiverContext.Success);
             Assert.IsTrue(baseReceiverContext.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
         }
+
+        [TestMethod]
+        public void SafeMethod_FinallyAssignsWriter_Rejected()
+        {
+            var normalContinuation = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+
+    [Safe]
+    public static void Run()
+    {
+        System.Action action = Noop;
+        try
+        {
+            Runtime.Log(""in-try"");
+        }
+        finally
+        {
+            action = WriteStorage;
+        }
+        action();
+    }"));
+
+            Assert.IsFalse(normalContinuation.Success);
+            Assert.IsTrue(normalContinuation.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var argContinuation = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+
+    private static void InvokeAfterFinally(int seed)
+    {
+        System.Action action = Noop;
+        try
+        {
+            if (seed < 0)
+                throw new System.Exception(""neg"");
+        }
+        finally
+        {
+            seed = 1;
+            action = WriteStorage;
+        }
+        if (seed > 0)
+            action();
+    }
+
+    [Safe]
+    public static void Run(int seed) => InvokeAfterFinally(seed);"));
+
+            Assert.IsFalse(argContinuation.Success);
+            Assert.IsTrue(argContinuation.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_NestedFinallyUnwindsToCatch_Validated()
+        {
+            var finallyMutatesToCatch = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+
+    [Safe]
+    public static void Run(bool fail)
+    {
+        System.Action action = Noop;
+        try
+        {
+            try
+            {
+                if (fail)
+                    throw new System.Exception(""boom"");
+            }
+            finally
+            {
+                action = WriteStorage;
+            }
+        }
+        catch
+        {
+            action();
+        }
+    }"));
+
+            Assert.IsFalse(finallyMutatesToCatch.Success);
+            Assert.IsTrue(finallyMutatesToCatch.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var midFinallyFaultBeforeSanitize = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+    private static void MightThrow(bool fail) { if (fail) throw new System.Exception(""inner""); }
+
+    [Safe]
+    public static void Run(bool fail1, bool fail2)
+    {
+        System.Action action = Noop;
+        try
+        {
+            try
+            {
+                action = WriteStorage;
+                MightThrow(fail1);
+            }
+            finally
+            {
+                MightThrow(fail2);
+                action = Noop;
+            }
+        }
+        catch
+        {
+            action();
+        }
+    }"));
+
+            Assert.IsFalse(midFinallyFaultBeforeSanitize.Success);
+            Assert.IsTrue(midFinallyFaultBeforeSanitize.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var sanitizedByNonFaultingFinally = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+    private static void MightThrow(bool fail) { if (fail) throw new System.Exception(""inner""); }
+
+    [Safe]
+    public static void Run(bool fail)
+    {
+        System.Action action = Noop;
+        try
+        {
+            try
+            {
+                action = WriteStorage;
+                MightThrow(fail);
+            }
+            finally
+            {
+                action = Noop;
+            }
+        }
+        catch
+        {
+            action();
+        }
+    }"));
+
+            Assert.IsTrue(sanitizedByNonFaultingFinally.Success,
+                string.Join('\n', sanitizedByNonFaultingFinally.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_AssignWriterAfterTryCatch_Compiles()
+        {
+            var afterTryCatch = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+
+    [Safe]
+    public static void Run(bool fail)
+    {
+        System.Action action = Noop;
+        try
+        {
+            if (fail)
+                throw new System.Exception(""boom"");
+            action();
+        }
+        catch
+        {
+            action();
+        }
+        action = WriteStorage;
+    }"));
+
+            Assert.IsTrue(afterTryCatch.Success,
+                string.Join('\n', afterTryCatch.Diagnostics.Select(d => d.ToString())));
+
+            var tailOfTryNonFaulting = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void Noop() { }
+
+    [Safe]
+    public static void Run(bool fail)
+    {
+        System.Action action = Noop;
+        try
+        {
+            if (fail)
+                throw new System.Exception(""boom"");
+            action = WriteStorage;
+        }
+        catch
+        {
+            action();
+        }
+    }"));
+
+            Assert.IsTrue(tailOfTryNonFaulting.Success,
+                string.Join('\n', tailOfTryNonFaulting.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_DisjointContainers_IsolatesElements()
+        {
+            var isolatedSafe = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static int Run()
+    {
+        System.Action[] writers = new System.Action[] { WriteStorage };
+        System.Func<int>[] readers = new System.Func<int>[1];
+        readers[0] = () => 42;
+
+        Map<int, System.Action> writerMap = new();
+        writerMap[0] = WriteStorage;
+        Map<int, System.Func<int>> readerMap = new();
+        readerMap[0] = () => 8;
+        System.Func<int>[] mapValues = readerMap.Values;
+
+        System.Func<int>[][] nestedReaders = new System.Func<int>[][] { readers };
+        System.Action[][] nestedWriters = new System.Action[][] { writers };
+        if (nestedWriters.Length == 999)
+            return 0;
+
+        return nestedReaders[0][0]() + mapValues[0]();
+    }"));
+
+            Assert.IsTrue(isolatedSafe.Success,
+                string.Join('\n', isolatedSafe.Diagnostics.Select(d => d.ToString())));
+
+            var invokedWriterContainer = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static int Run()
+    {
+        System.Action[] writers = new System.Action[] { WriteStorage };
+        System.Func<int>[] readers = new System.Func<int>[] { () => 42 };
+        writers[0]();
+        return readers[0]();
+    }"));
+
+            Assert.IsFalse(invokedWriterContainer.Success);
+            Assert.IsTrue(invokedWriterContainer.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ExternalCarriersAndManySlots_Validated()
+        {
+            var aliasedExternalArray = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Run(bool useExternal, System.Action[] externalArr)
+    {
+        System.Action[] localArr = new System.Action[1];
+        System.Action[] chosen = useExternal ? externalArr : localArr;
+        chosen[0] = WriteStorage;
+        localArr[0]();
+    }"));
+
+            Assert.IsFalse(aliasedExternalArray.Success);
+            Assert.IsTrue(aliasedExternalArray.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var externalWrapperStruct = TestHelper.CompileSingleContract(Compile(@"
+    public struct Holder { public System.Func<int> Callback; }
+
+    public static int RegisterWriter()
+    {
+        System.Func<int> writer = () => { Storage.Put(Storage.CurrentContext, ""k"", ""v""); return 1; };
+        return writer();
+    }
+
+    [Safe]
+    public static int Run(Holder holder) => holder.Callback();"));
+
+            Assert.IsFalse(externalWrapperStruct.Success);
+            Assert.IsTrue(externalWrapperStruct.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var manySlotsAndConstants = TestHelper.CompileSingleContract(Compile(@"
+    private static readonly int s0 = -1, s1 = 1, s2 = 2, s3 = 3, s4 = 4, s5 = 5, s6 = 6, s7 = 100;
+    private static readonly System.Func<int> s8 = () => 1000;
+
+    private static int HelperManyArgs(int a0, int a1, int a2, int a3, int a4, int a5, int a6, int a7, System.Func<int> fn)
+    {
+        a0 = a7;
+        a7 = a0 + 100000;
+        int l0 = s0, l1 = s1, l2 = s2, l3 = s3, l4 = s4, l5 = s5, l6 = s6, l7 = s7;
+        System.Func<int> l8 = fn;
+        if (l0 == l7) ExecutionEngine.Abort();
+        if (l1 > l7) ExecutionEngine.Abort(""unreachable"");
+        return l2 + l3 + l4 + l5 + l6 + a7 + l8() + (int)Neo.SmartContract.Framework.Native.NEO.TotalSupply();
+    }
+
+    [Safe]
+    public static int Run(int x, ByteString data)
+    {
+        ulong t = Runtime.Time;
+        return HelperManyArgs(x, (int)t, data.Length, 3, 4, 5, 6, 7, s8);
+    }"));
+
+            Assert.IsTrue(manySlotsAndConstants.Success,
+                string.Join('\n', manySlotsAndConstants.Diagnostics.Select(d => d.ToString())));
+        }
     }
 }

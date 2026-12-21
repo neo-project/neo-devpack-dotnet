@@ -111,71 +111,86 @@ namespace Neo.Compiler
         /// </summary>
         private readonly struct DelegateValue : IEquatable<DelegateValue>
         {
-            public static readonly DelegateValue Empty = new(false, ImmutableHashSet<MethodConvert>.Empty, null);
-            public static readonly DelegateValue Any = new(true, ImmutableHashSet<MethodConvert>.Empty, null);
+            public static readonly DelegateValue Empty = new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, null);
+            public static readonly DelegateValue Any = new(true, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, null);
 
             public bool IsAny { get; }
             public ImmutableHashSet<MethodConvert> Targets { get; }
+            public ImmutableHashSet<int> ContainerIds { get; }
             public int? IntConst { get; }
 
-            private DelegateValue(bool isAny, ImmutableHashSet<MethodConvert> targets, int? intConst)
+            private DelegateValue(bool isAny, ImmutableHashSet<MethodConvert> targets, ImmutableHashSet<int> containerIds, int? intConst)
             {
                 IsAny = isAny;
                 Targets = targets;
+                ContainerIds = containerIds;
                 IntConst = intConst;
             }
 
             public static DelegateValue Singleton(MethodConvert target)
-                => new(false, ImmutableHashSet.Create(target), null);
+                => new(false, ImmutableHashSet.Create(target), ImmutableHashSet<int>.Empty, null);
+
+            public static DelegateValue FromContainer(int containerId)
+                => new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet.Create(containerId), null);
 
             public static DelegateValue FromInt(int value)
-                => new(false, ImmutableHashSet<MethodConvert>.Empty, value);
+                => new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, value);
 
             public DelegateValue WithoutInt()
-                => IntConst.HasValue ? new(IsAny, Targets, null) : this;
+                => IntConst.HasValue ? new(IsAny, Targets, ContainerIds, null) : this;
 
-            public bool HasDelegates => IsAny || !Targets.IsEmpty;
+            public bool HasPayload => IsAny || !Targets.IsEmpty || !ContainerIds.IsEmpty;
 
-            public DelegateValue UnionDelegates(DelegateValue other)
+            public DelegateValue UnionPayload(DelegateValue other)
             {
-                if (IsAny || other.IsAny)
-                    return Any;
-                if (other.Targets.IsEmpty)
-                    return WithoutInt();
-                if (Targets.IsEmpty)
-                    return other.WithoutInt();
-                return new(false, Targets.Union(other.Targets), null);
+                bool any = IsAny || other.IsAny;
+                ImmutableHashSet<MethodConvert> targets = any ? ImmutableHashSet<MethodConvert>.Empty : Targets.Union(other.Targets);
+                ImmutableHashSet<int> containers = ContainerIds.Union(other.ContainerIds);
+                return !any && targets.IsEmpty && containers.IsEmpty
+                    ? Empty
+                    : new(any, targets, containers, null);
             }
 
             public DelegateValue Join(DelegateValue other)
             {
                 bool any = IsAny || other.IsAny;
-                ImmutableHashSet<MethodConvert> targets = any
-                    ? ImmutableHashSet<MethodConvert>.Empty
-                    : Targets.Union(other.Targets);
+                ImmutableHashSet<MethodConvert> targets = any ? ImmutableHashSet<MethodConvert>.Empty : Targets.Union(other.Targets);
+                ImmutableHashSet<int> containers = ContainerIds.Union(other.ContainerIds);
                 int? intConst = IntConst.HasValue && other.IntConst.HasValue && IntConst.Value == other.IntConst.Value
                     ? IntConst
                     : null;
-                return new(any, targets, intConst);
+                return new(any, targets, containers, intConst);
             }
 
             public bool Equals(DelegateValue other)
                 => IsAny == other.IsAny
                    && IntConst == other.IntConst
+                   && ContainerIds.SetEquals(other.ContainerIds)
                    && (IsAny || Targets.SetEquals(other.Targets));
 
             public override bool Equals(object? obj) => obj is DelegateValue other && Equals(other);
-            public override int GetHashCode() => HashCode.Combine(IsAny, IntConst, Targets.Count);
+            public override int GetHashCode() => HashCode.Combine(IsAny, IntConst, Targets.Count, ContainerIds.Count);
         }
+
+        private readonly record struct ActiveTryFrame(int CatchIdx, int FinallyIdx, bool IsFinally);
 
         private sealed record DelegateFlowState(
             ImmutableArray<DelegateValue> Stack,
             ImmutableDictionary<int, DelegateValue> Locals,
-            ImmutableDictionary<int, DelegateValue> Args)
+            ImmutableDictionary<int, DelegateValue> Args,
+            ImmutableArray<ActiveTryFrame> TryFrames,
+            ImmutableDictionary<int, ImmutableHashSet<int>> FinallyEndTargets,
+            ImmutableHashSet<int> ExceptionalFinallySet)
         {
             public bool StateEquals(DelegateFlowState other)
             {
-                if (Stack.Length != other.Stack.Length) return false;
+                if (Stack.Length != other.Stack.Length || !TryFrames.SequenceEqual(other.TryFrames))
+                    return false;
+                if (!ExceptionalFinallySet.SetEquals(other.ExceptionalFinallySet) || FinallyEndTargets.Count != other.FinallyEndTargets.Count)
+                    return false;
+                foreach (var (finIdx, targets) in FinallyEndTargets)
+                    if (!other.FinallyEndTargets.TryGetValue(finIdx, out var otherTargets) || !targets.SetEquals(otherTargets))
+                        return false;
                 for (int i = 0; i < Stack.Length; i++)
                     if (!Stack[i].Equals(other.Stack[i]))
                         return false;
@@ -202,12 +217,31 @@ namespace Neo.Compiler
                 else
                 {
                     DelegateValue merged = DelegateValue.Empty;
-                    foreach (DelegateValue v in Stack) merged = merged.UnionDelegates(v);
-                    foreach (DelegateValue v in other.Stack) merged = merged.UnionDelegates(v);
+                    foreach (DelegateValue v in Stack) merged = merged.UnionPayload(v);
+                    foreach (DelegateValue v in other.Stack) merged = merged.UnionPayload(v);
                     stack = [merged];
                 }
 
-                return new(stack, JoinDict(Locals, other.Locals), JoinDict(Args, other.Args));
+                ImmutableArray<ActiveTryFrame> frames = TryFrames.SequenceEqual(other.TryFrames)
+                    ? TryFrames
+                    : [.. TryFrames.Union(other.TryFrames)];
+
+                ImmutableDictionary<int, ImmutableHashSet<int>> endTargets = FinallyEndTargets;
+                if (!ReferenceEquals(FinallyEndTargets, other.FinallyEndTargets))
+                {
+                    var eb = FinallyEndTargets.ToBuilder();
+                    foreach (var (k, set) in other.FinallyEndTargets)
+                        eb[k] = eb.TryGetValue(k, out var cur) ? cur.Union(set) : set;
+                    endTargets = eb.ToImmutable();
+                }
+
+                return new(
+                    stack,
+                    JoinDict(Locals, other.Locals),
+                    JoinDict(Args, other.Args),
+                    frames,
+                    endTargets,
+                    ExceptionalFinallySet.Union(other.ExceptionalFinallySet));
             }
 
             private static bool DictEquals(ImmutableDictionary<int, DelegateValue> a, ImmutableDictionary<int, DelegateValue> b)
@@ -242,17 +276,43 @@ namespace Neo.Compiler
             }
         }
 
-        private static bool CanCarryExternalDelegate(ITypeSymbol? type)
+        private static bool CanCarryExternalDelegate(ITypeSymbol? type, HashSet<ITypeSymbol>? visited = null)
         {
             if (type is null) return true;
+            if (type.TypeKind == TypeKind.Enum) return false;
+            if (type.SpecialType is SpecialType.System_Boolean or SpecialType.System_Char
+                or SpecialType.System_SByte or SpecialType.System_Byte
+                or SpecialType.System_Int16 or SpecialType.System_UInt16
+                or SpecialType.System_Int32 or SpecialType.System_UInt32
+                or SpecialType.System_Int64 or SpecialType.System_UInt64
+                or SpecialType.System_Decimal or SpecialType.System_Single or SpecialType.System_Double
+                or SpecialType.System_String or SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+                return false;
             if (type.TypeKind is TypeKind.Delegate or TypeKind.Interface or TypeKind.TypeParameter or TypeKind.Dynamic)
                 return true;
             if (type.SpecialType is SpecialType.System_Object)
                 return true;
             if (type is IArrayTypeSymbol arr)
-                return CanCarryExternalDelegate(arr.ElementType);
-            string fullName = type.ToDisplayString();
-            return fullName is "System.Delegate" or "System.MulticastDelegate";
+                return CanCarryExternalDelegate(arr.ElementType, visited);
+            if (type is INamedTypeSymbol named)
+            {
+                string fullName = named.ToDisplayString();
+                if (fullName is "System.Delegate" or "System.MulticastDelegate")
+                    return true;
+                visited ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                if (!visited.Add(named))
+                    return false;
+                foreach (ITypeSymbol typeArg in named.TypeArguments)
+                    if (CanCarryExternalDelegate(typeArg, visited))
+                        return true;
+                for (INamedTypeSymbol? cur = named; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
+                {
+                    foreach (ISymbol member in cur.GetMembers())
+                        if (member is IFieldSymbol { IsStatic: false } field && CanCarryExternalDelegate(field.Type, visited))
+                            return true;
+                }
+            }
+            return false;
         }
 
         private bool TryFindReachableViolation(
@@ -263,9 +323,20 @@ namespace Neo.Compiler
             List<MethodConvert> visitOrder = new();
             HashSet<MethodConvert> reachable = new();
             Dictionary<int, DelegateValue> staticSlots = new();
-            DelegateValue containerDelegates = DelegateValue.Empty;
+            Dictionary<(MethodConvert Method, int InsIndex), int> containerSiteIds = new();
+            Dictionary<int, DelegateValue> containerElements = new();
             Dictionary<MethodConvert, Dictionary<int, DelegateValue>> argSummaries = new();
             Dictionary<MethodConvert, DelegateValue> returnSummaries = new();
+
+            int GetContainerId(MethodConvert m, int insIdx)
+            {
+                if (!containerSiteIds.TryGetValue((m, insIdx), out int cid))
+                {
+                    cid = containerSiteIds.Count;
+                    containerSiteIds[(m, insIdx)] = cid;
+                }
+                return cid;
+            }
 
             bool AddReachable(MethodConvert method)
             {
@@ -278,11 +349,11 @@ namespace Neo.Compiler
             bool MergeSlot(Dictionary<int, DelegateValue> map, int slot, DelegateValue incoming)
             {
                 incoming = incoming.WithoutInt();
-                if (!incoming.HasDelegates)
+                if (!incoming.HasPayload)
                     return false;
                 if (map.TryGetValue(slot, out var existing))
                 {
-                    DelegateValue merged = existing.UnionDelegates(incoming);
+                    DelegateValue merged = existing.UnionPayload(incoming);
                     if (merged.Equals(existing))
                         return false;
                     map[slot] = merged;
@@ -295,7 +366,7 @@ namespace Neo.Compiler
             bool MergeArg(MethodConvert callee, int paramIndex, DelegateValue incoming)
             {
                 incoming = incoming.WithoutInt();
-                if (!incoming.HasDelegates)
+                if (!incoming.HasPayload)
                     return false;
                 if (!argSummaries.TryGetValue(callee, out var map))
                 {
@@ -308,11 +379,11 @@ namespace Neo.Compiler
             bool MergeReturn(MethodConvert method, DelegateValue incoming)
             {
                 incoming = incoming.WithoutInt();
-                if (!incoming.HasDelegates)
+                if (!incoming.HasPayload)
                     return false;
                 if (returnSummaries.TryGetValue(method, out var existing))
                 {
-                    DelegateValue merged = existing.UnionDelegates(incoming);
+                    DelegateValue merged = existing.UnionPayload(incoming);
                     if (merged.Equals(existing))
                         return false;
                     returnSummaries[method] = merged;
@@ -322,16 +393,20 @@ namespace Neo.Compiler
                 return true;
             }
 
-            bool MergeContainer(DelegateValue incoming)
+            bool MergeContainerElement(int cid, DelegateValue incoming)
+                => MergeSlot(containerElements, cid, incoming);
+
+            DelegateValue ReadContainerElements(DelegateValue container)
             {
-                incoming = incoming.WithoutInt();
-                if (!incoming.HasDelegates)
-                    return false;
-                DelegateValue merged = containerDelegates.UnionDelegates(incoming);
-                if (merged.Equals(containerDelegates))
-                    return false;
-                containerDelegates = merged;
-                return true;
+                if (container.IsAny)
+                    return DelegateValue.Any;
+                DelegateValue acc = DelegateValue.Empty;
+                foreach (int cid in container.ContainerIds)
+                {
+                    if (containerElements.TryGetValue(cid, out var elem))
+                        acc = acc.UnionPayload(elem);
+                }
+                return acc;
             }
 
             foreach (MethodConvert root in roots)
@@ -361,12 +436,13 @@ namespace Neo.Compiler
                     changed |= AnalyzeMethodDelegateFlow(
                         method,
                         staticSlots,
-                        () => containerDelegates,
+                        idx => GetContainerId(method, idx),
+                        ReadContainerElements,
                         argSummaries.TryGetValue(method, out var seedArgs) ? seedArgs : null,
                         returnSummaries,
                         AddReachable,
                         (slot, val) => MergeSlot(staticSlots, slot, val),
-                        MergeContainer,
+                        MergeContainerElement,
                         MergeArg,
                         val => MergeReturn(method, val));
                 }
@@ -399,12 +475,13 @@ namespace Neo.Compiler
         private bool AnalyzeMethodDelegateFlow(
             MethodConvert method,
             IReadOnlyDictionary<int, DelegateValue> staticSlots,
-            Func<DelegateValue> getContainerDelegates,
+            Func<int, int> getContainerId,
+            Func<DelegateValue, DelegateValue> readContainerElements,
             IReadOnlyDictionary<int, DelegateValue>? seedArgs,
             IReadOnlyDictionary<MethodConvert, DelegateValue> returnSummaries,
             Func<MethodConvert, bool> addReachable,
             Func<int, DelegateValue, bool> mergeStaticSlot,
-            Func<DelegateValue, bool> mergeContainer,
+            Func<int, DelegateValue, bool> mergeContainerElement,
             Func<MethodConvert, int, DelegateValue, bool> mergeArg,
             Func<DelegateValue, bool> mergeReturn)
         {
@@ -420,13 +497,14 @@ namespace Neo.Compiler
             DelegateFlowState initialState = new(
                 ImmutableArray<DelegateValue>.Empty,
                 ImmutableDictionary<int, DelegateValue>.Empty,
-                initialArgs);
+                initialArgs,
+                ImmutableArray<ActiveTryFrame>.Empty,
+                ImmutableDictionary<int, ImmutableHashSet<int>>.Empty,
+                ImmutableHashSet<int>.Empty);
 
             Dictionary<int, DelegateFlowState> stateBefore = new();
             Queue<int> worklist = new();
             HashSet<int> queued = new();
-            HashSet<int> activeCatchTargets = new();
-            HashSet<int> activeFinallyTargets = new();
 
             void Enqueue(int idx, DelegateFlowState state)
             {
@@ -447,12 +525,42 @@ namespace Neo.Compiler
                     worklist.Enqueue(idx);
             }
 
-            void PropagateToHandlers(ImmutableDictionary<int, DelegateValue> locals, ImmutableDictionary<int, DelegateValue> args)
+            void PropagateToHandlers(
+                ImmutableArray<ActiveTryFrame> frames,
+                ImmutableDictionary<int, ImmutableHashSet<int>> endTargets,
+                ImmutableHashSet<int> excFinally,
+                ImmutableDictionary<int, DelegateValue> curLocals,
+                ImmutableDictionary<int, DelegateValue> curArgs)
             {
-                foreach (int catchIdx in activeCatchTargets)
-                    Enqueue(catchIdx, new([DelegateValue.Empty], locals, args));
-                foreach (int finallyIdx in activeFinallyTargets)
-                    Enqueue(finallyIdx, new(ImmutableArray<DelegateValue>.Empty, locals, args));
+                for (int f = frames.Length - 1; f >= 0; f--)
+                {
+                    ActiveTryFrame frame = frames[f];
+                    if (frame.IsFinally)
+                        continue;
+                    var outer = frames.RemoveRange(f, frames.Length - f);
+                    if (frame.CatchIdx >= 0)
+                    {
+                        var catchFrames = frame.FinallyIdx >= 0
+                            ? outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: false))
+                            : outer;
+                        Enqueue(frame.CatchIdx, new([DelegateValue.Empty], curLocals, curArgs, catchFrames, endTargets, excFinally));
+                        return;
+                    }
+                    if (frame.FinallyIdx >= 0)
+                    {
+                        var finFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: true));
+                        Enqueue(
+                            frame.FinallyIdx,
+                            new(
+                                ImmutableArray<DelegateValue>.Empty,
+                                curLocals,
+                                curArgs,
+                                finFrames,
+                                endTargets.Remove(frame.FinallyIdx),
+                                excFinally.Add(frame.FinallyIdx)));
+                        return;
+                    }
+                }
             }
 
             static DelegateValue Pop(List<DelegateValue> stack)
@@ -468,7 +576,7 @@ namespace Neo.Compiler
             {
                 DelegateValue acc = DelegateValue.Empty;
                 foreach (DelegateValue v in stack)
-                    acc = acc.UnionDelegates(v);
+                    acc = acc.UnionPayload(v);
                 stack.Clear();
                 return acc;
             }
@@ -495,7 +603,7 @@ namespace Neo.Compiler
                     }
 
                     if (returnsValue && returnSummaries.TryGetValue(target, out var calleeRet))
-                        ret = ret.UnionDelegates(calleeRet);
+                        ret = ret.UnionPayload(calleeRet);
                 }
 
                 if (returnsValue)
@@ -516,7 +624,16 @@ namespace Neo.Compiler
                 List<DelegateValue> stack = [.. entry.Stack];
                 ImmutableDictionary<int, DelegateValue> locals = entry.Locals;
                 ImmutableDictionary<int, DelegateValue> args = entry.Args;
+                ImmutableArray<ActiveTryFrame> tryFrames = entry.TryFrames;
+                ImmutableDictionary<int, ImmutableHashSet<int>> finallyEndTargets = entry.FinallyEndTargets;
+                ImmutableHashSet<int> exceptionalFinallySet = entry.ExceptionalFinallySet;
                 bool fallThrough = true;
+
+                DelegateFlowState Snapshot(ImmutableArray<DelegateValue> s)
+                    => new(s, locals, args, tryFrames, finallyEndTargets, exceptionalFinallySet);
+
+                if (!tryFrames.IsEmpty && CanInstructionFault(op))
+                    PropagateToHandlers(tryFrames, finallyEndTargets, exceptionalFinallySet, locals, args);
 
                 if (TryDecodeSmallIntPush(ins, out int pushedInt))
                 {
@@ -535,15 +652,13 @@ namespace Neo.Compiler
                         DelegateValue val = Pop(stack).WithoutInt();
                         switch (slotKind)
                         {
-                            case 0: // Local
+                            case 0:
                                 locals = locals.SetItem(slotIndex, val);
-                                PropagateToHandlers(locals, args);
                                 break;
-                            case 1: // Argument
+                            case 1:
                                 args = args.SetItem(slotIndex, val);
-                                PropagateToHandlers(locals, args);
                                 break;
-                            case 2: // Static
+                            case 2:
                                 if (mergeStaticSlot(slotIndex, val))
                                     globalChanged = true;
                                 break;
@@ -551,14 +666,13 @@ namespace Neo.Compiler
                     }
                     else
                     {
-                        DelegateValue loaded = slotKind switch
+                        stack.Add(slotKind switch
                         {
                             0 => locals.TryGetValue(slotIndex, out var lv) ? lv : DelegateValue.Empty,
                             1 => args.TryGetValue(slotIndex, out var av) ? av : DelegateValue.Empty,
                             2 => staticSlots.TryGetValue(slotIndex, out var sv) ? sv : DelegateValue.Empty,
                             _ => DelegateValue.Empty,
-                        };
-                        stack.Add(loaded);
+                        });
                     }
                 }
                 else if (op == OpCode.INITSLOT)
@@ -567,119 +681,7 @@ namespace Neo.Compiler
                     locals = ImmutableDictionary<int, DelegateValue>.Empty;
                     args = initialArgs;
                 }
-                else if (op == OpCode.INITSSLOT)
-                {
-                    stack.Clear();
-                }
-                else if (op == OpCode.DUP)
-                {
-                    DelegateValue a = Pop(stack);
-                    stack.Add(a);
-                    stack.Add(a);
-                }
-                else if (op == OpCode.DROP)
-                {
-                    Pop(stack);
-                }
-                else if (op == OpCode.NIP)
-                {
-                    DelegateValue b = Pop(stack);
-                    Pop(stack);
-                    stack.Add(b);
-                }
-                else if (op == OpCode.OVER)
-                {
-                    DelegateValue b = Pop(stack);
-                    DelegateValue a = Pop(stack);
-                    stack.Add(a);
-                    stack.Add(b);
-                    stack.Add(a);
-                }
-                else if (op == OpCode.SWAP)
-                {
-                    DelegateValue b = Pop(stack);
-                    DelegateValue a = Pop(stack);
-                    stack.Add(b);
-                    stack.Add(a);
-                }
-                else if (op == OpCode.TUCK)
-                {
-                    DelegateValue b = Pop(stack);
-                    DelegateValue a = Pop(stack);
-                    stack.Add(b);
-                    stack.Add(a);
-                    stack.Add(b);
-                }
-                else if (op == OpCode.ROT)
-                {
-                    DelegateValue c = Pop(stack);
-                    DelegateValue b = Pop(stack);
-                    DelegateValue a = Pop(stack);
-                    stack.Add(b);
-                    stack.Add(c);
-                    stack.Add(a);
-                }
-                else if (op == OpCode.REVERSE3 && stack.Count >= 3)
-                {
-                    DelegateValue c = Pop(stack);
-                    DelegateValue b = Pop(stack);
-                    DelegateValue a = Pop(stack);
-                    stack.Add(c);
-                    stack.Add(b);
-                    stack.Add(a);
-                }
-                else if (op == OpCode.REVERSE4 && stack.Count >= 4)
-                {
-                    DelegateValue d = Pop(stack);
-                    DelegateValue c = Pop(stack);
-                    DelegateValue b = Pop(stack);
-                    DelegateValue a = Pop(stack);
-                    stack.Add(d);
-                    stack.Add(c);
-                    stack.Add(b);
-                    stack.Add(a);
-                }
-                else if (op == OpCode.PICK)
-                {
-                    DelegateValue indexVal = Pop(stack);
-                    if (indexVal.IntConst is int pickIdx && pickIdx >= 0 && pickIdx < stack.Count)
-                        stack.Add(stack[stack.Count - 1 - pickIdx]);
-                    else
-                    {
-                        DelegateValue merged = DelegateValue.Empty;
-                        foreach (DelegateValue v in stack) merged = merged.UnionDelegates(v);
-                        stack.Add(merged);
-                    }
-                }
-                else if (op == OpCode.ROLL)
-                {
-                    DelegateValue indexVal = Pop(stack);
-                    if (indexVal.IntConst is int rollIdx && rollIdx >= 0 && rollIdx < stack.Count)
-                    {
-                        int pos = stack.Count - 1 - rollIdx;
-                        DelegateValue picked = stack[pos];
-                        stack.RemoveAt(pos);
-                        stack.Add(picked);
-                    }
-                    else
-                    {
-                        DelegateValue merged = UnionAndClear(stack);
-                        stack.Add(merged);
-                    }
-                }
-                else if (op == OpCode.XDROP)
-                {
-                    DelegateValue indexVal = Pop(stack);
-                    if (indexVal.IntConst is int dropIdx && dropIdx >= 0 && dropIdx < stack.Count)
-                        stack.RemoveAt(stack.Count - 1 - dropIdx);
-                }
-                else if (op == OpCode.REVERSEN)
-                {
-                    DelegateValue countVal = Pop(stack);
-                    if (countVal.IntConst is int count && count >= 0 && count <= stack.Count)
-                        stack.Reverse(stack.Count - count, count);
-                }
-                else if (op == OpCode.CLEAR)
+                else if (op is OpCode.INITSSLOT or OpCode.CLEAR)
                 {
                     stack.Clear();
                 }
@@ -687,43 +689,69 @@ namespace Neo.Compiler
                 {
                     stack.Add(DelegateValue.FromInt(stack.Count));
                 }
+                else if (TryApplyStackShuffle(op, stack))
+                {
+                }
                 else if (op is OpCode.PACK or OpCode.PACKSTRUCT or OpCode.PACKMAP)
                 {
+                    int cid = getContainerId(idx);
                     DelegateValue countVal = Pop(stack);
                     if (countVal.IntConst is int count && count >= 0)
                     {
                         int itemCount = op == OpCode.PACKMAP ? 2 * count : count;
                         for (int k = 0; k < itemCount; k++)
-                            if (mergeContainer(Pop(stack)))
+                            if (mergeContainerElement(cid, Pop(stack)))
                                 globalChanged = true;
                     }
-                    else
+                    else if (mergeContainerElement(cid, UnionAndClear(stack)))
                     {
-                        if (mergeContainer(UnionAndClear(stack)))
-                            globalChanged = true;
+                        globalChanged = true;
                     }
-                    stack.Add(DelegateValue.Empty);
+                    stack.Add(DelegateValue.FromContainer(cid));
+                }
+                else if (op is OpCode.NEWARRAY or OpCode.NEWSTRUCT or OpCode.NEWARRAY_T)
+                {
+                    Pop(stack);
+                    stack.Add(DelegateValue.FromContainer(getContainerId(idx)));
+                }
+                else if (op is OpCode.NEWARRAY0 or OpCode.NEWSTRUCT0 or OpCode.NEWMAP)
+                {
+                    stack.Add(DelegateValue.FromContainer(getContainerId(idx)));
                 }
                 else if (op is OpCode.SETITEM or OpCode.APPEND)
                 {
                     DelegateValue val = Pop(stack);
-                    DelegateValue keyOrTarget = Pop(stack);
-                    if (op == OpCode.SETITEM)
-                        Pop(stack);
-                    if (mergeContainer(val) || mergeContainer(keyOrTarget))
-                        globalChanged = true;
+                    DelegateValue keyOrCol = Pop(stack);
+                    DelegateValue col = op == OpCode.SETITEM ? Pop(stack) : keyOrCol;
+                    DelegateValue elem = op == OpCode.SETITEM ? val.UnionPayload(keyOrCol) : val;
+                    foreach (int cid in col.ContainerIds)
+                    {
+                        if (mergeContainerElement(cid, elem))
+                            globalChanged = true;
+                    }
                 }
                 else if (op is OpCode.PICKITEM or OpCode.POPITEM)
                 {
                     if (op == OpCode.PICKITEM)
                         Pop(stack);
-                    Pop(stack);
-                    stack.Add(getContainerDelegates());
+                    stack.Add(readContainerElements(Pop(stack)));
+                }
+                else if (op == OpCode.VALUES)
+                {
+                    int cid = getContainerId(idx);
+                    if (mergeContainerElement(cid, readContainerElements(Pop(stack))))
+                        globalChanged = true;
+                    stack.Add(DelegateValue.FromContainer(cid));
+                }
+                else if (op == OpCode.CONVERT)
+                {
+                    stack.Add(Pop(stack).WithoutInt());
                 }
                 else if (op == OpCode.UNPACK)
                 {
-                    Pop(stack);
+                    DelegateValue elem = readContainerElements(Pop(stack));
                     stack.Clear();
+                    stack.Add(elem);
                 }
                 else if (op is OpCode.CALL or OpCode.CALL_L)
                 {
@@ -742,7 +770,7 @@ namespace Neo.Compiler
                     if (method.VirtualCallInstructions.TryGetValue(ins, out var vcall))
                     {
                         int paramCount = vcall.TargetSymbol.Parameters.Length + (NeedInstanceConstructor(vcall.TargetSymbol) ? 1 : 0);
-                        Pop(stack); // vtable pointer
+                        Pop(stack);
                         DelegateValue[] popped = new DelegateValue[paramCount];
                         for (int p = 0; p < paramCount; p++)
                             popped[p] = Pop(stack);
@@ -809,44 +837,77 @@ namespace Neo.Compiler
                 else if (op is OpCode.JMP or OpCode.JMP_L)
                 {
                     if (ins.Target?.Instruction is { } targetIns && indexByIns.TryGetValue(targetIns, out int targetIdx))
-                        Enqueue(targetIdx, new([.. stack], locals, args));
+                        Enqueue(targetIdx, Snapshot([.. stack]));
                     fallThrough = false;
                 }
                 else if (op is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L)
                 {
                     Pop(stack);
                     if (ins.Target?.Instruction is { } targetIns && indexByIns.TryGetValue(targetIns, out int targetIdx))
-                        Enqueue(targetIdx, new([.. stack], locals, args));
+                        Enqueue(targetIdx, Snapshot([.. stack]));
                 }
-                else if (op is OpCode.JMPEQ or OpCode.JMPEQ_L or OpCode.JMPNE or OpCode.JMPNE_L
-                    or OpCode.JMPGT or OpCode.JMPGT_L or OpCode.JMPGE or OpCode.JMPGE_L
-                    or OpCode.JMPLT or OpCode.JMPLT_L or OpCode.JMPLE or OpCode.JMPLE_L)
+                else if (op is >= OpCode.JMPEQ and <= OpCode.JMPLE_L)
                 {
                     Pop(stack);
                     Pop(stack);
                     if (ins.Target?.Instruction is { } targetIns && indexByIns.TryGetValue(targetIns, out int targetIdx))
-                        Enqueue(targetIdx, new([.. stack], locals, args));
+                        Enqueue(targetIdx, Snapshot([.. stack]));
                 }
                 else if (op is OpCode.TRY or OpCode.TRY_L)
                 {
-                    if (ins.Target?.Instruction is { } catchIns && indexByIns.TryGetValue(catchIns, out int catchIdx))
-                    {
-                        activeCatchTargets.Add(catchIdx);
-                        Enqueue(catchIdx, new([DelegateValue.Empty], locals, args));
-                    }
-                    if (ins.Target2?.Instruction is { } finallyIns && indexByIns.TryGetValue(finallyIns, out int finallyIdx))
-                    {
-                        activeFinallyTargets.Add(finallyIdx);
-                        Enqueue(finallyIdx, new(ImmutableArray<DelegateValue>.Empty, locals, args));
-                    }
+                    int catchIdx = ins.Target?.Instruction is { } catchIns && indexByIns.TryGetValue(catchIns, out int cIdx) ? cIdx : -1;
+                    int finallyIdx = ins.Target2?.Instruction is { } finallyIns && indexByIns.TryGetValue(finallyIns, out int fIdx) ? fIdx : -1;
+                    if (catchIdx >= 0 || finallyIdx >= 0)
+                        tryFrames = tryFrames.Add(new ActiveTryFrame(catchIdx, finallyIdx, IsFinally: false));
                 }
                 else if (op is OpCode.ENDTRY or OpCode.ENDTRY_L)
                 {
-                    if (ins.Target?.Instruction is { } endIns && indexByIns.TryGetValue(endIns, out int endIdx))
-                        Enqueue(endIdx, new([.. stack], locals, args));
+                    int endIdx = ins.Target?.Instruction is { } endIns && indexByIns.TryGetValue(endIns, out int eIdx) ? eIdx : -1;
+                    if (!tryFrames.IsEmpty)
+                    {
+                        ActiveTryFrame ended = tryFrames[^1];
+                        var outer = tryFrames.RemoveAt(tryFrames.Length - 1);
+                        if (!ended.IsFinally && ended.FinallyIdx >= 0)
+                        {
+                            var finFrames = outer.Add(new ActiveTryFrame(-1, ended.FinallyIdx, IsFinally: true));
+                            var curTargets = finallyEndTargets.TryGetValue(ended.FinallyIdx, out var set) ? set : ImmutableHashSet<int>.Empty;
+                            if (endIdx >= 0)
+                                curTargets = curTargets.Add(endIdx);
+                            Enqueue(
+                                ended.FinallyIdx,
+                                new([.. stack], locals, args, finFrames, finallyEndTargets.SetItem(ended.FinallyIdx, curTargets), exceptionalFinallySet.Remove(ended.FinallyIdx)));
+                        }
+                        else if (endIdx >= 0)
+                        {
+                            Enqueue(endIdx, new([.. stack], locals, args, outer, finallyEndTargets, exceptionalFinallySet));
+                        }
+                    }
+                    else if (endIdx >= 0)
+                    {
+                        Enqueue(endIdx, Snapshot([.. stack]));
+                    }
                     fallThrough = false;
                 }
-                else if (op is OpCode.ENDFINALLY or OpCode.THROW or OpCode.ABORT or OpCode.ABORTMSG)
+                else if (op == OpCode.ENDFINALLY)
+                {
+                    if (!tryFrames.IsEmpty && tryFrames[^1].IsFinally)
+                    {
+                        ActiveTryFrame ended = tryFrames[^1];
+                        var outer = tryFrames.RemoveAt(tryFrames.Length - 1);
+                        var nextEndTargets = finallyEndTargets.Remove(ended.FinallyIdx);
+                        var nextExc = exceptionalFinallySet.Remove(ended.FinallyIdx);
+
+                        if (finallyEndTargets.TryGetValue(ended.FinallyIdx, out var endSet))
+                        {
+                            foreach (int contIdx in endSet)
+                                Enqueue(contIdx, new([.. stack], locals, args, outer, nextEndTargets, nextExc));
+                        }
+                        if (exceptionalFinallySet.Contains(ended.FinallyIdx))
+                            PropagateToHandlers(outer, nextEndTargets, nextExc, locals, args);
+                    }
+                    fallThrough = false;
+                }
+                else if (op is OpCode.THROW or OpCode.ABORT or OpCode.ABORTMSG)
                 {
                     fallThrough = false;
                 }
@@ -856,63 +917,129 @@ namespace Neo.Compiler
                         globalChanged = true;
                     fallThrough = false;
                 }
-                else if (op is OpCode.NEWARRAY or OpCode.NEWSTRUCT)
+                else
                 {
-                    Pop(stack);
-                    stack.Add(DelegateValue.Empty);
-                }
-                else if (op is OpCode.NEWARRAY0 or OpCode.NEWSTRUCT0 or OpCode.NEWMAP
-                    or OpCode.PUSHDATA1 or OpCode.PUSHDATA2 or OpCode.PUSHDATA4
-                    or OpCode.PUSHNULL or OpCode.PUSHT or OpCode.PUSHF)
-                {
-                    stack.Add(DelegateValue.Empty);
-                }
-                else if (op is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.MOD
-                    or OpCode.AND or OpCode.OR or OpCode.XOR or OpCode.SHL or OpCode.SHR
-                    or OpCode.EQUAL or OpCode.NOTEQUAL or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL
-                    or OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE or OpCode.CAT or OpCode.BOOLAND or OpCode.BOOLOR
-                    or OpCode.MIN or OpCode.MAX or OpCode.HASKEY)
-                {
-                    Pop(stack);
-                    Pop(stack);
-                    stack.Add(DelegateValue.Empty);
-                }
-                else if (op == OpCode.ASSERT)
-                {
-                    Pop(stack);
-                }
-                else if (op == OpCode.ASSERTMSG)
-                {
-                    Pop(stack);
-                    Pop(stack);
-                }
-                else if (op is OpCode.SIZE or OpCode.ISNULL or OpCode.ISTYPE or OpCode.CONVERT
-                    or OpCode.NOT or OpCode.NZ or OpCode.INC or OpCode.DEC or OpCode.NEGATE or OpCode.ABS
-                    or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT or OpCode.KEYS or OpCode.VALUES or OpCode.NEWBUFFER
-                    or OpCode.NEWARRAY_T)
-                {
-                    Pop(stack);
-                    stack.Add(DelegateValue.Empty);
-                }
-                else if (op is OpCode.SUBSTR)
-                {
-                    Pop(stack);
-                    Pop(stack);
-                    Pop(stack);
-                    stack.Add(DelegateValue.Empty);
-                }
-                else if (op is OpCode.LEFT or OpCode.RIGHT)
-                {
-                    Pop(stack);
-                    Pop(stack);
-                    stack.Add(DelegateValue.Empty);
+                    ApplyValueOpStackEffect(op, stack);
                 }
 
                 if (fallThrough && idx + 1 < instructions.Count)
-                    Enqueue(idx + 1, new([.. stack], locals, args));
+                    Enqueue(idx + 1, Snapshot([.. stack]));
             }
 
             return globalChanged;
+        }
+
+        private static bool CanInstructionFault(OpCode op) => op switch
+        {
+            OpCode.NOP or OpCode.PUSHA or OpCode.PUSHNULL or OpCode.PUSHT or OpCode.PUSHF or OpCode.PUSHM1
+                or (>= OpCode.PUSH0 and <= OpCode.PUSH16)
+                or (>= OpCode.PUSHINT8 and <= OpCode.PUSHINT256)
+                or OpCode.PUSHDATA1 or OpCode.PUSHDATA2 or OpCode.PUSHDATA4
+                or OpCode.INITSLOT or OpCode.INITSSLOT
+                or (>= OpCode.LDSFLD0 and <= OpCode.STARG)
+                or OpCode.JMP or OpCode.JMP_L or OpCode.TRY or OpCode.TRY_L
+                or OpCode.ENDTRY or OpCode.ENDTRY_L or OpCode.ENDFINALLY
+                or OpCode.RET or OpCode.ABORT or OpCode.ABORTMSG => false,
+            _ => true,
+        };
+
+        private static bool TryApplyStackShuffle(OpCode op, List<DelegateValue> stack)
+        {
+            static DelegateValue Pop(List<DelegateValue> s)
+            {
+                if (s.Count == 0) return DelegateValue.Empty;
+                DelegateValue top = s[^1];
+                s.RemoveAt(s.Count - 1);
+                return top;
+            }
+
+            switch (op)
+            {
+                case OpCode.DUP:
+                    { DelegateValue a = Pop(stack); stack.Add(a); stack.Add(a); return true; }
+                case OpCode.DROP:
+                    Pop(stack); return true;
+                case OpCode.NIP:
+                    { DelegateValue b = Pop(stack); Pop(stack); stack.Add(b); return true; }
+                case OpCode.OVER:
+                    { DelegateValue b = Pop(stack); DelegateValue a = Pop(stack); stack.Add(a); stack.Add(b); stack.Add(a); return true; }
+                case OpCode.SWAP:
+                    { DelegateValue b = Pop(stack); DelegateValue a = Pop(stack); stack.Add(b); stack.Add(a); return true; }
+                case OpCode.TUCK:
+                    { DelegateValue b = Pop(stack); DelegateValue a = Pop(stack); stack.Add(b); stack.Add(a); stack.Add(b); return true; }
+                case OpCode.ROT:
+                    { DelegateValue c = Pop(stack); DelegateValue b = Pop(stack); DelegateValue a = Pop(stack); stack.Add(b); stack.Add(c); stack.Add(a); return true; }
+                case OpCode.REVERSE3 when stack.Count >= 3:
+                    stack.Reverse(stack.Count - 3, 3); return true;
+                case OpCode.REVERSE4 when stack.Count >= 4:
+                    stack.Reverse(stack.Count - 4, 4); return true;
+                case OpCode.PICK:
+                    {
+                        if (Pop(stack).IntConst is int pickIdx && (uint)pickIdx < (uint)stack.Count)
+                            stack.Add(stack[stack.Count - 1 - pickIdx]);
+                        else
+                        {
+                            DelegateValue acc = DelegateValue.Empty;
+                            foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
+                            stack.Add(acc);
+                        }
+                        return true;
+                    }
+                case OpCode.ROLL:
+                    {
+                        if (Pop(stack).IntConst is int rollIdx && (uint)rollIdx < (uint)stack.Count)
+                        {
+                            int pos = stack.Count - 1 - rollIdx;
+                            DelegateValue picked = stack[pos];
+                            stack.RemoveAt(pos);
+                            stack.Add(picked);
+                        }
+                        else
+                        {
+                            DelegateValue acc = DelegateValue.Empty;
+                            foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
+                            stack.Clear();
+                            stack.Add(acc);
+                        }
+                        return true;
+                    }
+                case OpCode.XDROP:
+                    if (Pop(stack).IntConst is int dropIdx && (uint)dropIdx < (uint)stack.Count)
+                        stack.RemoveAt(stack.Count - 1 - dropIdx);
+                    return true;
+                case OpCode.REVERSEN:
+                    if (Pop(stack).IntConst is int revCount && revCount >= 0 && revCount <= stack.Count)
+                        stack.Reverse(stack.Count - revCount, revCount);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static void ApplyValueOpStackEffect(OpCode op, List<DelegateValue> stack)
+        {
+            (int pops, int pushes) = op switch
+            {
+                OpCode.PUSHDATA1 or OpCode.PUSHDATA2 or OpCode.PUSHDATA4 or OpCode.PUSHNULL or OpCode.PUSHT or OpCode.PUSHF
+                    or OpCode.PUSHINT64 or OpCode.PUSHINT128 or OpCode.PUSHINT256 => (0, 1),
+                OpCode.ASSERT or OpCode.CLEARITEMS or OpCode.REVERSEITEMS => (1, 0),
+                OpCode.ASSERTMSG or OpCode.REMOVE => (2, 0),
+                OpCode.MEMCPY => (5, 0),
+                OpCode.SIZE or OpCode.ISNULL or OpCode.ISTYPE or OpCode.NOT or OpCode.NZ or OpCode.INC or OpCode.DEC
+                    or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT or OpCode.KEYS
+                    or OpCode.NEWBUFFER => (1, 1),
+                OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.MOD or OpCode.POW
+                    or OpCode.AND or OpCode.OR or OpCode.XOR or OpCode.SHL or OpCode.SHR
+                    or OpCode.EQUAL or OpCode.NOTEQUAL or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL
+                    or OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE or OpCode.CAT or OpCode.BOOLAND or OpCode.BOOLOR
+                    or OpCode.MIN or OpCode.MAX or OpCode.HASKEY or OpCode.LEFT or OpCode.RIGHT => (2, 1),
+                OpCode.SUBSTR or OpCode.WITHIN or OpCode.MODMUL or OpCode.MODPOW => (3, 1),
+                _ => (0, 0),
+            };
+            for (int i = 0; i < pops && stack.Count > 0; i++)
+                stack.RemoveAt(stack.Count - 1);
+            for (int i = 0; i < pushes; i++)
+                stack.Add(DelegateValue.Empty);
         }
 
         private static bool TryDecodeSmallIntPush(Instruction ins, out int value)
