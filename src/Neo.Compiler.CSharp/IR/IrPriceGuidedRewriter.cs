@@ -31,7 +31,7 @@ internal static partial class IrPriceGuidedRewriter
         IrFunctionDataFlow flow = getFlow(function);
         List<IrOptimizer.MutableBlock> blocks = IrOptimizer.ToMutableBlocks(function);
 
-        Dictionary<int, (int BlockId, OpCode OpCode)> defByIndex = [];
+        Dictionary<int, IrInstruction> defByIndex = [];
         Dictionary<int, HashSet<IrInstruction>> origBlockSets = new(function.BasicBlocks.Count);
         int localCount = function.HasInitSlot ? Math.Max(0, function.LocalSlotCount) : 0;
         int[] localWrites = localCount > 0 ? new int[localCount] : [];
@@ -47,7 +47,7 @@ internal static partial class IrPriceGuidedRewriter
             origBlockSets[origBlock.Id] = blockSet;
             foreach (IrInstruction origIns in origBlock.Instructions)
             {
-                defByIndex[origIns.Index] = (origBlock.Id, origIns.OpCode);
+                defByIndex[origIns.Index] = origIns;
                 if (localCount > 0 &&
                     IrOpStackEffect.TryDecodeSlotAccess(origIns.OpCode, origIns.Operand.Span, out var sk, out bool isSt, out int slot) &&
                     sk == IrSlotKind.Local && slot >= 0 && slot < localCount)

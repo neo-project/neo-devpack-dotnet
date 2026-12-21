@@ -52,7 +52,7 @@ namespace Neo.Compiler
         private readonly HashSet<string> _supportedStandards = new();
         private readonly System.Collections.Generic.List<AbiMethod> _methodsExported = new();
         private readonly System.Collections.Generic.List<AbiEvent> _eventsExported = new();
-        private PermissionBuilder _permissions = new();
+        private readonly PermissionBuilder _permissions = new();
         private readonly System.Collections.Generic.List<(string Contract, string[] Methods)> _declaredPermissions = new();
         private readonly HashSet<string> _trusts = new();
         private readonly JObject _manifestExtra = new();
@@ -411,7 +411,7 @@ namespace Neo.Compiler
                 _vtables[type] = newSlot;
         }
 
-        internal void CompactMethodTokensAndPermissions()
+        internal void CompactMethodTokens()
         {
             if (_methodTokens.Count == 0)
                 return;
@@ -453,12 +453,6 @@ namespace Neo.Compiler
 
             _methodTokens.Clear();
             _methodTokens.AddRange(survivingTokens);
-
-            _permissions = new PermissionBuilder();
-            foreach (var (contract, methods) in _declaredPermissions)
-                _permissions.Add(contract, methods);
-            foreach (MethodToken token in _methodTokens)
-                _permissions.Add(token.Hash.ToString(), token.Method);
         }
 
         internal void RebuildScriptFromMethods()

@@ -1636,4 +1636,169 @@ public partial class UnitTest_NeoIr
         [System.ComponentModel.DisplayName("callConditional")]
         public abstract BigInteger? CallConditional(bool isNull);
     }
+
+    [TestMethod]
+    public void Test_ConvertBufferAliasSnapshot()
+    {
+        // Unknown non-null argument -> CONVERT Buffer -> CONVERT ByteString -> mutate arg0 -> CAT "":
+        // when arg0 is already a Buffer([0x01]), CONVERT Buffer returns `this` rather than allocating,
+        // so CONVERT ByteString must be preserved to retain the pre-mutation [0x01] snapshot.
+        IrBasicBlock entry = new(0, 0, 6,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(1, 3, OpCode.LDARG0),
+            new(2, 4, OpCode.ISNULL),
+            new(3, 5, OpCode.JMPIF, new byte[] { 15 }, branchTargetOffset: 20),
+        ], isEntryBlock: true);
+
+        IrBasicBlock body = new(1, 7, 19,
+        [
+            new(4, 7, OpCode.LDARG0),
+            new(5, 8, OpCode.CONVERT, new byte[] { (byte)StackItemType.Buffer }),
+            new(6, 10, OpCode.CONVERT, new byte[] { (byte)StackItemType.ByteString }),
+            new(7, 12, OpCode.LDARG0),
+            new(8, 13, OpCode.PUSH0),
+            new(9, 14, OpCode.PUSH2),
+            new(10, 15, OpCode.SETITEM),
+            new(11, 16, OpCode.PUSHDATA1, new byte[] { 0x00 }),
+            new(12, 18, OpCode.CAT),
+            new(13, 19, OpCode.RET),
+        ]);
+
+        IrBasicBlock nullRet = new(2, 20, 21,
+        [
+            new(14, 20, OpCode.PUSHNULL),
+            new(15, 21, OpCode.RET),
+        ]);
+
+        entry.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        entry.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+
+        IrFunction unoptFn = new(
+            "SnapshotAlias",
+            IrFunctionKind.Ordinary,
+            0,
+            true,
+            0,
+            1,
+            1,
+            true,
+            ContractParameterType.ByteArray,
+            [entry, body, nullRet],
+            parameters: [new("arg", 0, ContractParameterType.Any)],
+            isExported: true);
+
+        (IrFunction optFn, _) = IrOptimizer.OptimizeFunction(unoptFn);
+
+        static byte[] ExecuteFn(IrFunction fn, byte initialByte)
+        {
+            using ScriptBuilder sb = new();
+            Dictionary<int, int> blockOffsets = [];
+            List<(int Pos, int TargetBlock)> fixups = [];
+            foreach (IrBasicBlock b in fn.BasicBlocks)
+            {
+                blockOffsets[b.Id] = sb.Length;
+                foreach (IrInstruction ins in b.Instructions)
+                {
+                    if (ins.OpCode == OpCode.JMPIF && b.OutgoingEdges.FirstOrDefault(e => e.Kind == IrEdgeKind.ConditionalTrue) is { } edge)
+                    {
+                        int pos = sb.Length;
+                        sb.Emit(OpCode.JMPIF_L, new byte[4]);
+                        fixups.Add((pos, edge.TargetBlockId));
+                    }
+                    else
+                    {
+                        sb.Emit(ins.OpCode, ins.Operand.ToArray());
+                    }
+                }
+            }
+            byte[] script = sb.ToArray();
+            foreach (var (pos, targetBlock) in fixups)
+                BitConverter.TryWriteBytes(script.AsSpan(pos + 1, 4), blockOffsets[targetBlock] - pos);
+
+            using ExecutionEngine vm = new();
+            ExecutionContext ctx = vm.LoadScript(new Script(script));
+            ctx.EvaluationStack.Push(new VM.Types.Buffer(new byte[] { initialByte }));
+            Assert.AreEqual(VMState.HALT, vm.Execute());
+            return vm.ResultStack.Pop().GetSpan().ToArray();
+        }
+
+        byte[] unoptBytes = ExecuteFn(unoptFn, 0x01);
+        byte[] optBytes = ExecuteFn(optFn, 0x01);
+        CollectionAssert.AreEqual(new byte[] { 0x01 }, unoptBytes);
+        CollectionAssert.AreEqual(unoptBytes, optBytes);
+    }
+
+    [TestMethod]
+    public void Test_DeadCallTPreservesDynamicPermission()
+    {
+        const string Source = """
+            using Neo;
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Native;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public class DynamicPermissionContract : SmartContract
+            {
+                public static bool TransferDynamic(UInt160 from, UInt160 to, BigInteger amount)
+                {
+                    bool never = false;
+                    if (never)
+                        return NEO.Transfer(from, to, amount, null);
+
+                    return (bool)Contract.Call(NEO.Hash, "transfer", CallFlags.All, from, to, amount, null);
+                }
+            }
+            """;
+
+        CompilationOptions basicOpts = TestHelper.CreateDefaultOptions();
+        basicOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        basicOpts.UseNeoIr = false;
+        CompilationContext basicCtx = TestHelper.CompileSingleContract(Source, basicOpts);
+        Assert.IsTrue(basicCtx.Success, string.Join(Environment.NewLine, basicCtx.Diagnostics));
+        var (basicNef, basicManifest, _) = basicCtx.CreateResults();
+
+        CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.UseNeoIr = true;
+        CompilationContext irCtx = TestHelper.CompileSingleContract(Source, irOpts);
+        Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
+        var (irNef, irManifest, _) = irCtx.CreateResults();
+
+        // NeoIR eliminates the dead CALLT token, while preserving the inferred contract-wide NEO.transfer permission.
+        Assert.AreEqual(1, basicNef.Tokens.Length);
+        Assert.AreEqual(0, irNef.Tokens.Length);
+        Assert.AreEqual(
+            basicManifest.ToJson()["permissions"]!.ToString(false),
+            irManifest.ToJson()["permissions"]!.ToString(false));
+
+        UInt160 sender = Neo.SmartContract.Testing.TestEngine.GetNewSigner().Account;
+
+        var globalSigner = new Neo.Network.P2P.Payloads.Signer
+        {
+            Account = sender,
+            Scopes = Neo.Network.P2P.Payloads.WitnessScope.Global,
+        };
+
+        var basicEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        basicEngine.SetTransactionSigners(globalSigner);
+        var basicContract = basicEngine.Deploy<DynamicPermissionProxy>(basicNef, basicManifest);
+        bool? basicRes = basicContract.TransferDynamic(sender, sender, BigInteger.Zero);
+
+        var irEngine = new Neo.SmartContract.Testing.TestEngine(true);
+        irEngine.SetTransactionSigners(globalSigner);
+        var irContract = irEngine.Deploy<DynamicPermissionProxy>(irNef, irManifest);
+        bool? irRes = irContract.TransferDynamic(sender, sender, BigInteger.Zero);
+
+        Assert.AreEqual(true, basicRes);
+        Assert.AreEqual(basicRes, irRes);
+    }
+
+    public abstract class DynamicPermissionProxy(Neo.SmartContract.Testing.SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("transferDynamic")]
+        public abstract bool? TransferDynamic(UInt160 from, UInt160 to, BigInteger amount);
+    }
 }

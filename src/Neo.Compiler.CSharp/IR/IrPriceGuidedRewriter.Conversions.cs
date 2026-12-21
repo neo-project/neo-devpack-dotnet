@@ -29,7 +29,7 @@ internal static partial class IrPriceGuidedRewriter
         IrInstruction ins,
         List<IrInstruction> dst,
         IrFunctionDataFlow flow,
-        Dictionary<int, (int BlockId, OpCode OpCode)> defByIndex,
+        Dictionary<int, IrInstruction> defByIndex,
         Dictionary<int, HashSet<IrInstruction>> origBlockSets,
         int[] localWrites,
         List<(int BlockId, IrInstruction LoadIns)>[] localReadsBySlot,
@@ -227,8 +227,8 @@ internal static partial class IrPriceGuidedRewriter
             targetType == StackItemType.ByteString &&
             input.Kind == IrValueKind.Buffer &&
             input.DefiningInstructionIndex is int defIdx &&
-            defByIndex.TryGetValue(defIdx, out var defInfo) &&
-            defInfo.OpCode is OpCode.CAT or OpCode.SUBSTR or OpCode.LEFT or OpCode.RIGHT or OpCode.NEWBUFFER or OpCode.CONVERT &&
+            defByIndex.TryGetValue(defIdx, out var defIns) &&
+            IsFreshBufferProducer(defIns, flow, elidedConvertValueIds) &&
             !flow.HasPhiUse(input.Id) &&
             flow.GetUses(input.Id).Count == 1;
 
@@ -244,6 +244,27 @@ internal static partial class IrPriceGuidedRewriter
             MarkElidedConvert(spanOut.Id, flow, localWrites, localReadsBySlot, elidedConvertValueIds);
             conversionsRemoved++;
             instructionsEliminated++;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsFreshBufferProducer(
+        IrInstruction defIns,
+        IrFunctionDataFlow flow,
+        HashSet<int> elidedConvertValueIds)
+    {
+        if (defIns.OpCode is OpCode.CAT or OpCode.SUBSTR or OpCode.LEFT or OpCode.RIGHT or OpCode.NEWBUFFER)
+            return true;
+
+        // Buffer.ConvertTo(Buffer) returns the existing mutable instance rather than allocating;
+        // only conversions from proven NeoVM PrimitiveType inputs allocate a brand-new Buffer.
+        if (defIns.OpCode == OpCode.CONVERT &&
+            !ConsumesElidedConvert(defIns, flow, elidedConvertValueIds) &&
+            flow.GetConsumedValues(defIns) is [var src] &&
+            src.Kind is IrValueKind.Boolean or IrValueKind.Integer or IrValueKind.ByteString)
+        {
             return true;
         }
 

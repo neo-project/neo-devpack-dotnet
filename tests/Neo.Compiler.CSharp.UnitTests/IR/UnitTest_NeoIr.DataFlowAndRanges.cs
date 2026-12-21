@@ -357,12 +357,12 @@ public partial class UnitTest_NeoIr
         (IrFunction standaloneOpt, _) = IrOptimizer.OptimizeFunction(nativeSignedFn);
         Assert.AreEqual(0, IrStackVerifier.Verify(standaloneOpt, module.StaticSlotCount).Count);
 
-        // DeadDestroy's ContractManagement.destroy token and derived permission must be removed,
-        // while GAS.balanceOf token and declared [ContractPermission] remain intact.
+        // DeadDestroy's ContractManagement.destroy token must be pruned from nef.Tokens, while
+        // contract-wide inferred and declared permissions remain intact for surviving dynamic calls.
         var (nef, manifest, _) = context.CreateResults();
         Assert.IsFalse(nef.Tokens.Any(static t => t.Method == "destroy"), "Dead helper MethodToken should be pruned under --optimize-ir.");
         Assert.IsTrue(nef.Tokens.Any(static t => t.Method == "balanceOf"), "Live helper MethodToken must remain after compaction.");
-        Assert.IsFalse(manifest.Permissions.Any(static p => p.Methods.Contains("destroy")), "Derived permission for pruned token should be removed.");
+        Assert.IsTrue(manifest.Permissions.Any(static p => p.Methods.Contains("destroy")), "Contract-wide inferred permissions must not be revoked solely due to token pruning.");
         Assert.IsTrue(manifest.Permissions.Any(static p => p.Methods.Contains("declaredOnly")), "Declared [ContractPermission] must be preserved.");
         Assert.IsTrue(manifest.Permissions.Any(static p => p.Methods.Contains("balanceOf")), "Live token permission must be preserved.");
 
