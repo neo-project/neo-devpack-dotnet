@@ -79,6 +79,16 @@ namespace Neo.Compiler.ControlFlow
 
     public class TryCatchFinallyCoverage
     {
+        // Region membership is independent of traversal state. In particular,
+        // the same finally can resume different ENDTRY targets or unwind an exception.
+        private sealed class TraversalContext
+        {
+            public readonly HashSet<BasicBlock> VisitedBlocks = new();
+            public readonly Dictionary<(BasicBlock tryBlock, BasicBlock? endFinallyBlock, TryType tryType, bool continueAfterFinally), TraversalContext> Children = new();
+        }
+
+        private readonly TraversalContext _traversalRoot = new();
+
         public ContractInBasicBlocks contractInBasicBlocks { get; protected set; }
         // key: start of try block. prevBlock.instructions.Last() is TRY
         public Dictionary<BasicBlock, TryCatchFinallySingleCoverage> allTry { get; protected set; }
@@ -115,6 +125,13 @@ namespace Neo.Compiler.ControlFlow
             if (tryStack.Count <= 0)
                 return BranchType.OK;
             tryStack = InstructionCoverage.CopyStack(tryStack);
+            TraversalContext context = _traversalRoot;
+            foreach (var frame in tryStack.Reverse())
+            {
+                if (!context.Children.TryGetValue(frame, out TraversalContext? child))
+                    context.Children.Add(frame, child = new());
+                context = child;
+            }
             (BasicBlock tryBlock, BasicBlock? endFinallyBlock, TryType tryType, bool continueAfterFinally) = tryStack.Peek();
             HashSet<BasicBlock> handledBlocks = tryType switch
             {
@@ -125,7 +142,7 @@ namespace Neo.Compiler.ControlFlow
             };
             while (true)
             {
-                if (handledBlocks.Contains(currentBlock))
+                if (!context.VisitedBlocks.Add(currentBlock))
                     return currentBlock.branchType;
                 handledBlocks.Add(currentBlock);
                 VmInstruction instruction = currentBlock.instructions.Last();
@@ -165,9 +182,14 @@ namespace Neo.Compiler.ControlFlow
                             TryType.FINALLY => allTry[tryBlock].nestedTrysInFinally,
                             _ => throw new ArgumentException($"Invalid {nameof(tryType)} {tryType}"),
                         };
-                        handledCoverage.Add(allTry[currentBlock.nextBlock!]);
-                        tryStack.Push((currentBlock.nextBlock!, null, TryType.TRY, true));
-                        return CoverSingleTry(currentBlock.nextBlock!, tryStack);
+                        BasicBlock nestedTryBlock = currentBlock.nextBlock!;
+                        handledCoverage.Add(allTry[nestedTryBlock]);
+                        // Recursive calls can enter the same static TRY again. Its
+                        // region is already being analyzed; do not grow the context indefinitely.
+                        if (tryStack.Any(frame => frame.tryBlock == nestedTryBlock))
+                            return currentBlock.branchType;
+                        tryStack.Push((nestedTryBlock, null, TryType.TRY, true));
+                        return CoverSingleTry(nestedTryBlock, tryStack);
                     }
                     if (instruction.OpCode == OpCode.THROW)
                     {
