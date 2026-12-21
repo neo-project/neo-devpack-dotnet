@@ -72,7 +72,7 @@ nccs MyContract.csproj --optimize all          # All optimizations
 **Key Optimizations**:
 - **Dead local stores** (`RemoveDeadLocalStores`) propagates liveness backwards across branches and loops with an unambiguous `INITSLOT` frame. It removes literal or in-range slot loads and their stores when the destination is overwritten before a read or dies at `RET`. At unknown exits and potential faults it assumes every slot may be read. Calls, arithmetic, allocations and field reads are never discarded by this rule.
 - **Push/drop removal** (`RemovePushDrop`): removes a stack-producing instruction whose result is immediately discarded by `DROP`
-- **Stack-operation fusion** (`StackOpFusion`): combines equivalent adjacent stack permutations such as `SWAP DROP -> NIP`
+- **Stack-operation fusion** (`StackOpFusion`): combines equivalent adjacent stack permutations such as `SWAP DROP -> NIP`, and rewrites in place around a stack-independent producer (`DUP X SWAP -> X OVER`, one-byte `X OVER SWAP -> DUP X`, and `SWAP X SWAP -> X ROT`)
 - **Redundant DUP/DROP removal** (`RemoveDupDrop`): eliminates a `DUP` whose value is immediately dropped or overwritten
 - **Arithmetic strength reduction** (`StrengthReduceArithmetic`): rewrites constant arithmetic to cheaper equivalents such as `PUSH1 ADD`/`SUB` to `INC`/`DEC`, `PUSHM1 MUL`/`DIV` to `NEGATE`, `PUSHM1 XOR` to `INVERT`, and `PUSH2 POW` to `DUP MUL`
 - **Non-zero simplification** (`UseNz`): collapses compare-against-zero sequences
