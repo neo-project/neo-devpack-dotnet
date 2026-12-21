@@ -1279,6 +1279,139 @@ public class CatchableContract : SmartContract
             CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "multipleNormalEndTryExitsWithFinally");
         }
 
+        [TestMethod]
+        public void Test_ExceptionPropagationAcrossHelperBoundaries()
+        {
+            const string source = @"
+using System;
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Services;
+
+public class HelperExceptionBoundaryContract : SmartContract
+{
+    private static int MayThrowOrReturnFirst(int x)
+    {
+        if (x < 0)
+            throw new Exception(""bad"");
+        return x;
+    }
+
+    private static void GuardedFirst(UInt160 owner, int x)
+    {
+        try
+        {
+            _ = MayThrowOrReturnFirst(x);
+            ExecutionEngine.Assert(Runtime.CheckWitness(owner));
+        }
+        catch
+        {
+            return;
+        }
+    }
+
+    public static void BypassViaEarlierThrowingHelper(UInt160 owner, int x)
+    {
+        GuardedFirst(owner, x);
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x10 }, x);
+    }
+
+    private static void GuardedSecond(UInt160 owner, int x)
+    {
+        try
+        {
+            _ = MayThrowOrReturnSecond(x);
+            ExecutionEngine.Assert(Runtime.CheckWitness(owner));
+        }
+        catch
+        {
+            return;
+        }
+    }
+
+    private static int MayThrowOrReturnSecond(int x)
+    {
+        if (x < 0)
+            throw new Exception(""bad"");
+        return x;
+    }
+
+    public static void BypassViaLaterThrowingHelper(UInt160 owner, int x)
+    {
+        GuardedSecond(owner, x);
+        Storage.Put(Storage.CurrentContext, new byte[] { 0x11 }, x);
+    }
+
+    private static int LookupAndVerify(int[] items, int idx, UInt160 owner)
+    {
+        int value = items[idx];
+        ExecutionEngine.Assert(Runtime.CheckWitness(owner));
+        return value;
+    }
+
+    public static void BypassViaEscapingPickItem(int[] items, int idx, UInt160 owner)
+    {
+        try
+        {
+            _ = LookupAndVerify(items, idx, owner);
+        }
+        catch
+        {
+            Storage.Put(Storage.CurrentContext, new byte[] { 0x12 }, 1);
+        }
+    }
+}";
+
+            var result = AnalyzeSource(source);
+
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "bypassViaEarlierThrowingHelper");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "bypassViaLaterThrowingHelper");
+            CollectionAssert.Contains(result.vulnerableMethodNames.ToArray(), "bypassViaEscapingPickItem");
+        }
+
+        [TestMethod]
+        public void Test_RawDivInsideTryIsVmFaultNotCatchableException()
+        {
+            byte[] script;
+            int catchOffset;
+            using (var sb = new ScriptBuilder())
+            {
+                // TRY catchOffset(14), 0 -> PUSH1; PUSH0; DIV; CheckWitness; ASSERT; ENDTRY +17
+                sb.Emit(OpCode.TRY, new byte[] { 14, 0 });
+                sb.EmitPush(1);
+                sb.EmitPush(0);
+                sb.Emit(OpCode.DIV);
+                sb.EmitSysCall(ApplicationEngine.System_Runtime_CheckWitness);
+                sb.Emit(OpCode.ASSERT);
+                sb.Emit(OpCode.ENDTRY, new byte[] { 17 });
+                catchOffset = sb.Length;
+                // Catch handler: DROP; Storage.Put; ENDTRY +2; RET (never reachable from OpCode.DIV fault)
+                sb.Emit(OpCode.DROP);
+                sb.EmitSysCall(ApplicationEngine.System_Storage_GetContext);
+                sb.EmitPush(new byte[] { 0x01 });
+                sb.EmitPush(1);
+                sb.EmitSysCall(ApplicationEngine.System_Storage_Put);
+                sb.Emit(OpCode.ENDTRY, new byte[] { 2 });
+                sb.Emit(OpCode.RET);
+                script = sb.ToArray();
+            }
+
+            // Confirm the exact catch offset matches the TRY operand (offset 0 + 14).
+            Assert.AreEqual(14, catchOffset);
+
+            // Confirm NeoVM itself halts in FAULT on DIV by zero instead of entering catch.
+            using (var engine = new ExecutionEngine())
+            {
+                engine.LoadScript(new Script(script));
+                Assert.AreEqual(VMState.FAULT, engine.Execute());
+            }
+
+            var result = MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(
+                CreateNefFile(script),
+                CreateManifest(Method("main", 0)));
+
+            CollectionAssert.DoesNotContain(result.vulnerableMethodNames.ToArray(), "main");
+        }
+
         private static MethodToken LifecycleToken(string method, CallFlags flags)
         {
             return new MethodToken

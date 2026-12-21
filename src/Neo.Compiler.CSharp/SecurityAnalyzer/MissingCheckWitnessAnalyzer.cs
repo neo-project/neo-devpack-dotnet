@@ -174,7 +174,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                 .Where(offset => contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(offset, out BasicBlock? block)
                     && block.branchType == BranchType.OK)
                 .ToHashSet();
-            (HashSet<int> witnessGuaranteedMethods, HashSet<int> throwingWitnessHelpers, Dictionary<int, WitnessValue> witnessPredicateMethods) =
+            (HashSet<int> witnessGuaranteedMethods, HashSet<int> throwingMethods, Dictionary<int, WitnessValue> witnessPredicateMethods) =
                 FindWitnessHelperSummaries(
                     sortedOffsets,
                     contractInBasicBlocks,
@@ -197,7 +197,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                         contractInBasicBlocks,
                         methodResults,
                         witnessGuaranteedMethods,
-                        throwingWitnessHelpers,
+                        throwingMethods,
                         witnessPredicateMethods,
                         storageWriteAddresses,
                         lifecycleCallAddresses,
@@ -236,55 +236,66 @@ namespace Neo.Compiler.SecurityAnalyzer
             return new MissingCheckWitnessVulnerability(vulnerableMethods, unauthenticatedLifecycleMethods, debugInfo);
         }
 
-        private static (HashSet<int> GuaranteedMethods, HashSet<int> ThrowingHelpers, Dictionary<int, WitnessValue> PredicateMethods) FindWitnessHelperSummaries(
+        private static (HashSet<int> GuaranteedMethods, HashSet<int> ThrowingMethods, Dictionary<int, WitnessValue> PredicateMethods) FindWitnessHelperSummaries(
             int[] sortedOffsets,
             ContractInBasicBlocks contractInBasicBlocks,
             HashSet<int> normallyReturningMethods,
             HashSet<int> checkWitnessAddresses)
         {
             HashSet<int> witnessGuaranteedMethods = new();
-            HashSet<int> throwingWitnessHelpers = new();
+            HashSet<int> throwingMethods = new();
             Dictionary<int, WitnessValue> witnessPredicateMethods = new();
             Dictionary<int, MethodAnalysisResult> noMethodResults = new();
             HashSet<int> noSinkAddresses = new();
 
-            // Start with no trusted helpers. In each iteration:
-            // 1. A method becomes witness-guaranteed if every normal return path is dominated by an
-            //    enforced witness check (ASSERT or a guarding branch).
-            // 2. Track whether a witness-guaranteed helper can exit via a catchable THROW when the
-            //    witness is absent, so callers inside a try/catch still explore their catch/finally handlers.
-            // 3. A non-guaranteed method becomes a witness predicate if every unguarded normal return
-            //    leaves a Positive or Negative witness boolean on top of the evaluation stack.
-            bool changed;
+            // Outer fixed point monotonically grows proven witness-guaranteed methods and refines
+            // witness predicates. For each outer state, the inner fixed point computes catchable
+            // exception summaries across ALL static helpers (not only witness-guaranteed helpers)
+            // so a try/catch around a throwing non-enforcing helper is never treated as unreachable.
+            bool outerChanged;
             do
             {
-                changed = false;
+                outerChanged = false;
+                throwingMethods = new HashSet<int>();
+                Dictionary<int, MethodAnalysisResult> summaryResults = new();
+                bool innerChanged;
+                do
+                {
+                    innerChanged = false;
+                    foreach (int methodStart in sortedOffsets)
+                    {
+                        MethodAnalysisResult result = AnalyzeMethod(
+                            methodStart,
+                            GetMethodEnd(methodStart, sortedOffsets),
+                            contractInBasicBlocks,
+                            noMethodResults,
+                            witnessGuaranteedMethods,
+                            throwingMethods,
+                            witnessPredicateMethods,
+                            noSinkAddresses,
+                            noSinkAddresses,
+                            checkWitnessAddresses);
+
+                        summaryResults[methodStart] = result;
+                        if (result.ThrowsWithoutWitness && throwingMethods.Add(methodStart))
+                            innerChanged = true;
+                    }
+                }
+                while (innerChanged);
+
                 foreach (int methodStart in sortedOffsets)
                 {
                     if (!normallyReturningMethods.Contains(methodStart))
                         continue;
 
-                    MethodAnalysisResult result = AnalyzeMethod(
-                        methodStart,
-                        GetMethodEnd(methodStart, sortedOffsets),
-                        contractInBasicBlocks,
-                        noMethodResults,
-                        witnessGuaranteedMethods,
-                        throwingWitnessHelpers,
-                        witnessPredicateMethods,
-                        noSinkAddresses,
-                        noSinkAddresses,
-                        checkWitnessAddresses);
-
+                    MethodAnalysisResult result = summaryResults[methodStart];
                     if (!result.ReturnsWithoutWitness)
                     {
                         if (witnessGuaranteedMethods.Add(methodStart))
                         {
                             witnessPredicateMethods.Remove(methodStart);
-                            changed = true;
+                            outerChanged = true;
                         }
-                        if (result.ThrowsWithoutWitness && throwingWitnessHelpers.Add(methodStart))
-                            changed = true;
                         continue;
                     }
 
@@ -294,18 +305,18 @@ namespace Neo.Compiler.SecurityAnalyzer
                             || existing != result.ReturnedWitnessValue)
                         {
                             witnessPredicateMethods[methodStart] = result.ReturnedWitnessValue;
-                            changed = true;
+                            outerChanged = true;
                         }
                     }
                     else if (witnessPredicateMethods.Remove(methodStart))
                     {
-                        changed = true;
+                        outerChanged = true;
                     }
                 }
             }
-            while (changed);
+            while (outerChanged);
 
-            return (witnessGuaranteedMethods, throwingWitnessHelpers, witnessPredicateMethods);
+            return (witnessGuaranteedMethods, throwingMethods, witnessPredicateMethods);
         }
 
         private static MethodAnalysisResult AnalyzeMethod(
@@ -314,7 +325,7 @@ namespace Neo.Compiler.SecurityAnalyzer
             ContractInBasicBlocks contractInBasicBlocks,
             IReadOnlyDictionary<int, MethodAnalysisResult> methodResults,
             HashSet<int> witnessGuaranteedMethods,
-            HashSet<int> throwingWitnessHelpers,
+            HashSet<int> throwingMethods,
             IReadOnlyDictionary<int, WitnessValue> witnessPredicateMethods,
             HashSet<int> storageWriteAddresses,
             HashSet<int> lifecycleCallAddresses,
@@ -367,24 +378,22 @@ namespace Neo.Compiler.SecurityAnalyzer
                     if (opCode is OpCode.CALL or OpCode.CALL_L)
                     {
                         int target = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
+                        bool calleeThrowsWithoutWitness = throwingMethods.Contains(target);
                         if (methodResults.TryGetValue(target, out MethodAnalysisResult calledMethodResult))
                         {
                             hasUnguardedStorageWrite |= calledMethodResult.HasUnguardedStorageWrite;
                             hasUnguardedLifecycleCall |= calledMethodResult.HasUnguardedLifecycleCall;
-                            if (calledMethodResult.ThrowsWithoutWitness
-                                && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
-                            {
-                                throwsWithoutWitness = true;
-                            }
+                            calleeThrowsWithoutWitness |= calledMethodResult.ThrowsWithoutWitness;
+                        }
+
+                        if (calleeThrowsWithoutWitness
+                            && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
+                        {
+                            throwsWithoutWitness = true;
                         }
 
                         if (witnessGuaranteedMethods.Contains(target))
                         {
-                            if (throwingWitnessHelpers.Contains(target)
-                                && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
-                            {
-                                throwsWithoutWitness = true;
-                            }
                             terminatedOrGuarded = true;
                             break;
                         }
@@ -399,9 +408,10 @@ namespace Neo.Compiler.SecurityAnalyzer
                         continue;
                     }
 
-                    if (activeTryFrames.Count > 0 && CanThrowCatchableException(instruction))
+                    if (CanThrowCatchableException(instruction)
+                        && !EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks))
                     {
-                        EnqueueExceptionHandlers(activeTryFrames, finallyEndPointers, contractInBasicBlocks, methodStart, methodEnd, blockStates, pendingBlocks);
+                        throwsWithoutWitness = true;
                     }
 
                     switch (opCode)
@@ -766,25 +776,14 @@ namespace Neo.Compiler.SecurityAnalyzer
 
         private static bool CanThrowCatchableException(VM.Instruction instruction)
         {
+            // Only opcodes that route errors through NeoVM's ExecuteThrow can enter a catch handler.
+            // Host CLR exceptions (e.g. DIV/MOD/CONVERT/UNPACK) trigger OnFault and halt the VM in FAULT.
             switch (instruction.OpCode)
             {
                 case OpCode.CALLT:
                 case OpCode.CALLA:
-                case OpCode.DIV:
-                case OpCode.MOD:
-                case OpCode.POW:
-                case OpCode.SQRT:
-                case OpCode.MODMUL:
-                case OpCode.MODPOW:
                 case OpCode.PICKITEM:
                 case OpCode.SETITEM:
-                case OpCode.REMOVE:
-                case OpCode.POPITEM:
-                case OpCode.SUBSTR:
-                case OpCode.LEFT:
-                case OpCode.RIGHT:
-                case OpCode.UNPACK:
-                case OpCode.CONVERT:
                     return true;
 
                 case OpCode.SYSCALL:
