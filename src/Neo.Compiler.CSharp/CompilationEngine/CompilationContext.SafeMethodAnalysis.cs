@@ -77,7 +77,7 @@ namespace Neo.Compiler
                 if (initializeEntry is not null)
                     roots.Add(initializeEntry);
 
-                if (TryFindReachableViolation(roots, WritesStorageDirectly, out MethodConvert? writer))
+                if (TryFindReachableViolation(roots, (m, _) => WritesStorageDirectly(m), out MethodConvert? writer))
                 {
                     string detail = ReferenceEquals(writer, entry)
                         ? "writes to contract storage"
@@ -172,7 +172,7 @@ namespace Neo.Compiler
             public override int GetHashCode() => HashCode.Combine(IsAny, IntConst, Targets.Count, ContainerIds.Count);
         }
 
-        private readonly record struct ActiveTryFrame(int CatchIdx, int FinallyIdx, bool IsFinally);
+        private readonly record struct ActiveTryFrame(int CatchIdx, int FinallyIdx, bool IsFinally, int EntryStackDepth);
 
         private sealed record DelegateFlowState(
             ImmutableArray<DelegateValue> Stack,
@@ -219,7 +219,10 @@ namespace Neo.Compiler
                     DelegateValue merged = DelegateValue.Empty;
                     foreach (DelegateValue v in Stack) merged = merged.UnionPayload(v);
                     foreach (DelegateValue v in other.Stack) merged = merged.UnionPayload(v);
-                    stack = [merged];
+                    int paddedLen = Math.Min(16, Math.Max(Stack.Length, other.Stack.Length));
+                    stack = paddedLen <= 0
+                        ? ImmutableArray<DelegateValue>.Empty
+                        : [.. Enumerable.Repeat(merged, paddedLen)];
                 }
 
                 ImmutableArray<ActiveTryFrame> frames = TryFrames.SequenceEqual(other.TryFrames)
@@ -297,6 +300,13 @@ namespace Neo.Compiler
             if (type is INamedTypeSymbol named)
             {
                 string fullName = named.ToDisplayString();
+                if (fullName is "System.Numerics.BigInteger"
+                    or "System.Guid" or "System.DateTime" or "System.TimeSpan"
+                    or "Neo.SmartContract.Framework.ByteString"
+                    or "Neo.SmartContract.Framework.UInt160"
+                    or "Neo.SmartContract.Framework.UInt256"
+                    or "Neo.SmartContract.Framework.ECPoint")
+                    return false;
                 if (fullName is "System.Delegate" or "System.MulticastDelegate")
                     return true;
                 visited ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
@@ -317,14 +327,22 @@ namespace Neo.Compiler
 
         private bool TryFindReachableViolation(
             IReadOnlyList<MethodConvert> roots,
-            Func<MethodConvert, bool> predicate,
+            Func<MethodConvert, IReadOnlySet<MethodConvert>, bool> predicate,
             out MethodConvert? violatingMethod)
         {
             List<MethodConvert> visitOrder = new();
             HashSet<MethodConvert> reachable = new();
+            HashSet<MethodConvert> invokedViaCallA = new();
+            Dictionary<Instruction, MethodConvert> entryByFirstIns = new();
+            foreach (MethodConvert converted in _methodsConverted)
+            {
+                if (converted.Instructions.Count > 0)
+                    entryByFirstIns.TryAdd(converted.Instructions[0], converted);
+            }
             Dictionary<int, DelegateValue> staticSlots = new();
             Dictionary<(MethodConvert Method, int InsIndex), int> containerSiteIds = new();
             Dictionary<int, DelegateValue> containerElements = new();
+            Dictionary<int, int> containerFixedArities = new();
             Dictionary<MethodConvert, Dictionary<int, DelegateValue>> argSummaries = new();
             Dictionary<MethodConvert, DelegateValue> returnSummaries = new();
 
@@ -409,6 +427,30 @@ namespace Neo.Compiler
                 return acc;
             }
 
+            void RecordContainerArity(int cid, int? exactArity)
+            {
+                if (exactArity is int arity && arity is >= 0 and <= 64)
+                {
+                    if (!containerFixedArities.TryGetValue(cid, out int prev))
+                        containerFixedArities[cid] = arity;
+                    else if (prev != arity)
+                        containerFixedArities[cid] = -1;
+                }
+                else
+                {
+                    containerFixedArities[cid] = -1;
+                }
+            }
+
+            int? TryGetContainerArity(DelegateValue container)
+            {
+                if (container.IsAny || container.ContainerIds.Count != 1)
+                    return null;
+                foreach (int cid in container.ContainerIds)
+                    return containerFixedArities.TryGetValue(cid, out int arity) && arity >= 0 ? arity : null;
+                return null;
+            }
+
             foreach (MethodConvert root in roots)
             {
                 AddReachable(root);
@@ -435,12 +477,16 @@ namespace Neo.Compiler
 
                     changed |= AnalyzeMethodDelegateFlow(
                         method,
+                        entryByFirstIns,
                         staticSlots,
                         idx => GetContainerId(method, idx),
+                        RecordContainerArity,
+                        TryGetContainerArity,
                         ReadContainerElements,
                         argSummaries.TryGetValue(method, out var seedArgs) ? seedArgs : null,
                         returnSummaries,
                         AddReachable,
+                        target => invokedViaCallA.Add(target),
                         (slot, val) => MergeSlot(staticSlots, slot, val),
                         MergeContainerElement,
                         MergeArg,
@@ -451,7 +497,7 @@ namespace Neo.Compiler
 
             foreach (MethodConvert candidate in visitOrder)
             {
-                if (predicate(candidate))
+                if (predicate(candidate, invokedViaCallA))
                 {
                     violatingMethod = candidate;
                     return true;
@@ -474,12 +520,16 @@ namespace Neo.Compiler
 
         private bool AnalyzeMethodDelegateFlow(
             MethodConvert method,
+            IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns,
             IReadOnlyDictionary<int, DelegateValue> staticSlots,
             Func<int, int> getContainerId,
+            Action<int, int?> recordContainerArity,
+            Func<DelegateValue, int?> tryGetContainerArity,
             Func<DelegateValue, DelegateValue> readContainerElements,
             IReadOnlyDictionary<int, DelegateValue>? seedArgs,
             IReadOnlyDictionary<MethodConvert, DelegateValue> returnSummaries,
             Func<MethodConvert, bool> addReachable,
+            Action<MethodConvert> recordCallATarget,
             Func<int, DelegateValue, bool> mergeStaticSlot,
             Func<int, DelegateValue, bool> mergeContainerElement,
             Func<MethodConvert, int, DelegateValue, bool> mergeArg,
@@ -530,7 +580,8 @@ namespace Neo.Compiler
                 ImmutableDictionary<int, ImmutableHashSet<int>> endTargets,
                 ImmutableHashSet<int> excFinally,
                 ImmutableDictionary<int, DelegateValue> curLocals,
-                ImmutableDictionary<int, DelegateValue> curArgs)
+                ImmutableDictionary<int, DelegateValue> curArgs,
+                IReadOnlyList<DelegateValue> curStack)
             {
                 for (int f = frames.Length - 1; f >= 0; f--)
                 {
@@ -538,21 +589,23 @@ namespace Neo.Compiler
                     if (frame.IsFinally)
                         continue;
                     var outer = frames.RemoveRange(f, frames.Length - f);
+                    int keepDepth = Math.Clamp(frame.EntryStackDepth, 0, curStack.Count);
+                    ImmutableArray<DelegateValue> prefix = keepDepth == 0
+                        ? ImmutableArray<DelegateValue>.Empty
+                        : [.. curStack.Take(keepDepth)];
                     if (frame.CatchIdx >= 0)
                     {
-                        var catchFrames = frame.FinallyIdx >= 0
-                            ? outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: false))
-                            : outer;
-                        Enqueue(frame.CatchIdx, new([DelegateValue.Empty], curLocals, curArgs, catchFrames, endTargets, excFinally));
+                        var catchFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: false, keepDepth));
+                        Enqueue(frame.CatchIdx, new(prefix.Add(DelegateValue.Empty), curLocals, curArgs, catchFrames, endTargets, excFinally));
                         return;
                     }
                     if (frame.FinallyIdx >= 0)
                     {
-                        var finFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: true));
+                        var finFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: true, keepDepth));
                         Enqueue(
                             frame.FinallyIdx,
                             new(
-                                ImmutableArray<DelegateValue>.Empty,
+                                prefix,
                                 curLocals,
                                 curArgs,
                                 finFrames,
@@ -633,7 +686,7 @@ namespace Neo.Compiler
                     => new(s, locals, args, tryFrames, finallyEndTargets, exceptionalFinallySet);
 
                 if (!tryFrames.IsEmpty && CanInstructionFault(op))
-                    PropagateToHandlers(tryFrames, finallyEndTargets, exceptionalFinallySet, locals, args);
+                    PropagateToHandlers(tryFrames, finallyEndTargets, exceptionalFinallySet, locals, args, stack);
 
                 if (TryDecodeSmallIntPush(ins, out int pushedInt))
                 {
@@ -698,25 +751,31 @@ namespace Neo.Compiler
                     DelegateValue countVal = Pop(stack);
                     if (countVal.IntConst is int count && count >= 0)
                     {
+                        recordContainerArity(cid, op == OpCode.PACKMAP ? null : count);
                         int itemCount = op == OpCode.PACKMAP ? 2 * count : count;
                         for (int k = 0; k < itemCount; k++)
                             if (mergeContainerElement(cid, Pop(stack)))
                                 globalChanged = true;
                     }
-                    else if (mergeContainerElement(cid, UnionAndClear(stack)))
+                    else
                     {
-                        globalChanged = true;
+                        recordContainerArity(cid, null);
+                        if (mergeContainerElement(cid, UnionAndClear(stack)))
+                            globalChanged = true;
                     }
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
                 else if (op is OpCode.NEWARRAY or OpCode.NEWSTRUCT or OpCode.NEWARRAY_T)
                 {
-                    Pop(stack);
-                    stack.Add(DelegateValue.FromContainer(getContainerId(idx)));
+                    int cid = getContainerId(idx);
+                    recordContainerArity(cid, Pop(stack).IntConst);
+                    stack.Add(DelegateValue.FromContainer(cid));
                 }
                 else if (op is OpCode.NEWARRAY0 or OpCode.NEWSTRUCT0 or OpCode.NEWMAP)
                 {
-                    stack.Add(DelegateValue.FromContainer(getContainerId(idx)));
+                    int cid = getContainerId(idx);
+                    recordContainerArity(cid, op == OpCode.NEWMAP ? null : 0);
+                    stack.Add(DelegateValue.FromContainer(cid));
                 }
                 else if (op is OpCode.SETITEM or OpCode.APPEND)
                 {
@@ -726,6 +785,8 @@ namespace Neo.Compiler
                     DelegateValue elem = op == OpCode.SETITEM ? val.UnionPayload(keyOrCol) : val;
                     foreach (int cid in col.ContainerIds)
                     {
+                        if (op == OpCode.APPEND)
+                            recordContainerArity(cid, null);
                         if (mergeContainerElement(cid, elem))
                             globalChanged = true;
                     }
@@ -734,12 +795,20 @@ namespace Neo.Compiler
                 {
                     if (op == OpCode.PICKITEM)
                         Pop(stack);
-                    stack.Add(readContainerElements(Pop(stack)));
+                    DelegateValue col = Pop(stack);
+                    if (op == OpCode.POPITEM)
+                    {
+                        foreach (int cid in col.ContainerIds)
+                            recordContainerArity(cid, null);
+                    }
+                    stack.Add(readContainerElements(col));
                 }
-                else if (op == OpCode.VALUES)
+                else if (op is OpCode.VALUES or OpCode.KEYS)
                 {
                     int cid = getContainerId(idx);
-                    if (mergeContainerElement(cid, readContainerElements(Pop(stack))))
+                    recordContainerArity(cid, null);
+                    DelegateValue src = Pop(stack);
+                    if (op == OpCode.VALUES && mergeContainerElement(cid, readContainerElements(src)))
                         globalChanged = true;
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
@@ -749,9 +818,20 @@ namespace Neo.Compiler
                 }
                 else if (op == OpCode.UNPACK)
                 {
-                    DelegateValue elem = readContainerElements(Pop(stack));
-                    stack.Clear();
-                    stack.Add(elem);
+                    DelegateValue col = Pop(stack);
+                    DelegateValue elem = readContainerElements(col);
+                    if (tryGetContainerArity(col) is int arity)
+                    {
+                        for (int k = 0; k < arity; k++)
+                            stack.Add(elem);
+                        stack.Add(DelegateValue.FromInt(arity));
+                    }
+                    else
+                    {
+                        for (int k = 0; k < 8; k++)
+                            stack.Add(elem);
+                        stack.Add(DelegateValue.Empty);
+                    }
                 }
                 else if (op is OpCode.CALL or OpCode.CALL_L)
                 {
@@ -789,7 +869,10 @@ namespace Neo.Compiler
 
                         if (targetVal.IsAny)
                         {
-                            ApplyTargetCall(EnumerateAllDelegateTargets(), popped, returnsValue, stack, cdeclOrder: true);
+                            var allTargets = EnumerateAllDelegateTargets().ToArray();
+                            foreach (MethodConvert t in allTargets)
+                                recordCallATarget(t);
+                            ApplyTargetCall(allTargets, popped, returnsValue, stack, cdeclOrder: true);
                             if (returnsValue)
                             {
                                 Pop(stack);
@@ -798,6 +881,8 @@ namespace Neo.Compiler
                         }
                         else if (!targetVal.Targets.IsEmpty)
                         {
+                            foreach (MethodConvert t in targetVal.Targets)
+                                recordCallATarget(t);
                             ApplyTargetCall(targetVal.Targets, popped, returnsValue, stack, cdeclOrder: true);
                         }
                         else if (returnsValue)
@@ -819,7 +904,13 @@ namespace Neo.Compiler
                             || hash == ApplicationEngine.System_Iterator_Value.Hash
                             || hash == ApplicationEngine.System_Runtime_CurrentSigners.Hash;
                         if (returnsValue)
-                            stack.Add(DelegateValue.Empty);
+                        {
+                            int cid = getContainerId(idx);
+                            recordContainerArity(cid, null);
+                            DelegateValue selfContainer = DelegateValue.FromContainer(cid);
+                            mergeContainerElement(cid, selfContainer);
+                            stack.Add(selfContainer);
+                        }
                     }
                 }
                 else if (op == OpCode.CALLT && ins.Operand is { Length: >= 2 })
@@ -831,13 +922,31 @@ namespace Neo.Compiler
                         for (int p = 0; p < token.ParametersCount; p++)
                             Pop(stack);
                         if (token.HasReturnValue)
-                            stack.Add(DelegateValue.Empty);
+                        {
+                            int cid = getContainerId(idx);
+                            recordContainerArity(cid, null);
+                            DelegateValue selfContainer = DelegateValue.FromContainer(cid);
+                            mergeContainerElement(cid, selfContainer);
+                            stack.Add(selfContainer);
+                        }
                     }
                 }
                 else if (op is OpCode.JMP or OpCode.JMP_L)
                 {
-                    if (ins.Target?.Instruction is { } targetIns && indexByIns.TryGetValue(targetIns, out int targetIdx))
-                        Enqueue(targetIdx, Snapshot([.. stack]));
+                    if (ins.Target?.Instruction is { } targetIns)
+                    {
+                        if (indexByIns.TryGetValue(targetIns, out int targetIdx))
+                        {
+                            Enqueue(targetIdx, Snapshot([.. stack]));
+                        }
+                        else if (entryByFirstIns.TryGetValue(targetIns, out MethodConvert? tailTarget))
+                        {
+                            if (addReachable(tailTarget))
+                                globalChanged = true;
+                            if (stack.Count > 0 && mergeArg(tailTarget, 0, stack[^1]))
+                                globalChanged = true;
+                        }
+                    }
                     fallThrough = false;
                 }
                 else if (op is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L)
@@ -858,7 +967,7 @@ namespace Neo.Compiler
                     int catchIdx = ins.Target?.Instruction is { } catchIns && indexByIns.TryGetValue(catchIns, out int cIdx) ? cIdx : -1;
                     int finallyIdx = ins.Target2?.Instruction is { } finallyIns && indexByIns.TryGetValue(finallyIns, out int fIdx) ? fIdx : -1;
                     if (catchIdx >= 0 || finallyIdx >= 0)
-                        tryFrames = tryFrames.Add(new ActiveTryFrame(catchIdx, finallyIdx, IsFinally: false));
+                        tryFrames = tryFrames.Add(new ActiveTryFrame(catchIdx, finallyIdx, IsFinally: false, stack.Count));
                 }
                 else if (op is OpCode.ENDTRY or OpCode.ENDTRY_L)
                 {
@@ -869,7 +978,7 @@ namespace Neo.Compiler
                         var outer = tryFrames.RemoveAt(tryFrames.Length - 1);
                         if (!ended.IsFinally && ended.FinallyIdx >= 0)
                         {
-                            var finFrames = outer.Add(new ActiveTryFrame(-1, ended.FinallyIdx, IsFinally: true));
+                            var finFrames = outer.Add(new ActiveTryFrame(-1, ended.FinallyIdx, IsFinally: true, ended.EntryStackDepth));
                             var curTargets = finallyEndTargets.TryGetValue(ended.FinallyIdx, out var set) ? set : ImmutableHashSet<int>.Empty;
                             if (endIdx >= 0)
                                 curTargets = curTargets.Add(endIdx);
@@ -903,7 +1012,7 @@ namespace Neo.Compiler
                                 Enqueue(contIdx, new([.. stack], locals, args, outer, nextEndTargets, nextExc));
                         }
                         if (exceptionalFinallySet.Contains(ended.FinallyIdx))
-                            PropagateToHandlers(outer, nextEndTargets, nextExc, locals, args);
+                            PropagateToHandlers(outer, nextEndTargets, nextExc, locals, args, stack);
                     }
                     fallThrough = false;
                 }
@@ -1005,11 +1114,28 @@ namespace Neo.Compiler
                     }
                 case OpCode.XDROP:
                     if (Pop(stack).IntConst is int dropIdx && (uint)dropIdx < (uint)stack.Count)
+                    {
                         stack.RemoveAt(stack.Count - 1 - dropIdx);
+                    }
+                    else if (stack.Count > 0)
+                    {
+                        DelegateValue acc = DelegateValue.Empty;
+                        foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
+                        stack.RemoveAt(stack.Count - 1);
+                        for (int i = 0; i < stack.Count; i++) stack[i] = acc;
+                    }
                     return true;
                 case OpCode.REVERSEN:
                     if (Pop(stack).IntConst is int revCount && revCount >= 0 && revCount <= stack.Count)
+                    {
                         stack.Reverse(stack.Count - revCount, revCount);
+                    }
+                    else if (stack.Count > 0)
+                    {
+                        DelegateValue acc = DelegateValue.Empty;
+                        foreach (DelegateValue v in stack) acc = acc.UnionPayload(v);
+                        for (int i = 0; i < stack.Count; i++) stack[i] = acc;
+                    }
                     return true;
                 default:
                     return false;
@@ -1026,7 +1152,7 @@ namespace Neo.Compiler
                 OpCode.ASSERTMSG or OpCode.REMOVE => (2, 0),
                 OpCode.MEMCPY => (5, 0),
                 OpCode.SIZE or OpCode.ISNULL or OpCode.ISTYPE or OpCode.NOT or OpCode.NZ or OpCode.INC or OpCode.DEC
-                    or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT or OpCode.KEYS
+                    or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT
                     or OpCode.NEWBUFFER => (1, 1),
                 OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.MOD or OpCode.POW
                     or OpCode.AND or OpCode.OR or OpCode.XOR or OpCode.SHL or OpCode.SHR
@@ -1203,7 +1329,7 @@ namespace Neo.Compiler
         /// pushes and the preceding flags operand is a constant without the WriteStates bit. A
         /// dynamic or otherwise unresolved flag may carry WriteStates and is therefore rejected.
         /// </remarks>
-        private bool MakesWriteCapableExternalCall(MethodConvert method)
+        private bool MakesWriteCapableExternalCall(MethodConvert method, IReadOnlySet<MethodConvert> invokedViaCallA)
         {
             IReadOnlyList<Instruction> instructions = method.Instructions;
             HashSet<Instruction>? branchTargets = null;
@@ -1228,8 +1354,9 @@ namespace Neo.Compiler
                     continue;
 
                 // The standalone extern Contract.Call stub has only the syscall. Its arguments are
-                // checked at the inline syscall or CALL/CALL_L emitted in each caller.
-                if (i == 0 && method.Symbol.IsExtern)
+                // checked at the inline syscall or CALL/CALL_L emitted in each caller, unless the
+                // extern stub itself was invoked dynamically as a delegate via CALLA.
+                if (i == 0 && method.Symbol.IsExtern && !invokedViaCallA.Contains(method))
                     continue;
                 if (i < 3)
                     return true;

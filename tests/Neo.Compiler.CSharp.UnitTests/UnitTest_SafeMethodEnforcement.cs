@@ -1453,5 +1453,84 @@ public static class SameFullyQualifiedNameSafeExternalContract
             Assert.IsTrue(manySlotsAndConstants.Success,
                 string.Join('\n', manySlotsAndConstants.Diagnostics.Select(d => d.ToString())));
         }
+
+        [TestMethod]
+        public void SafeMethod_InstanceForwardUnpackAndContractCallDelegate_Rejected()
+        {
+            var instanceFieldHook = TestHelper.CompileSingleContract(@"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class InstanceSafeContract : SmartContract
+{
+    private readonly System.Action _hook = WriteStorage;
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public int Read()
+    {
+        _hook();
+        return 1;
+    }
+}");
+            Assert.IsFalse(instanceFieldHook.Success);
+            Assert.IsTrue(instanceFieldHook.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var tupleDeconstruct = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static int Run()
+    {
+        var (writer, val) = (new System.Action(WriteStorage), 42);
+        writer();
+        return val;
+    }"));
+            Assert.IsFalse(tupleDeconstruct.Success);
+            Assert.IsTrue(tupleDeconstruct.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var contractCallMethodGroup = TestHelper.CompileSingleContract(Compile(@"
+    [Safe]
+    public static object Run(UInt160 target)
+    {
+        System.Func<UInt160, string, CallFlags, object[], object> fn = Neo.SmartContract.Framework.Services.Contract.Call;
+        return fn(target, ""mutate"", CallFlags.All, System.Array.Empty<object>());
+    }"));
+            Assert.IsFalse(contractCallMethodGroup.Success);
+            Assert.IsTrue(contractCallMethodGroup.Diagnostics.Any(d => d.Id == SafeWriteCapableCallDiagnosticId));
+
+            var pendingReturnAcrossFinallyCatch = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    private static System.Action GetWriter()
+    {
+        try { return WriteStorage; }
+        finally { try { throw new System.Exception(); } catch { } }
+    }
+
+    [Safe]
+    public static void Run() { var fn = GetWriter(); fn(); }"));
+            Assert.IsFalse(pendingReturnAcrossFinallyCatch.Success);
+            Assert.IsTrue(
+                pendingReturnAcrossFinallyCatch.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', pendingReturnAcrossFinallyCatch.Diagnostics.Select(d => d.ToString())));
+
+            var syscallArrayMutation = TestHelper.CompileSingleContract(Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Run()
+    {
+        object[] state = Runtime.GetNotifications()[0].State;
+        state[0] = (System.Action)WriteStorage;
+        var fn = (System.Action)state[0];
+        fn();
+    }"));
+            Assert.IsFalse(syscallArrayMutation.Success);
+            Assert.IsTrue(
+                syscallArrayMutation.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', syscallArrayMutation.Diagnostics.Select(d => d.ToString())));
+        }
     }
 }

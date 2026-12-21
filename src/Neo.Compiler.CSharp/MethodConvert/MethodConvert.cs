@@ -62,9 +62,7 @@ namespace Neo.Compiler
         private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
         private readonly Dictionary<Instruction, MethodConvert> _directCallTargets = new();
         private readonly Dictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> _delegateCallSignatures = new();
-        private readonly List<(INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCalls = new();
         private readonly Dictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCallInstructions = new();
-        private bool _hasExternalDelegateSource;
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
         private readonly JumpTarget _startTarget = new();
         private readonly Dictionary<ILabelSymbol, JumpTarget> _labels = new(SymbolEqualityComparer.Default);
@@ -103,11 +101,6 @@ namespace Neo.Compiler
         /// </summary>
         public IReadOnlyCollection<MethodConvert> DelegateTargets => _delegateTargets;
 
-        /// <summary>
-        /// Virtual method slots invoked via CALLA in this method.
-        /// </summary>
-        public IReadOnlyList<(INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCalls => _virtualCalls;
-
         internal CallingConvention CallingConvention => _callingConvention;
 
         /// <summary>
@@ -129,18 +122,6 @@ namespace Neo.Compiler
         /// Maps virtual-dispatch <c>CALLA</c> instructions to their receiver type, slot index, and target symbol.
         /// </summary>
         internal IReadOnlyDictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCallInstructions => _virtualCallInstructions;
-
-        /// <summary>
-        /// True when this method emits at least one CALLA instruction outside virtual dispatch.
-        /// </summary>
-        public bool HasNonVirtualCallA => _instructions.Any(i => i.OpCode == OpCode.CALLA && !_virtualCallInstructions.ContainsKey(i));
-
-        /// <summary>
-        /// True when this method loads a delegate from a non-local source (such as a static/instance
-        /// field, property, collection element, cast, or virtual/extern/indirect return value) whose
-        /// target may have been bound outside the caller's reachable subgraph.
-        /// </summary>
-        public bool HasExternalDelegateSource => _hasExternalDelegateSource;
 
         public IReadOnlyList<(ILocalSymbol Symbol, byte SlotIndex)> Variables => _variableSymbols;
         public bool IsEmpty => _instructions.Count == 0
@@ -335,8 +316,6 @@ namespace Neo.Compiler
                 clone._callees.Add(callee);
             foreach (MethodConvert delegateTarget in _delegateTargets)
                 clone._delegateTargets.Add(delegateTarget);
-            clone._virtualCalls.AddRange(_virtualCalls);
-            clone._hasExternalDelegateSource = _hasExternalDelegateSource;
             clone._variableSymbols.AddRange(_variableSymbols);
             clone.CapturedLocalSymbols.UnionWith(CapturedLocalSymbols);
             if (clone._instructions.Count > 0)
@@ -362,8 +341,6 @@ namespace Neo.Compiler
                 _callees.Add(callee);
             foreach (MethodConvert delegateTarget in source._delegateTargets)
                 _delegateTargets.Add(delegateTarget);
-            _virtualCalls.AddRange(source._virtualCalls);
-            _hasExternalDelegateSource |= source._hasExternalDelegateSource;
             _variableSymbols.AddRange(source._variableSymbols);
             CapturedLocalSymbols.UnionWith(source.CapturedLocalSymbols);
             if (_instructions.Count > 0)

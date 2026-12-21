@@ -1029,7 +1029,6 @@ internal partial class MethodConvert
     {
         foreach (MethodConvert delegateTarget in target._delegateTargets)
             _delegateTargets.Add(delegateTarget);
-        _virtualCalls.AddRange(target._virtualCalls);
         for (int i = 0; i < target._instructions.Count - 1; i++)
         {
             Instruction source = target._instructions[i];
@@ -1081,7 +1080,6 @@ internal partial class MethodConvert
             AddInstruction(OpCode.DROP);
         }
         var callInfo = (receiverType, index, symbol);
-        _virtualCalls.Add(callInfo);
         _virtualCallInstructions[AddInstruction(OpCode.CALLA)] = callInfo;
     }
 

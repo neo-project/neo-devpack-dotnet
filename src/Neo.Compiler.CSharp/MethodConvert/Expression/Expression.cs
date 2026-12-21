@@ -188,57 +188,8 @@ internal partial class MethodConvert
             && namedType.ContainingNamespace.ContainingNamespace.IsGlobalNamespace;
     }
 
-    private void RecordExternalDelegateSourceIfApplicable(SemanticModel model, ExpressionSyntax syntax)
-    {
-        if (_hasExternalDelegateSource)
-            return;
-
-        SemanticModel exprModel = model.GetModelForNode(syntax);
-        ITypeSymbol? exprType = exprModel.GetTypeInfo(syntax).Type;
-        if (exprType?.TypeKind != TypeKind.Delegate)
-            return;
-
-        switch (syntax)
-        {
-            case SimpleNameSyntax:
-            case MemberAccessExpressionSyntax:
-            case MemberBindingExpressionSyntax:
-                {
-                    ISymbol? sym = exprModel.GetSymbolInfo(syntax).Symbol;
-                    if (sym is IFieldSymbol or IPropertySymbol)
-                        _hasExternalDelegateSource = true;
-                    break;
-                }
-            case FieldExpressionSyntax:
-            case ElementAccessExpressionSyntax:
-            case ElementBindingExpressionSyntax:
-            case CastExpressionSyntax:
-                _hasExternalDelegateSource = true;
-                break;
-            case BinaryExpressionSyntax binary when binary.IsKind(SyntaxKind.AsExpression):
-                _hasExternalDelegateSource = true;
-                break;
-            case InvocationExpressionSyntax invocation:
-                {
-                    ISymbol? sym = exprModel.GetSymbolInfo(invocation).Symbol;
-                    if (sym is not IMethodSymbol method ||
-                        method.IsExtern ||
-                        method.IsVirtual ||
-                        method.IsOverride ||
-                        method.IsAbstract ||
-                        method.ContainingType?.TypeKind is TypeKind.Interface or TypeKind.Delegate)
-                    {
-                        _hasExternalDelegateSource = true;
-                    }
-                    break;
-                }
-        }
-    }
-
     private void ConvertNonConstantExpression(SemanticModel model, ExpressionSyntax syntax)
     {
-        RecordExternalDelegateSourceIfApplicable(model, syntax);
-
         switch (syntax)
         {
             case AnonymousObjectCreationExpressionSyntax expression:
