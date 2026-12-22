@@ -121,7 +121,7 @@ namespace Neo.Compiler.ControlFlow
                 CoverInstruction(addr);
         }
 
-        private readonly record struct FinallySummary(HashSet<int> EndBlocks, bool CanFault)
+        private readonly record struct FinallySummary(HashSet<int> EndBlocks, bool CanFault, bool CanReturn)
         {
             public bool CanComplete => EndBlocks.Count > 0;
         }
@@ -205,7 +205,7 @@ namespace Neo.Compiler.ControlFlow
                 {
                     if (!working.TryGetValue(entryAddr, out FinallySummary current))
                     {
-                        current = new FinallySummary(new HashSet<int>(), false);
+                        current = new FinallySummary(new HashSet<int>(), false, false);
                         working[entryAddr] = current;
                         discoveredOrder.Add(entryAddr);
                     }
@@ -216,14 +216,14 @@ namespace Neo.Compiler.ControlFlow
                     hasCycle = true;
                     return working.TryGetValue(entryAddr, out FinallySummary partial)
                         ? partial
-                        : new FinallySummary(new HashSet<int>(), false);
+                        : new FinallySummary(new HashSet<int>(), false, false);
                 }
                 if (evaluatedInPass.Contains(entryAddr))
                     return working[entryAddr];
 
                 if (!working.ContainsKey(entryAddr))
                 {
-                    working[entryAddr] = new FinallySummary(new HashSet<int>(), false);
+                    working[entryAddr] = new FinallySummary(new HashSet<int>(), false, false);
                     discoveredOrder.Add(entryAddr);
                 }
 
@@ -239,6 +239,7 @@ namespace Neo.Compiler.ControlFlow
             {
                 HashSet<int> endBlocks = new();
                 bool canFault = false;
+                bool canReturn = false;
                 Queue<(int BlockAddr, InnerTryNode? Inner)> queue = new();
                 HashSet<(int BlockAddr, InnerTryNode? Inner)> visited = new();
 
@@ -263,6 +264,7 @@ namespace Neo.Compiler.ControlFlow
                         if (node.FinallyAddr != -1)
                         {
                             FinallySummary innerFinally = GetSummary(node.FinallyAddr);
+                            canReturn |= innerFinally.CanReturn;
                             if (!innerFinally.CanComplete && !innerFinally.CanFault)
                                 return;
                         }
@@ -302,7 +304,13 @@ namespace Neo.Compiler.ControlFlow
                         continue;
                     }
 
-                    if (op is OpCode.RET or OpCode.ABORT or OpCode.ABORTMSG or OpCode.THROW)
+                    if (op == OpCode.RET)
+                    {
+                        canReturn = true;
+                        continue;
+                    }
+
+                    if (op is OpCode.ABORT or OpCode.ABORTMSG or OpCode.THROW)
                         continue;
 
                     if (op is OpCode.TRY or OpCode.TRY_L)
@@ -324,6 +332,7 @@ namespace Neo.Compiler.ControlFlow
                             if (inner.FinallyAddr != -1)
                             {
                                 FinallySummary innerFinally = GetSummary(inner.FinallyAddr);
+                                canReturn |= innerFinally.CanReturn;
                                 if (innerFinally.CanComplete)
                                     EnqueueState(endPtr, inner.Parent);
                                 if (innerFinally.CanFault)
@@ -354,7 +363,7 @@ namespace Neo.Compiler.ControlFlow
                         EnqueueState(nextBlock, inner);
                 }
 
-                return new FinallySummary(endBlocks, canFault);
+                return new FinallySummary(endBlocks, canFault, canReturn);
             }
 
             GetSummary(finallyEntryAddr);
@@ -372,7 +381,8 @@ namespace Neo.Compiler.ControlFlow
                         FinallySummary prev = working[addr];
                         FinallySummary next = EvaluateFinally(addr);
                         working[addr] = next;
-                        if (!next.EndBlocks.SetEquals(prev.EndBlocks) || next.CanFault != prev.CanFault)
+                        if (!next.EndBlocks.SetEquals(prev.EndBlocks) || next.CanFault != prev.CanFault
+                            || next.CanReturn != prev.CanReturn)
                             changed = true;
                     }
                     if (discoveredOrder.Count != prevCount)
@@ -465,6 +475,8 @@ namespace Neo.Compiler.ControlFlow
             public Stack<TryState>? PendingOuterTryStack;
             public int PendingFinallyAddr;
             public int PendingEndTryPointer;
+            public bool PendingFinallyCanReturn;
+            public bool PendingFinallyCanFault;
             public int? IsolatedFinallyAddr;
         }
 
@@ -892,8 +904,12 @@ namespace Neo.Compiler.ControlFlow
                             }
                             jumpTargets.Add(frame.PendingEndTryPointer);
                         }
-                        if (result == BranchType.THROW || summary.CanFault)
+                        // A RET in the finally bypasses the ENDTRY target. Still visit that
+                        // target for ENDFINALLY paths, but keep the direct return as an alternative.
+                        if (summary.CanReturn || result == BranchType.THROW || summary.CanFault)
                         {
+                            frame.PendingFinallyCanReturn = summary.CanReturn;
+                            frame.PendingFinallyCanFault = result == BranchType.THROW || summary.CanFault;
                             frame.Pending = PendingKind.EndTryFinallyContinuation;
                             frames.Push(new Frame
                             {
@@ -937,6 +953,11 @@ namespace Neo.Compiler.ControlFlow
                 }
                 else if (pending == PendingKind.EndTryFinallyContinuation)
                 {
+                    if (frame.PendingFinallyCanReturn)
+                        result = BranchType.OK;
+                    if (!frame.PendingFinallyCanFault)
+                        return ReturnWithAssign(frame, frame.EntranceAddr, result);
+
                     frame.PendingBranchResult = result;
                     frame.PendingExceptionCompletion = ExceptionCompletion.ReturnBest;
                     if (BeginException(frame, frames, ExceptionCompletion.ReturnBest, frame.TryStack))

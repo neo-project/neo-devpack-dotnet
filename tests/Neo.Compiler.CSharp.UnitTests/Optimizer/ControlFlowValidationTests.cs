@@ -938,6 +938,92 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
+        [DataRow(OpCode.PUSH0, VMState.HALT)]
+        [DataRow(OpCode.PUSH1, VMState.FAULT)]
+        public void ConditionalFinallyReturnPreservesCallerContinuation(OpCode condition, VMState expectedState)
+        {
+            // RET returns to the caller at 2. Only ENDFINALLY reaches ABORT at 16.
+            byte[] script =
+            [
+                (byte)OpCode.CALL, 0x05,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET,
+                (byte)OpCode.TRY, 0x0C, 0x05, // catch at 17, finally at 10
+                (byte)OpCode.ENDTRY, 0x08,
+                (byte)condition,
+                (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.JMP, 0x00 // Unused catch loops without entering the finally.
+            ];
+
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[5]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[2]);
+            Assert.AreEqual(BranchType.ABORT, coverage.coveredMap[16]);
+            Assert.IsTrue(coverage.basicBlockJump[15].Contains(16));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(expectedState, engine.Execute());
+                if (expectedState == VMState.HALT)
+                {
+                    Assert.AreEqual(1, engine.ResultStack.Count);
+                    Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+                }
+            }
+        }
+
+        [TestMethod]
+        public void NestedFinallyReturnPreservesCallerAcrossAbortingContinuation()
+        {
+            // The inner finally can return directly or resume the outer finally at 21.
+            byte[] script =
+            [
+                (byte)OpCode.CALL, 0x05,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET,
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x0E, // outer continuation at 22
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x08, // inner continuation at 21
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ABORT
+            ];
+
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[2]);
+            Assert.IsTrue(coverage.basicBlockJump[20].Contains(21));
+            Assert.IsTrue(coverage.basicBlockJump[21].Contains(22));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(VMState.HALT, engine.Execute());
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
+        [TestMethod]
         public void FinallyRetSkipsEndTryTarget()
         {
             //   0: CALL +5            (to 5)
