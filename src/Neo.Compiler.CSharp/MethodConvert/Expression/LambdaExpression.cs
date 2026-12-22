@@ -277,8 +277,16 @@ internal partial class MethodConvert
         {
             if (!_visitedMethods.Add(current.OriginalDefinition))
                 return false;
-            if (current.MethodKind == MethodKind.Constructor && CanCallFromInitializers(current.ContainingType))
-                return true;
+            if (current.MethodKind == MethodKind.Constructor)
+            {
+                if (CanCallFromInitializers(current.ContainingType))
+                    return true;
+
+                // Synthesized default constructors have no syntax for the implicit base() call.
+                if (current.IsImplicitlyDeclared && current.Parameters.IsEmpty && current.ContainingType.TypeKind == TypeKind.Class)
+                    return CanReachTarget(current.ContainingType.BaseType?.InstanceConstructors
+                        .FirstOrDefault(ctor => ctor.Parameters.IsEmpty));
+            }
             return current.DeclaringSyntaxReferences.Any(reference => CanCallMethodInSyntax(reference.GetSyntax()));
         }
 

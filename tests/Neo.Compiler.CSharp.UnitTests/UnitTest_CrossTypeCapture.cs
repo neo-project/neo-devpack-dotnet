@@ -225,6 +225,37 @@ public class UnitTest_CrossTypeCapture
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ImplicitBaseConstructorRecursionReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> current = () => n;
+                    if (n > 0) new Derived();
+                    return current();
+                }
+            }
+
+            public class Base
+            {
+                protected Base() { Contract.Run(0); }
+            }
+
+            public class Middle : Base { }
+            public class Derived : Middle { }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void IndirectDelegateTargetsReportCapture(CompilationOptions.OptimizationType optimization)
     {
         (string members, string setup, string invocation)[] cases =
