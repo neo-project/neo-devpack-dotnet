@@ -1,0 +1,895 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UnitTest_NeoIr.FormalVerification.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Compiler.IR;
+using Neo.SmartContract;
+using Neo.VM;
+using Neo.VM.Types;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using VMArray = Neo.VM.Types.Array;
+using VMBuffer = Neo.VM.Types.Buffer;
+
+namespace Neo.Compiler.CSharp.UnitTests.IR;
+
+public partial class UnitTest_NeoIr
+{
+    private static readonly BigInteger[] FormalBoundaryIntegers =
+    [
+        IrIntRange.NeoVmMin,
+        IrIntRange.NeoVmMin + 1,
+        -(BigInteger.One << 248) - 1,
+        -(BigInteger.One << 248),
+        -(BigInteger.One << 248) + 1,
+        -(BigInteger.One << 128),
+        -(BigInteger.One << 64),
+        (BigInteger)long.MinValue - 1,
+        long.MinValue,
+        (BigInteger)int.MinValue - 1,
+        int.MinValue,
+        short.MinValue - 1,
+        short.MinValue,
+        -257,
+        -256,
+        -255,
+        -129,
+        -128,
+        -127,
+        -17,
+        -16,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        15,
+        16,
+        17,
+        127,
+        128,
+        129,
+        255,
+        256,
+        257,
+        short.MaxValue,
+        short.MaxValue + 1,
+        int.MaxValue,
+        (BigInteger)int.MaxValue + 1,
+        long.MaxValue,
+        (BigInteger)long.MaxValue + 1,
+        BigInteger.One << 64,
+        BigInteger.One << 128,
+        (BigInteger.One << 248) - 1,
+        BigInteger.One << 248,
+        IrIntRange.NeoVmMax - 1,
+        IrIntRange.NeoVmMax,
+    ];
+
+    [TestMethod]
+    public void Test_FormalIntRangeLattice()
+    {
+        Random rng = new(0x4E454F49);
+
+        // 1. Verify FromMaxByteSize(0..33) exactness and tightness against Neo.VM.ExecutionEngine SIZE.
+        for (int bytes = 0; bytes <= 33; bytes++)
+        {
+            IrIntRange? maybeRange = IrIntRange.FromMaxByteSize(bytes);
+            Assert.IsTrue(maybeRange.HasValue);
+            IrIntRange maxRange = maybeRange.Value;
+            Assert.IsTrue(maxRange.Min <= maxRange.Max);
+            Assert.IsTrue(maxRange.Min >= IrIntRange.NeoVmMin);
+            Assert.IsTrue(maxRange.Max <= IrIntRange.NeoVmMax);
+
+            Assert.IsLessThanOrEqualTo(bytes, EvalVmIntegerSize(maxRange.Min), $"Min bound exceeded {bytes} bytes.");
+            Assert.IsLessThanOrEqualTo(bytes, EvalVmIntegerSize(maxRange.Max), $"Max bound exceeded {bytes} bytes.");
+
+            if (bytes < 32)
+            {
+                Assert.AreEqual(bytes + 1, EvalVmIntegerSize(maxRange.Min - 1));
+                Assert.AreEqual(bytes + 1, EvalVmIntegerSize(maxRange.Max + 1));
+            }
+            else
+            {
+                Assert.AreEqual(IrIntRange.Full, maxRange);
+            }
+        }
+        Assert.IsNull(IrIntRange.FromMaxByteSize(-1));
+
+        // 2. Verify Join, WidenJoin, Intersect, and ToByteSizeRange across boundary & random intervals.
+        List<IrIntRange> intervals = [];
+        for (int i = 0; i < FormalBoundaryIntegers.Length; i++)
+        {
+            BigInteger a = FormalBoundaryIntegers[i];
+            intervals.Add(IrIntRange.Exact(a));
+            if (i + 1 < FormalBoundaryIntegers.Length)
+                intervals.Add(new IrIntRange(a, FormalBoundaryIntegers[i + 1]));
+        }
+        for (int k = 0; k < 400; k++)
+        {
+            BigInteger x = PickRandomBoundaryOrUniform(rng);
+            BigInteger y = PickRandomBoundaryOrUniform(rng);
+            intervals.Add(x <= y ? new IrIntRange(x, y) : new IrIntRange(y, x));
+        }
+
+        foreach (IrIntRange r in intervals)
+        {
+            IrIntRange sizeRange = r.ToByteSizeRange();
+            Assert.IsTrue(sizeRange.Min >= BigInteger.Zero && sizeRange.Max <= 32);
+
+            foreach (BigInteger witness in SampleWitnesses(r, rng))
+            {
+                Assert.IsTrue(InRange(r, witness));
+                int actualSize = EvalVmIntegerSize(witness);
+                Assert.IsTrue(
+                    InRange(sizeRange, actualSize),
+                    $"Galois violation on {r}.ToByteSizeRange()={sizeRange}: witness {witness} has NeoVM SIZE={actualSize}.");
+            }
+        }
+
+        for (int trial = 0; trial < 2500; trial++)
+        {
+            IrIntRange a = intervals[rng.Next(intervals.Count)];
+            IrIntRange b = intervals[rng.Next(intervals.Count)];
+
+            IrIntRange joined = a.Join(b);
+            IrIntRange reverseJoined = b.Join(a);
+            Assert.AreEqual(joined, reverseJoined);
+            Assert.IsTrue(InRange(joined, a.Min) && InRange(joined, a.Max));
+            Assert.IsTrue(InRange(joined, b.Min) && InRange(joined, b.Max));
+
+            IrIntRange widened = a.WidenJoin(b);
+            Assert.IsTrue(widened.Min <= joined.Min && widened.Max >= joined.Max);
+            Assert.IsTrue(widened.Min >= IrIntRange.NeoVmMin && widened.Max <= IrIntRange.NeoVmMax);
+
+            IrIntRange? inter = a.Intersect(b);
+            Assert.AreEqual(inter, b.Intersect(a));
+            foreach (BigInteger w in SampleWitnesses(a, rng))
+            {
+                bool inBoth = InRange(b, w);
+                Assert.AreEqual(inBoth, inter.HasValue && InRange(inter.Value, w));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Test_FormalUnaryAndBinaryTransfers()
+    {
+        OpCode[] unaryOps =
+        [
+            OpCode.INC, OpCode.DEC, OpCode.NEGATE, OpCode.ABS, OpCode.SIGN,
+            OpCode.INVERT, OpCode.NOT, OpCode.NZ, OpCode.SQRT, OpCode.SIZE, OpCode.ISNULL,
+        ];
+
+        StackItemType[] typeTargets =
+        [
+            StackItemType.Boolean, StackItemType.Integer, StackItemType.ByteString,
+            StackItemType.Buffer, StackItemType.Array, StackItemType.Struct, StackItemType.Map,
+        ];
+
+        StackItem[] adversarialItems = BuildAdversarialStackItems();
+
+        // 1. Unary opcodes: differential check unoptimized vs OptimizeFunction across all adversarial StackItems.
+        foreach (OpCode op in unaryOps)
+        {
+            IrFunction rawFn = BuildSingleOpFunction(op, ReadOnlyMemory<byte>.Empty, arity: 1);
+            (IrFunction optFn, IrOptimizationReport rep) = IrOptimizer.OptimizeFunction(rawFn);
+            Assert.IsFalse(rep.RolledBackOnVerificationFailure, $"Rollback on unary {op}");
+            Assert.AreEqual(0, IrStackVerifier.Verify(optFn).Count);
+
+            byte[] rawScript = AssembleIrModule(new IrModule("UnaryRaw", 0, [rawFn]));
+            byte[] optScript = AssembleIrModule(new IrModule("UnaryOpt", 0, [optFn]));
+
+            foreach (StackItem item in adversarialItems)
+            {
+                AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"Unary {op}");
+            }
+        }
+
+        foreach (StackItemType targetType in typeTargets)
+        {
+            byte[] opnd = [(byte)targetType];
+            foreach (OpCode op in new[] { OpCode.ISTYPE, OpCode.CONVERT })
+            {
+                IrFunction rawFn = BuildSingleOpFunction(op, opnd, arity: 1);
+                (IrFunction optFn, IrOptimizationReport rep) = IrOptimizer.OptimizeFunction(rawFn);
+                Assert.IsFalse(rep.RolledBackOnVerificationFailure);
+                Assert.AreEqual(0, IrStackVerifier.Verify(optFn).Count);
+
+                byte[] rawScript = AssembleIrModule(new IrModule("TypeRaw", 0, [rawFn]));
+                byte[] optScript = AssembleIrModule(new IrModule("TypeOpt", 0, [optFn]));
+
+                foreach (StackItem item in adversarialItems)
+                {
+                    AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"{op} {targetType}");
+                }
+            }
+        }
+
+        // 2. Binary opcodes: differential verification across mixed StackItem types.
+        OpCode[] binaryOps =
+        [
+            OpCode.ADD, OpCode.SUB, OpCode.MUL, OpCode.DIV, OpCode.MOD,
+            OpCode.SHL, OpCode.SHR, OpCode.AND, OpCode.OR, OpCode.XOR,
+            OpCode.MIN, OpCode.MAX, OpCode.BOOLAND, OpCode.BOOLOR,
+            OpCode.EQUAL, OpCode.NOTEQUAL, OpCode.NUMEQUAL, OpCode.NUMNOTEQUAL,
+            OpCode.LT, OpCode.LE, OpCode.GT, OpCode.GE,
+            OpCode.CAT, OpCode.LEFT, OpCode.RIGHT, OpCode.PICKITEM,
+        ];
+
+        StackItem[] compactPairs = adversarialItems.Take(16).ToArray();
+        foreach (OpCode op in binaryOps)
+        {
+            IrFunction rawFn = BuildSingleOpFunction(op, ReadOnlyMemory<byte>.Empty, arity: 2);
+            (IrFunction optFn, IrOptimizationReport rep) = IrOptimizer.OptimizeFunction(rawFn);
+            Assert.IsFalse(rep.RolledBackOnVerificationFailure, $"Rollback on binary {op}");
+            Assert.AreEqual(0, IrStackVerifier.Verify(optFn).Count);
+
+            byte[] rawScript = AssembleIrModule(new IrModule("BinRaw", 0, [rawFn]));
+            byte[] optScript = AssembleIrModule(new IrModule("BinOpt", 0, [optFn]));
+
+            foreach (StackItem a in compactPairs)
+            {
+                foreach (StackItem b in compactPairs)
+                {
+                    AssertScriptsEquivalent(
+                        rawScript,
+                        optScript,
+                        [CloneTestItem(a), CloneTestItem(b)],
+                        [CloneTestItem(a), CloneTestItem(b)],
+                        $"Binary {op}");
+                }
+            }
+        }
+
+        // 3. Galois soundness of IrDataFlow abstract range transfer across narrowed intervals.
+        (BigInteger Lo, BigInteger Hi)[] rangeSeeds =
+        [
+            (IrIntRange.NeoVmMin, IrIntRange.NeoVmMin + 2),
+            (-256, -1),
+            (-5, 7),
+            (0, 0),
+            (0, 15),
+            (1, 255),
+            (0, 256),
+            (IrIntRange.NeoVmMax - 2, IrIntRange.NeoVmMax),
+        ];
+
+        OpCode[] rangeBinaryOps =
+        [
+            OpCode.ADD, OpCode.SUB, OpCode.MUL, OpCode.DIV, OpCode.MOD,
+            OpCode.AND, OpCode.OR, OpCode.XOR, OpCode.MIN, OpCode.MAX,
+            OpCode.SHL, OpCode.SHR,
+            OpCode.LT, OpCode.LE, OpCode.GT, OpCode.GE, OpCode.NUMEQUAL, OpCode.NUMNOTEQUAL, OpCode.EQUAL, OpCode.NOTEQUAL,
+        ];
+
+        foreach (OpCode op in rangeBinaryOps)
+        {
+            foreach (var r1 in rangeSeeds)
+            {
+                foreach (var r2 in rangeSeeds)
+                {
+                    IrFunction guardedFn = BuildRangeGuardedBinaryFunction(op, r1.Lo, r1.Hi, r2.Lo, r2.Hi, out IrInstruction targetIns);
+                    IrFunctionDataFlow flow = guardedFn.AnalyzeDataFlow();
+                    IReadOnlyList<IrStackValue> produced = flow.GetProducedValues(targetIns);
+                    Assert.AreEqual(1, produced.Count);
+                    IrStackValue absOut = produced[0];
+
+                    (IrFunction optFn, IrOptimizationReport rep) = IrOptimizer.OptimizeFunction(guardedFn);
+                    Assert.IsFalse(rep.RolledBackOnVerificationFailure);
+                    Assert.AreEqual(0, IrStackVerifier.Verify(optFn).Count);
+
+                    byte[] rawScript = AssembleIrModule(new IrModule("RangeRaw", 0, [guardedFn]));
+                    byte[] optScript = AssembleIrModule(new IrModule("RangeOpt", 0, [optFn]));
+
+                    BigInteger[] w1s = [r1.Lo, r1.Hi, (r1.Lo + r1.Hi) / 2];
+                    BigInteger[] w2s = [r2.Lo, r2.Hi, (r2.Lo + r2.Hi) / 2];
+
+                    foreach (BigInteger x in w1s.Distinct())
+                    {
+                        foreach (BigInteger y in w2s.Distinct())
+                        {
+                            using ExecutionEngine eng = AssertScriptsEquivalent(
+                                rawScript,
+                                optScript,
+                                [x, y],
+                                [x, y],
+                                $"RangeGuarded {op} [{r1.Lo}..{r1.Hi}] x [{r2.Lo}..{r2.Hi}] on ({x}, {y})");
+
+                            if (eng.State == VMState.HALT)
+                            {
+                                StackItem top = eng.ResultStack.Peek();
+                                AssertAbstractValueSound(absOut, top, $"{op}({x}, {y}) in [{r1.Lo}..{r1.Hi}]x[{r2.Lo}..{r2.Hi}]");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Test_FormalBranchNarrowing()
+    {
+        StackItem[] items = BuildAdversarialStackItems();
+
+        // 1. SIZE-bound branch narrowing across all 6 relational branch opcodes.
+        OpCode[] relJumps = [OpCode.JMPEQ_L, OpCode.JMPNE_L, OpCode.JMPLT_L, OpCode.JMPLE_L, OpCode.JMPGT_L, OpCode.JMPGE_L];
+        foreach (OpCode jmp in relJumps)
+        {
+            foreach (int k in new[] { 0, 1, 2, 4, 32 })
+            {
+                IrFunction fn = BuildSizeNarrowingFunction(jmp, k);
+                (IrFunction optFn, IrOptimizationReport rep) = IrOptimizer.OptimizeFunction(fn);
+                Assert.IsFalse(rep.RolledBackOnVerificationFailure);
+                Assert.AreEqual(0, IrStackVerifier.Verify(optFn).Count);
+
+                byte[] rawScript = AssembleIrModule(new IrModule("SizeNarrowRaw", 0, [fn]));
+                byte[] optScript = AssembleIrModule(new IrModule("SizeNarrowOpt", 0, [optFn]));
+
+                foreach (StackItem item in items)
+                {
+                    AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"SizeNarrow {jmp} k={k}");
+                }
+            }
+        }
+
+        // 2. ISTYPE + ISNULL + slot overwrite generation-invalidation narrowing.
+        foreach (StackItemType checkType in new[] { StackItemType.Integer, StackItemType.Boolean, StackItemType.ByteString, StackItemType.Struct, StackItemType.Buffer })
+        {
+            IrFunction fn = BuildTypeAndNullNarrowingFunction(checkType);
+            (IrFunction optFn, IrOptimizationReport rep) = IrOptimizer.OptimizeFunction(fn);
+            Assert.IsFalse(rep.RolledBackOnVerificationFailure);
+            Assert.AreEqual(0, IrStackVerifier.Verify(optFn).Count);
+
+            byte[] rawScript = AssembleIrModule(new IrModule("TypeNarrowRaw", 0, [fn]));
+            byte[] optScript = AssembleIrModule(new IrModule("TypeNarrowOpt", 0, [optFn]));
+
+            foreach (StackItem item in items)
+            {
+                AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"TypeNarrow {checkType}");
+            }
+        }
+
+        // 3. Formal verification of Roslyn-to-NeoVM IrValueKind mapping soundness (IrTypes.FromRoslynType).
+        VerifyRoslynTypeMapping();
+
+        // 4. Formal negative soundness matrix for IrStackVerifier & IrOptimizer rollback safety.
+        VerifyVerifierRejections();
+    }
+
+    private static void VerifyVerifierRejections()
+    {
+        static IrFunction MakeSingleBlockFn(
+            IReadOnlyList<IrInstruction> ins,
+            bool hasInitSlot = false,
+            int locals = 0,
+            int parms = 0,
+            int entryDepth = 0,
+            bool returnsVal = false)
+        {
+            IrBasicBlock b = new(0, 0, Math.Max(0, ins.Count - 1) * 4, ins, isEntryBlock: true);
+            return new IrFunction("NegCheck", IrFunctionKind.Ordinary, 0, hasInitSlot, locals, parms, entryDepth, returnsVal,
+                returnsVal ? ContractParameterType.Integer : ContractParameterType.Void, [b], isExported: true, abiName: "neg");
+        }
+
+        // Verify rollback protection on both IrOptimizer.Optimize(IrModule) and IrOptimizer.OptimizeFunction(IrFunction)
+        IrFunction brokenUnderflow = MakeSingleBlockFn([new(0, 0, OpCode.NOP), new(1, 2, OpCode.ADD), new(2, 4, OpCode.RET)], returnsVal: true);
+        (IrFunction rolledFn, IrOptimizationReport fnRep) = IrOptimizer.OptimizeFunction(brokenUnderflow);
+        Assert.IsTrue(fnRep.RolledBackOnVerificationFailure);
+        Assert.AreEqual(3, rolledFn.BasicBlocks[0].Instructions.Count);
+        StringAssert.Contains(fnRep.FormatSummary(), "rolled back");
+
+        IrModule brokenMod = new("BrokenMod", 0, [brokenUnderflow]);
+        (IrModule rolledMod, IrOptimizationReport modRep) = brokenMod.Optimize();
+        Assert.IsTrue(modRep.RolledBackOnVerificationFailure);
+        Assert.AreEqual(1, rolledMod.Functions.Count);
+
+        IrOptimizationReport emptyRep = default;
+        Assert.AreEqual("no changes", emptyRep.FormatSummary());
+        Assert.AreEqual("no changes, verified (0 NC5002)", emptyRep.FormatMetricsSummary(verified: true));
+        Assert.AreEqual(0.0, emptyRep.ScriptByteReductionPercent);
+
+        // Negative cases that IrStackVerifier MUST reject with >= 1 diagnostic:
+        IrFunction[] invalidFunctions =
+        [
+            // 1. ENDFINALLY outside finally handler
+            MakeSingleBlockFn([new(0, 0, OpCode.ENDFINALLY)]),
+            // 2. Malformed INITSLOT operand length
+            MakeSingleBlockFn([new(0, 0, OpCode.INITSLOT, new byte[] { 1 }), new(1, 4, OpCode.RET)], hasInitSlot: true, locals: 1),
+            // 3. INITSLOT 0, 0
+            MakeSingleBlockFn([new(0, 0, OpCode.INITSLOT, new byte[] { 0, 0 }), new(1, 4, OpCode.RET)], hasInitSlot: true),
+            // 4. Duplicate INITSLOT
+            MakeSingleBlockFn(
+            [
+                new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+                new(1, 4, OpCode.INITSLOT, new byte[] { 1, 0 }),
+                new(2, 8, OpCode.RET),
+            ], hasInitSlot: true, locals: 1),
+            // 5. Malformed LDLOC operand length (0 bytes instead of 1)
+            MakeSingleBlockFn(
+            [
+                new(0, 0, OpCode.INITSLOT, new byte[] { 8, 0 }),
+                new(1, 4, OpCode.LDLOC),
+                new(2, 8, OpCode.DROP),
+                new(3, 12, OpCode.RET),
+            ], hasInitSlot: true, locals: 8),
+            // 6. Slot accessed before INITSLOT
+            MakeSingleBlockFn(
+            [
+                new(0, 0, OpCode.LDLOC0),
+                new(1, 4, OpCode.DROP),
+                new(2, 8, OpCode.INITSLOT, new byte[] { 1, 0 }),
+                new(3, 12, OpCode.RET),
+            ], hasInitSlot: true, locals: 1),
+            // 7. Invalid StackItemType on CONVERT (Pointer is forbidden target for CONVERT)
+            MakeSingleBlockFn(
+            [
+                new(0, 0, OpCode.PUSH1),
+                new(1, 4, OpCode.CONVERT, new byte[] { (byte)StackItemType.Pointer }),
+                new(2, 8, OpCode.DROP),
+                new(3, 12, OpCode.RET),
+            ]),
+            // 8. Malformed PUSHINT32 operand length & malformed PUSHDATA1 length
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSHINT32, new byte[] { 1, 2 }), new(1, 4, OpCode.DROP), new(2, 8, OpCode.RET)]),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSHDATA1, new byte[] { 5, 1, 2 }), new(1, 4, OpCode.DROP), new(2, 8, OpCode.RET)]),
+            // 9. Negative / out-of-bounds constant index on PICK, ROLL, XDROP, REVERSEN, PACK, PACKMAP
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSH1), new(1, 4, OpCode.PUSHM1), new(2, 8, OpCode.PICK), new(3, 12, OpCode.RET)], returnsVal: true),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSH1), new(1, 4, OpCode.PUSH2), new(2, 8, OpCode.ROLL), new(3, 12, OpCode.RET)], returnsVal: true),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSH1), new(1, 4, OpCode.PUSH2), new(2, 8, OpCode.XDROP), new(3, 12, OpCode.RET)]),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSH1), new(1, 4, OpCode.PUSH3), new(2, 8, OpCode.REVERSEN), new(3, 12, OpCode.RET)], returnsVal: true),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSHM1), new(1, 4, OpCode.PACK), new(2, 8, OpCode.RET)], returnsVal: true),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSHM1), new(1, 4, OpCode.PACKMAP), new(2, 8, OpCode.RET)], returnsVal: true),
+            // 10. CALL / SYSCALL missing CallSignature
+            MakeSingleBlockFn([new(0, 0, OpCode.CALL, new byte[] { 0 }), new(1, 4, OpCode.RET)]),
+            MakeSingleBlockFn([new(0, 0, OpCode.SYSCALL, new byte[] { 1, 2, 3, 4 }), new(1, 4, OpCode.RET)]),
+            // 11. TRY with neither catch nor finally, ENDTRY with empty handler stack, and interior block terminators
+            MakeSingleBlockFn([new(0, 0, OpCode.TRY, new byte[] { 0, 0 })]),
+            MakeSingleBlockFn([new(0, 0, OpCode.ENDTRY, new byte[] { 0 })]),
+            MakeSingleBlockFn([new(0, 0, OpCode.TRY, new byte[] { 0, 0 }), new(1, 4, OpCode.RET)]),
+            MakeSingleBlockFn([new(0, 0, OpCode.PUSH1), new(1, 2, OpCode.PUSH2), new(2, 4, OpCode.RET), new(3, 6, OpCode.DROP), new(4, 8, OpCode.RET)], returnsVal: true),
+        ];
+
+        foreach (IrFunction bad in invalidFunctions)
+        {
+            IReadOnlyList<IrVerificationDiagnostic> diags = IrStackVerifier.Verify(bad);
+            Assert.IsGreaterThan(0, diags.Count, $"Expected verifier failure for:\n{IrPrinter.Print(bad)}");
+        }
+
+        // 12. RET inside a finally handler & direct jump into finally handler entry MUST be rejected!
+        IrBasicBlock t0 = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, secondaryBranchTargetOffset: 100)], isEntryBlock: true);
+        IrBasicBlock t1 = new(1, 20, 20, [new(1, 20, OpCode.JMP_L, branchTargetOffset: 100)]);
+        IrBasicBlock t2Finally = new(2, 100, 104, [new(2, 100, OpCode.RET)]);
+        t0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        t0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.TryFinally));
+        t1.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.UnconditionalBranch));
+        IrFunction badFinallyFn = new("BadFinally", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, [t0, t1, t2Finally]);
+        var badFinallyDiags = IrStackVerifier.Verify(badFinallyFn);
+        Assert.IsTrue(badFinallyDiags.Any(static d => d.Message.Contains("RET is not permitted inside a finally", StringComparison.Ordinal)));
+        Assert.IsTrue(badFinallyDiags.Any(static d => d.Message.Contains("cannot jump or fall into finally", StringComparison.Ordinal)));
+    }
+
+    private static void VerifyRoslynTypeMapping()
+    {
+        Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromRoslynType(null));
+        Assert.AreEqual(IrValueKind.Boolean, IrValueKindExtensions.FromContractParameterType(ContractParameterType.Boolean));
+        Assert.AreEqual(IrValueKind.Integer, IrValueKindExtensions.FromContractParameterType(ContractParameterType.Integer));
+        Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromContractParameterType(ContractParameterType.ByteArray));
+        Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromStackItemType(StackItemType.Any));
+        Assert.AreEqual(IrValueKind.InteropInterface, IrValueKindExtensions.FromStackItemType(StackItemType.InteropInterface));
+
+        SyntaxTree tree = CSharpSyntaxTree.ParseText("""
+            using System;
+            using System.Numerics;
+            public enum SampleEnum : byte { A = 1 }
+            public struct UserStruct { public int X; }
+            public class Holder
+            {
+                public bool FBool;
+                public sbyte FSByte;
+                public byte FByte;
+                public short FInt16;
+                public ushort FUInt16;
+                public int FInt32;
+                public uint FUInt32;
+                public long FInt64;
+                public ulong FUInt64;
+                public nint FNInt;
+                public nuint FNUInt;
+                public char FChar;
+                public SampleEnum FEnum;
+                public BigInteger FBig;
+                public (int, int) FTuple;
+                public UserStruct FStruct;
+                public int? FNullable;
+                public byte[] FBytes;
+                public string FStr;
+                public ReadOnlySpan<byte> FSpan => default;
+            }
+            """);
+
+        CSharpCompilation comp = CSharpCompilation.Create(
+            "TypeMappingCheck",
+            [tree],
+            [
+                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                MetadataReference.CreateFromFile(typeof(BigInteger).Assembly.Location),
+            ]);
+
+        INamedTypeSymbol holder = comp.GetTypeByMetadataName("Holder")!;
+        IrValueKind KindOf(string member) =>
+            IrValueKindExtensions.FromRoslynType(holder.GetMembers(member).First() switch
+            {
+                IFieldSymbol f => f.Type,
+                IPropertySymbol p => p.Type,
+                _ => null,
+            });
+
+        Assert.AreEqual(IrValueKind.Boolean, KindOf("FBool"));
+        foreach (string intField in new[] { "FSByte", "FByte", "FInt16", "FUInt16", "FInt32", "FUInt32", "FInt64", "FUInt64", "FNInt", "FNUInt", "FChar", "FEnum", "FBig" })
+            Assert.AreEqual(IrValueKind.Integer, KindOf(intField), intField);
+
+        Assert.AreEqual(IrValueKind.Struct, KindOf("FTuple"));
+        Assert.AreEqual(IrValueKind.Struct, KindOf("FStruct"));
+        // Nullable<T>, reference types, byte[], and BCL ref structs like ReadOnlySpan<byte> MUST map to Unknown!
+        Assert.AreEqual(IrValueKind.Unknown, KindOf("FNullable"));
+        Assert.AreEqual(IrValueKind.Unknown, KindOf("FBytes"));
+        Assert.AreEqual(IrValueKind.Unknown, KindOf("FStr"));
+        Assert.AreEqual(IrValueKind.Unknown, KindOf("FSpan"));
+    }
+
+    private static int EvalVmIntegerSize(BigInteger value)
+    {
+        using ScriptBuilder sb = new();
+        sb.EmitPush(value);
+        sb.Emit(OpCode.SIZE);
+        using ExecutionEngine engine = new();
+        engine.LoadScript(sb.ToArray());
+        Assert.AreEqual(VMState.HALT, engine.Execute());
+        return (int)engine.ResultStack.Pop().GetInteger();
+    }
+
+    private static BigInteger PickRandomBoundaryOrUniform(Random rng)
+    {
+        if (rng.Next(2) == 0)
+            return FormalBoundaryIntegers[rng.Next(FormalBoundaryIntegers.Length)];
+
+        int byteLen = rng.Next(1, 33);
+        byte[] buf = new byte[byteLen];
+        rng.NextBytes(buf);
+        if (byteLen == 32)
+            buf[31] &= 0x7F;
+        BigInteger val = new(buf, isUnsigned: false, isBigEndian: false);
+        return rng.Next(2) == 0 ? val : BigInteger.Max(IrIntRange.NeoVmMin, -val);
+    }
+
+    private static bool InRange(IrIntRange r, BigInteger value)
+        => value >= r.Min && value <= r.Max;
+
+    private static IEnumerable<BigInteger> SampleWitnesses(IrIntRange r, Random rng)
+    {
+        yield return r.Min;
+        yield return r.Max;
+        BigInteger mid = (r.Min + r.Max) >> 1;
+        if (InRange(r, mid))
+            yield return mid;
+        foreach (BigInteger b in new BigInteger[] { -256, -129, -128, -1, 0, 1, 127, 128, 255, 256 })
+        {
+            if (InRange(r, b))
+                yield return b;
+        }
+        if (r.Max > r.Min)
+        {
+            BigInteger span = r.Max - r.Min;
+            if (span <= 1000)
+                yield return r.Min + rng.Next((int)span + 1);
+        }
+    }
+
+    internal static StackItem[] BuildAdversarialStackItems()
+    {
+        byte[] bytes33Zeros = new byte[33];
+        byte[] bytes33NonZero = new byte[33];
+        bytes33NonZero[32] = 1;
+        byte[] bytes1025 = new byte[(int)ExecutionEngineLimits.Default.MaxComparableSize + 1];
+        bytes1025[0] = 0xAB;
+
+        Map map = new();
+        map[(ByteString)"k"] = 7;
+
+        return
+        [
+            StackItem.Null,
+            StackItem.True,
+            StackItem.False,
+            (Integer)BigInteger.Zero,
+            (Integer)BigInteger.One,
+            (Integer)BigInteger.MinusOne,
+            (Integer)127,
+            (Integer)128,
+            (Integer)(-128),
+            (Integer)256,
+            (Integer)IrIntRange.NeoVmMax,
+            (Integer)IrIntRange.NeoVmMin,
+            ByteString.Empty,
+            (ByteString)new byte[] { 0x00 },
+            (ByteString)new byte[] { 0x01, 0x02 },
+            (ByteString)bytes33Zeros,
+            (ByteString)bytes33NonZero,
+            (ByteString)bytes1025,
+            new VMBuffer(new byte[] { 0x01, 0x02 }),
+            new VMBuffer(bytes33NonZero),
+            new VMArray([1, 2]),
+            new Struct([1, 2]),
+            map,
+        ];
+    }
+
+    internal static StackItem CloneTestItem(StackItem item) => item switch
+    {
+        VMBuffer buf => new VMBuffer(buf.InnerBuffer.Span),
+        Struct st => new Struct(st.Select(CloneTestItem)),
+        VMArray arr => new VMArray(arr.Select(CloneTestItem)),
+        Map m => CloneMap(m),
+        _ => item,
+    };
+
+    private static Map CloneMap(Map src)
+    {
+        Map copy = new();
+        foreach (var kv in src)
+            copy[kv.Key] = CloneTestItem(kv.Value);
+        return copy;
+    }
+
+    private static void AssertAbstractValueSound(IrStackValue absVal, StackItem actual, string context)
+    {
+        if (absVal.Kind == IrValueKind.Null)
+        {
+            Assert.IsTrue(actual.IsNull, $"Expected Null for {context}, got {actual.Type}");
+            return;
+        }
+
+        if (absVal.Kind != IrValueKind.Unknown)
+        {
+            Assert.IsFalse(actual.IsNull, $"Expected non-null {absVal.Kind} for {context}, got Null");
+            Assert.AreEqual(absVal.Kind, IrValueKindExtensions.FromStackItemType(actual.Type), $"Kind mismatch for {context}");
+        }
+
+        if (absVal.IsKnownNonNull)
+            Assert.IsFalse(actual.IsNull, $"KnownNonNull violated for {context}");
+
+        if (absVal.BoolConstant is bool expectedBool)
+            Assert.AreEqual(expectedBool, actual.GetBoolean(), $"BoolConstant mismatch for {context}");
+
+        if (absVal.IntConstant is BigInteger expectedInt)
+            Assert.AreEqual(expectedInt, actual.GetInteger(), $"IntConstant mismatch for {context}");
+
+        if (absVal.EffectiveIntRange is IrIntRange expectedRange && absVal.Kind == IrValueKind.Integer)
+        {
+            BigInteger actualInt = actual.GetInteger();
+            Assert.IsTrue(InRange(expectedRange, actualInt), $"Range {expectedRange} violated by {actualInt} for {context}");
+        }
+
+        if (absVal.ByteStringConstant is IrByteStringConstant expectedBs)
+            Assert.IsTrue(actual.GetSpan().SequenceEqual(expectedBs.Bytes.Span), $"ByteStringConstant mismatch for {context}");
+    }
+
+    private static IrFunction BuildSingleOpFunction(OpCode op, ReadOnlyMemory<byte> operand, int arity)
+    {
+        List<IrInstruction> ins =
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 0, (byte)arity }),
+        ];
+        int idx = 1;
+        int off = 3;
+        for (int a = 0; a < arity; a++)
+        {
+            (OpCode ldOp, ReadOnlyMemory<byte> ldOpnd) = IrOpStackEffect.EncodeSlotAccess(IrSlotKind.Argument, isStore: false, (byte)a);
+            ins.Add(new IrInstruction(idx++, off, ldOp, ldOpnd));
+            off += 1 + ldOpnd.Length;
+        }
+        ins.Add(new IrInstruction(idx++, off, op, operand));
+        off += 1 + operand.Length;
+        ins.Add(new IrInstruction(idx, off, OpCode.RET));
+
+        IrBasicBlock bb0 = new(0, 0, off, ins, isEntryBlock: true);
+        return new IrFunction($"Single_{op}", IrFunctionKind.Ordinary, 0, true, 0, arity, arity, true, ContractParameterType.Any, [bb0], isExported: true, abiName: "run");
+    }
+
+    private static IrFunction BuildRangeGuardedBinaryFunction(
+        OpCode op,
+        BigInteger lo1,
+        BigInteger hi1,
+        BigInteger lo2,
+        BigInteger hi2,
+        out IrInstruction targetIns)
+    {
+        int idx = 0;
+        IrInstruction PushConst(int offset, BigInteger v)
+        {
+            Assert.IsTrue(IrOpStackEffect.TryEncodePushInteger(v, out OpCode pop, out ReadOnlyMemory<byte> popnd));
+            return new IrInstruction(idx++, offset, pop, popnd);
+        }
+
+        IrBasicBlock bb0 = new(0, 0, 16,
+        [
+            new(idx++, 0, OpCode.INITSLOT, new byte[] { 0, 2 }),
+            new(idx++, 8, OpCode.LDARG0),
+            new(idx++, 12, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Integer }),
+            new(idx++, 16, OpCode.JMPIFNOT_L, branchTargetOffset: 700),
+        ], isEntryBlock: true);
+
+        IrBasicBlock bb1 = new(1, 100, 116,
+        [
+            new(idx++, 100, OpCode.LDARG1),
+            new(idx++, 108, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Integer }),
+            new(idx++, 116, OpCode.JMPIFNOT_L, branchTargetOffset: 700),
+        ]);
+
+        IrBasicBlock bb2 = new(2, 200, 216,
+        [
+            new(idx++, 200, OpCode.LDARG0),
+            PushConst(208, lo1),
+            new(idx++, 216, OpCode.JMPLT_L, branchTargetOffset: 700),
+        ]);
+
+        IrBasicBlock bb3 = new(3, 300, 316,
+        [
+            new(idx++, 300, OpCode.LDARG0),
+            PushConst(308, hi1),
+            new(idx++, 316, OpCode.JMPGT_L, branchTargetOffset: 700),
+        ]);
+
+        IrBasicBlock bb4 = new(4, 400, 416,
+        [
+            new(idx++, 400, OpCode.LDARG1),
+            PushConst(408, lo2),
+            new(idx++, 416, OpCode.JMPLT_L, branchTargetOffset: 700),
+        ]);
+
+        IrBasicBlock bb5 = new(5, 500, 516,
+        [
+            new(idx++, 500, OpCode.LDARG1),
+            PushConst(508, hi2),
+            new(idx++, 516, OpCode.JMPGT_L, branchTargetOffset: 700),
+        ]);
+
+        targetIns = new IrInstruction(idx + 2, 616, op);
+        IrBasicBlock bb6 = new(6, 600, 624,
+        [
+            new(idx++, 600, OpCode.LDARG0),
+            new(idx++, 608, OpCode.LDARG1),
+            targetIns,
+            new(idx + 1, 624, OpCode.RET),
+        ]);
+        idx += 2;
+
+        IrBasicBlock bb7 = new(7, 700, 700,
+        [
+            new(idx, 700, OpCode.ABORT),
+        ]);
+
+        IrBasicBlock[] blocks = [bb0, bb1, bb2, bb3, bb4, bb5, bb6, bb7];
+        IrBuilder.WireBlockEdges(blocks);
+        return new IrFunction($"Guarded_{op}", IrFunctionKind.Ordinary, 0, true, 0, 2, 2, true, ContractParameterType.Any, blocks, isExported: true, abiName: "run");
+    }
+
+    private static IrFunction BuildSizeNarrowingFunction(OpCode relJmp, int sizeBound)
+    {
+        int idx = 0;
+        Assert.IsTrue(IrOpStackEffect.TryEncodePushInteger(sizeBound, out OpCode pushK, out ReadOnlyMemory<byte> pushKOpnd));
+
+        IrBasicBlock bb0 = new(0, 0, 24,
+        [
+            new(idx++, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+            new(idx++, 8, OpCode.LDARG0),
+            new(idx++, 16, OpCode.ISTYPE, new byte[] { (byte)StackItemType.Integer }),
+            new(idx++, 24, OpCode.JMPIFNOT_L, branchTargetOffset: 300),
+        ], isEntryBlock: true);
+
+        IrBasicBlock bb1 = new(1, 100, 124,
+        [
+            new(idx++, 100, OpCode.LDARG0),
+            new(idx++, 108, OpCode.SIZE),
+            new(idx++, 116, pushK, pushKOpnd),
+            new(idx++, 124, relJmp, branchTargetOffset: 200),
+        ]);
+
+        IrBasicBlock bb2 = new(2, 150, 174,
+        [
+            new(idx++, 150, OpCode.LDARG0),
+            new(idx++, 158, OpCode.PUSHINT8, new byte[] { 127 }),
+            new(idx++, 166, OpCode.GT),
+            new(idx++, 174, OpCode.RET),
+        ]);
+
+        IrBasicBlock bb3 = new(3, 200, 256,
+        [
+            new(idx++, 200, OpCode.LDARG0),
+            new(idx++, 208, OpCode.PUSHINT8, new byte[] { 127 }),
+            new(idx++, 216, OpCode.LE),
+            new(idx++, 224, OpCode.LDARG0),
+            new(idx++, 232, OpCode.PUSH0),
+            new(idx++, 240, OpCode.NUMEQUAL),
+            new(idx++, 248, OpCode.BOOLOR),
+            new(idx++, 256, OpCode.RET),
+        ]);
+
+        IrBasicBlock bb4 = new(4, 300, 308,
+        [
+            new(idx++, 300, OpCode.PUSHF),
+            new(idx, 308, OpCode.RET),
+        ]);
+
+        IrBasicBlock[] blocks = [bb0, bb1, bb2, bb3, bb4];
+        IrBuilder.WireBlockEdges(blocks);
+        return new IrFunction($"SizeNarrow_{relJmp}_{sizeBound}", IrFunctionKind.Ordinary, 0, true, 0, 1, 1, true, ContractParameterType.Boolean, blocks, isExported: true, abiName: "run");
+    }
+
+    private static IrFunction BuildTypeAndNullNarrowingFunction(StackItemType checkType)
+    {
+        int idx = 0;
+        IrBasicBlock bb0 = new(0, 0, 24,
+        [
+            new(idx++, 0, OpCode.INITSLOT, new byte[] { 1, 1 }),
+            new(idx++, 8, OpCode.LDARG0),
+            new(idx++, 16, OpCode.ISNULL),
+            new(idx++, 24, OpCode.JMPIF_L, branchTargetOffset: 300),
+        ], isEntryBlock: true);
+
+        IrBasicBlock bb1 = new(1, 100, 124,
+        [
+            new(idx++, 100, OpCode.LDARG0),
+            new(idx++, 108, OpCode.ISTYPE, new byte[] { (byte)checkType }),
+            new(idx++, 116, OpCode.NOT),
+            new(idx++, 124, OpCode.JMPIF_L, branchTargetOffset: 220),
+        ]);
+
+        IrBasicBlock bb2 = new(2, 150, 210,
+        [
+            new(idx++, 150, OpCode.LDARG0),
+            new(idx++, 158, OpCode.ISNULL),
+            new(idx++, 166, OpCode.LDARG0),
+            new(idx++, 174, OpCode.ISTYPE, new byte[] { (byte)checkType }),
+            new(idx++, 182, OpCode.BOOLOR),
+            new(idx++, 190, OpCode.PUSHNULL),
+            new(idx++, 194, OpCode.STARG0),
+            new(idx++, 198, OpCode.LDARG0),
+            new(idx++, 202, OpCode.ISNULL),
+            new(idx++, 206, OpCode.BOOLAND),
+            new(idx++, 210, OpCode.RET),
+        ]);
+
+        IrBasicBlock bb3 = new(3, 220, 236,
+        [
+            new(idx++, 220, OpCode.LDARG0),
+            new(idx++, 228, OpCode.ISNULL),
+            new(idx++, 236, OpCode.RET),
+        ]);
+
+        IrBasicBlock bb4 = new(4, 300, 324,
+        [
+            new(idx++, 300, OpCode.LDARG0),
+            new(idx++, 308, OpCode.CONVERT, new byte[] { (byte)StackItemType.Integer }),
+            new(idx++, 316, OpCode.ISNULL),
+            new(idx, 324, OpCode.RET),
+        ]);
+
+        IrBasicBlock[] blocks = [bb0, bb1, bb2, bb3, bb4];
+        IrBuilder.WireBlockEdges(blocks);
+        return new IrFunction($"TypeNullNarrow_{checkType}", IrFunctionKind.Ordinary, 0, true, 1, 1, 1, true, ContractParameterType.Boolean, blocks, isExported: true, abiName: "run");
+    }
+}

@@ -28,9 +28,17 @@ public static partial class IrStackVerifier
         bool isFinallyRelativePass,
         List<IrVerificationDiagnostic> diagnostics)
     {
-        foreach (IrInstruction instruction in block.Instructions)
+        for (int instrIndex = 0; instrIndex < block.Instructions.Count; instrIndex++)
         {
+            IrInstruction instruction = block.Instructions[instrIndex];
             OpCode op = instruction.OpCode;
+
+            if (instrIndex < block.Instructions.Count - 1 && IrOpStackEffect.SplitsBasicBlockAfter(op))
+            {
+                AddDiagnostic(diagnostics, function, block, instruction,
+                    $"Block-terminating instruction {op} cannot appear before the end of basic block bb{block.Id}.");
+                return false;
+            }
 
             if (op == OpCode.ENDFINALLY && !isFinallyRelativePass)
             {
