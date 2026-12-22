@@ -347,7 +347,10 @@ namespace Neo.Compiler
             }
         }
 
-        private bool CanCarryExternalDelegate(ITypeSymbol? type, HashSet<ITypeSymbol>? visited = null)
+        private bool CanCarryExternalDelegate(
+            ITypeSymbol? type,
+            HashSet<ITypeSymbol>? visited = null,
+            HashSet<INamedTypeSymbol>? expandedDefinitions = null)
         {
             if (type is null) return true;
             if (type.TypeKind == TypeKind.Enum) return false;
@@ -364,7 +367,7 @@ namespace Neo.Compiler
             if (type.SpecialType is SpecialType.System_Object or SpecialType.System_Array or SpecialType.System_ValueType)
                 return true;
             if (type is IArrayTypeSymbol arr)
-                return CanCarryExternalDelegate(arr.ElementType, visited);
+                return CanCarryExternalDelegate(arr.ElementType, visited, expandedDefinitions);
             if (type is INamedTypeSymbol named)
             {
                 string fullName = named.ToDisplayString();
@@ -380,41 +383,54 @@ namespace Neo.Compiler
                 visited ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
                 if (!visited.Add(named))
                     return false;
+
+                expandedDefinitions ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+                if (HasDelegateTypeArgument(named, visited, expandedDefinitions))
+                    return true;
+
+                if (!expandedDefinitions.Add(named.OriginalDefinition))
+                    return false;
+
                 for (INamedTypeSymbol? cur = named; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
                 {
-                    foreach (ITypeSymbol typeArg in cur.TypeArguments)
-                        if (CanCarryExternalDelegate(typeArg, visited))
-                            return true;
-                    for (INamedTypeSymbol? container = cur.ContainingType; container is not null; container = container.ContainingType)
-                    {
-                        foreach (ITypeSymbol typeArg in container.TypeArguments)
-                            if (CanCarryExternalDelegate(typeArg, visited))
-                                return true;
-                    }
+                    if (!SymbolEqualityComparer.Default.Equals(cur, named) &&
+                        HasDelegateTypeArgument(cur, visited, expandedDefinitions))
+                        return true;
                     foreach (ISymbol member in cur.GetMembers())
-                        if (member is IFieldSymbol { IsStatic: false } field && CanCarryExternalDelegate(field.Type, visited))
+                        if (member is IFieldSymbol { IsStatic: false } field &&
+                            CanCarryExternalDelegate(field.Type, visited, expandedDefinitions))
                             return true;
                 }
                 foreach (INamedTypeSymbol iface in named.AllInterfaces)
                 {
-                    for (INamedTypeSymbol? curIface = iface; curIface is not null; curIface = curIface.ContainingType)
-                    {
-                        foreach (ITypeSymbol typeArg in curIface.TypeArguments)
-                            if (CanCarryExternalDelegate(typeArg, visited))
-                                return true;
-                    }
+                    if (HasDelegateTypeArgument(iface, visited, expandedDefinitions))
+                        return true;
                 }
                 if (!named.IsSealed && named.TypeKind == TypeKind.Class)
                 {
                     foreach (INamedTypeSymbol candidate in GetKnownNamedTypes())
                     {
-                        if (TryResolveDerivedType(candidate, named, visited, out INamedTypeSymbol derived) &&
-                            CanCarryExternalDelegate(derived, visited))
+                        if (TryResolveDerivedType(candidate, named, out INamedTypeSymbol derived) &&
+                            CanCarryExternalDelegate(derived, visited, expandedDefinitions))
                         {
                             return true;
                         }
                     }
                 }
+            }
+            return false;
+        }
+
+        private bool HasDelegateTypeArgument(
+            INamedTypeSymbol type,
+            HashSet<ITypeSymbol> visited,
+            HashSet<INamedTypeSymbol> expandedDefinitions)
+        {
+            for (INamedTypeSymbol? cur = type; cur is not null; cur = cur.ContainingType)
+            {
+                foreach (ITypeSymbol typeArg in cur.TypeArguments)
+                    if (CanCarryExternalDelegate(typeArg, visited, expandedDefinitions))
+                        return true;
             }
             return false;
         }
@@ -430,6 +446,8 @@ namespace Neo.Compiler
             {
                 if (!acc.Add(type))
                     return;
+                if (type.IsGenericType)
+                    VisitType(type.OriginalDefinition, acc);
                 foreach (INamedTypeSymbol nested in type.GetTypeMembers())
                     VisitType(nested, acc);
             }
@@ -466,47 +484,78 @@ namespace Neo.Compiler
             return types;
         }
 
-        private static bool TryResolveDerivedType(
+        private bool TryResolveDerivedType(
             INamedTypeSymbol candidate,
             INamedTypeSymbol baseType,
-            HashSet<ITypeSymbol> visited,
             out INamedTypeSymbol derived)
         {
             derived = candidate;
             if (SymbolEqualityComparer.Default.Equals(candidate, baseType))
                 return false;
 
+            bool isOpenGeneric = candidate.IsGenericType &&
+                SymbolEqualityComparer.Default.Equals(candidate, candidate.OriginalDefinition);
+            bool isConstructedGeneric = candidate.IsGenericType && !isOpenGeneric;
+
             for (INamedTypeSymbol? cur = candidate.BaseType; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
             {
                 if (SymbolEqualityComparer.Default.Equals(cur, baseType))
                     return true;
 
-                if (candidate.IsGenericType &&
-                    SymbolEqualityComparer.Default.Equals(candidate, candidate.OriginalDefinition) &&
-                    SymbolEqualityComparer.Default.Equals(cur.OriginalDefinition, baseType.OriginalDefinition))
-                {
-                    Dictionary<ITypeParameterSymbol, ITypeSymbol> bindings = new(SymbolEqualityComparer.Default);
-                    if (!TryBindTypeArguments(cur, baseType, bindings))
-                        continue;
+                if (isConstructedGeneric ||
+                    !SymbolEqualityComparer.Default.Equals(cur.OriginalDefinition, baseType.OriginalDefinition))
+                    continue;
 
-                    if (candidate.ContainingType?.IsGenericType != true &&
-                        candidate.Arity > 0 &&
-                        !visited.Any(v => v is INamedTypeSymbol vn &&
-                            SymbolEqualityComparer.Default.Equals(vn.OriginalDefinition, candidate.OriginalDefinition)))
-                    {
-                        ITypeSymbol[] args = new ITypeSymbol[candidate.Arity];
-                        for (int i = 0; i < args.Length; i++)
-                        {
-                            ITypeParameterSymbol tp = candidate.TypeParameters[i];
-                            args[i] = bindings.TryGetValue(tp, out ITypeSymbol? bound) ? bound : tp;
-                        }
-                        derived = candidate.Construct(args);
-                    }
+                if (!isOpenGeneric)
                     return true;
+
+                Dictionary<ITypeParameterSymbol, ITypeSymbol> bindings = new(SymbolEqualityComparer.Default);
+                bool boundExact = TryBindTypeArguments(cur, baseType, bindings);
+
+                if (candidate.ContainingType?.IsGenericType != true && candidate.Arity > 0)
+                {
+                    if (!boundExact)
+                    {
+                        bindings.Clear();
+                        ITypeSymbol placeholder = _engine.Compilation!.GetSpecialType(SpecialType.System_Int32);
+                        HashSet<ITypeParameterSymbol> baseTypeParams = new(SymbolEqualityComparer.Default);
+                        CollectTypeParameters(cur, baseTypeParams);
+                        foreach (ITypeParameterSymbol tp in baseTypeParams)
+                            bindings[tp] = placeholder;
+                    }
+
+                    ITypeSymbol[] args = new ITypeSymbol[candidate.Arity];
+                    for (int i = 0; i < args.Length; i++)
+                    {
+                        ITypeParameterSymbol tp = candidate.TypeParameters[i];
+                        args[i] = bindings.TryGetValue(tp, out ITypeSymbol? bound) ? bound : tp;
+                    }
+                    derived = candidate.Construct(args);
                 }
+                return true;
             }
 
             return false;
+        }
+
+        private static void CollectTypeParameters(ITypeSymbol type, HashSet<ITypeParameterSymbol> acc)
+        {
+            if (type is ITypeParameterSymbol tp)
+            {
+                acc.Add(tp);
+                return;
+            }
+            if (type is IArrayTypeSymbol arr)
+            {
+                CollectTypeParameters(arr.ElementType, acc);
+                return;
+            }
+            if (type is INamedTypeSymbol named)
+            {
+                for (INamedTypeSymbol? cur = named; cur is not null; cur = cur.ContainingType)
+                    foreach (ITypeSymbol arg in cur.TypeArguments)
+                        CollectTypeParameters(arg, acc);
+            }
         }
 
         private static bool TryBindTypeArguments(

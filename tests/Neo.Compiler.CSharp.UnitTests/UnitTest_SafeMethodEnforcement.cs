@@ -2244,5 +2244,126 @@ public class InstanceSafeContract : SmartContract
                 safePolymorphicAndInline.Success,
                 string.Join('\n', safePolymorphicAndInline.Diagnostics.Select(d => d.ToString())));
         }
+
+        [TestMethod]
+        public void SafeMethod_ExpandingGenerics()
+        {
+            var safeExpanding = TestHelper.CompileSingleContract(Compile(@"
+    public class Node<T> { public Node<T[]>? Next; public int Value; }
+    public class A<T> { public B<T[]>? Next; }
+    public class B<T> { public A<T[]>? Next; }
+    public class Wrap<T> { public Wrap<Wrap<T>>? Next; }
+    public class Outer<T>
+    {
+        public class Inner { public Outer<T[]>.Inner? Next; }
+    }
+    public class SafeBase<T> { public SafeBase<T[]>? Next; }
+    public class SafeDerived<T> : SafeBase<T[]> { public T? Item; }
+    public struct SafePair { public SafeDerived<int>? Derived; public SafeBase<int>? Base; }
+    public class CrtpBase<T> { public T? Self; }
+    public class CrtpDerived<T> : CrtpBase<CrtpDerived<T[]>> { }
+
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static int ReadOne() => 1;
+
+    [Safe]
+    public static int Read(
+        Node<int>? node,
+        A<int>? mutual,
+        Wrap<int>? wrap,
+        Outer<int>.Inner? nested,
+        SafePair inherited,
+        CrtpDerived<int>? crtp)
+    {
+        object?[] mix = new object?[] { node, mutual, wrap, nested, inherited, crtp, (System.Func<int>)ReadOne };
+        return ((System.Func<int>)mix[6]!)() + (node is not null ? node.Value : 0);
+    }"));
+
+            Assert.IsTrue(
+                safeExpanding.Success,
+                string.Join('\n', safeExpanding.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ExpandingGenericDelegates()
+        {
+            string[] rejectedSnippets =
+            [
+                @"
+    public class Node<T> { public Node<T[]>? Next; public System.Action? Callback; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Node<int> node) => node.Callback!();",
+                @"
+    public class Node<T> { public Node<T[]>? Next; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Node<System.Action> node) => InvokeObj(node);",
+                @"
+    public class Box<T> { public T? Value; }
+    public class Pair<T1, T2> { public T1? First; public T2? Second; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Pair<Box<int>, Box<System.Action>> pair) => pair.Second!.Value!();",
+                @"
+    public class Chain<T> { public Chain<System.Action>? Secret; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Chain<int> chain) => InvokeObj(chain.Secret!);",
+                @"
+    public class Outer<T> { public class Inner { public Outer<T[]>.Inner? Next; } }
+    public struct Pair { public Outer<int>.Inner? First; public Outer<System.Action>.Inner? Second; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Pair pair) => InvokeObj(pair.Second!);",
+                @"
+    public class Node<T> { public Node<T[]>? Next; }
+    public class DerivedNode : Node<int[]> { public System.Action? Hook; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Node<int> node) => ((DerivedNode)node.Next!).Hook!();",
+                @"
+    public class Base<T> { public Base<T[]>? Next; }
+    public class Derived<T> : Base<T[]> { public System.Action? Hook; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Base<int> node) => ((Derived<int>)node.Next!).Hook!();",
+                @"
+    public class Base<T> { public Base<T[]>? Next; }
+    public class Derived<T, U> : Base<T[]> { public U? Extra; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Base<int> node) => ((Derived<int, System.Action>)node.Next!).Extra!();",
+            ];
+
+            foreach (string snippet in rejectedSnippets)
+            {
+                var result = TestHelper.CompileSingleContract(Compile(snippet));
+                Assert.IsFalse(result.Success, $"Expected NC3011 failure for:\n{snippet}");
+                Assert.IsTrue(
+                    result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                    string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+            }
+        }
     }
 }
