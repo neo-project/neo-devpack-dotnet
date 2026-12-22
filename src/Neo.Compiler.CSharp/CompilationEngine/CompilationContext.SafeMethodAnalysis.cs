@@ -49,8 +49,18 @@ namespace Neo.Compiler
         /// <c>Runtime.Notify</c> is intentionally not treated as a mutation: emitting an event does
         /// not change contract state.
         /// </remarks>
+        private HashSet<INamedTypeSymbol>? _knownNamedTypes;
+
         private IEnumerable<CompilationException> GetSafeMethodViolations()
         {
+            _knownNamedTypes = null;
+            Dictionary<Instruction, MethodConvert> entryByFirstIns = new();
+            foreach (MethodConvert converted in _methodsConverted)
+            {
+                if (converted.Instructions.Count > 0)
+                    entryByFirstIns.TryAdd(converted.Instructions[0], converted);
+            }
+
             AbiMethod? initializeAbi = null;
             foreach (AbiMethod exported in _methodsExported)
             {
@@ -77,25 +87,48 @@ namespace Neo.Compiler
                 if (initializeEntry is not null)
                     roots.Add(initializeEntry);
 
-                if (TryFindReachableViolation(roots, (m, _) => WritesStorageDirectly(m), out MethodConvert? writer))
+                (List<MethodConvert> visitOrder, HashSet<MethodConvert> invokedViaCallA) =
+                    CollectReachableMethods(roots, entryByFirstIns);
+
+                MethodConvert? writer = null;
+                foreach (MethodConvert candidate in visitOrder)
+                {
+                    if (WritesStorageDirectly(candidate))
+                    {
+                        writer = candidate;
+                        break;
+                    }
+                }
+
+                if (writer is not null)
                 {
                     string detail = ReferenceEquals(writer, entry)
                         ? "writes to contract storage"
                         : ReferenceEquals(writer, forwardEntry)
                             ? "reaches a contract-storage write through instance initialization"
-                            : $"reaches a contract-storage write through '{writer!.Symbol.Name}'";
+                            : $"reaches a contract-storage write through '{writer.Symbol.Name}'";
                     yield return new CompilationException(method.Symbol, DiagnosticId.SafeMethodStateMutation,
                         $"Method '{method.Symbol.Name}' is marked [Safe] but {detail}. " +
                         "A Safe method must not modify contract state; remove the [Safe] attribute or the state mutation.");
                 }
 
-                if (TryFindReachableViolation(roots, MakesWriteCapableExternalCall, out MethodConvert? caller))
+                MethodConvert? caller = null;
+                foreach (MethodConvert candidate in visitOrder)
+                {
+                    if (MakesWriteCapableExternalCall(candidate, invokedViaCallA))
+                    {
+                        caller = candidate;
+                        break;
+                    }
+                }
+
+                if (caller is not null)
                 {
                     string detail = ReferenceEquals(caller, entry)
                         ? "calls another contract without provably read-only call flags"
                         : ReferenceEquals(caller, forwardEntry)
                             ? "reaches an external contract call without provably read-only flags through instance initialization"
-                            : $"reaches an external contract call without provably read-only flags through '{caller!.Symbol.Name}'";
+                            : $"reaches an external contract call without provably read-only flags through '{caller.Symbol.Name}'";
                     yield return new CompilationException(method.Symbol, DiagnosticId.SafeMethodWriteCapableCall,
                         $"Method '{method.Symbol.Name}' is marked [Safe] but {detail}. " +
                         "The [Safe] flag tells wallets the method is read-only and can be invoked without a " +
@@ -314,7 +347,7 @@ namespace Neo.Compiler
             }
         }
 
-        private static bool CanCarryExternalDelegate(ITypeSymbol? type, HashSet<ITypeSymbol>? visited = null)
+        private bool CanCarryExternalDelegate(ITypeSymbol? type, HashSet<ITypeSymbol>? visited = null)
         {
             if (type is null) return true;
             if (type.TypeKind == TypeKind.Enum) return false;
@@ -328,7 +361,7 @@ namespace Neo.Compiler
                 return false;
             if (type.TypeKind is TypeKind.Delegate or TypeKind.Interface or TypeKind.TypeParameter or TypeKind.Dynamic)
                 return true;
-            if (type.SpecialType is SpecialType.System_Object)
+            if (type.SpecialType is SpecialType.System_Object or SpecialType.System_Array or SpecialType.System_ValueType)
                 return true;
             if (type is IArrayTypeSymbol arr)
                 return CanCarryExternalDelegate(arr.ElementType, visited);
@@ -347,33 +380,183 @@ namespace Neo.Compiler
                 visited ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
                 if (!visited.Add(named))
                     return false;
-                foreach (ITypeSymbol typeArg in named.TypeArguments)
-                    if (CanCarryExternalDelegate(typeArg, visited))
-                        return true;
                 for (INamedTypeSymbol? cur = named; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
                 {
+                    foreach (ITypeSymbol typeArg in cur.TypeArguments)
+                        if (CanCarryExternalDelegate(typeArg, visited))
+                            return true;
+                    for (INamedTypeSymbol? container = cur.ContainingType; container is not null; container = container.ContainingType)
+                    {
+                        foreach (ITypeSymbol typeArg in container.TypeArguments)
+                            if (CanCarryExternalDelegate(typeArg, visited))
+                                return true;
+                    }
                     foreach (ISymbol member in cur.GetMembers())
                         if (member is IFieldSymbol { IsStatic: false } field && CanCarryExternalDelegate(field.Type, visited))
                             return true;
+                }
+                foreach (INamedTypeSymbol iface in named.AllInterfaces)
+                {
+                    for (INamedTypeSymbol? curIface = iface; curIface is not null; curIface = curIface.ContainingType)
+                    {
+                        foreach (ITypeSymbol typeArg in curIface.TypeArguments)
+                            if (CanCarryExternalDelegate(typeArg, visited))
+                                return true;
+                    }
+                }
+                if (!named.IsSealed && named.TypeKind == TypeKind.Class)
+                {
+                    foreach (INamedTypeSymbol candidate in GetKnownNamedTypes())
+                    {
+                        if (TryResolveDerivedType(candidate, named, visited, out INamedTypeSymbol derived) &&
+                            CanCarryExternalDelegate(derived, visited))
+                        {
+                            return true;
+                        }
+                    }
                 }
             }
             return false;
         }
 
-        private bool TryFindReachableViolation(
+        private HashSet<INamedTypeSymbol> GetKnownNamedTypes()
+        {
+            if (_knownNamedTypes is not null)
+                return _knownNamedTypes;
+
+            HashSet<INamedTypeSymbol> types = new(SymbolEqualityComparer.Default);
+
+            static void VisitType(INamedTypeSymbol type, HashSet<INamedTypeSymbol> acc)
+            {
+                if (!acc.Add(type))
+                    return;
+                foreach (INamedTypeSymbol nested in type.GetTypeMembers())
+                    VisitType(nested, acc);
+            }
+
+            static void VisitNamespace(INamespaceSymbol ns, HashSet<INamedTypeSymbol> acc)
+            {
+                foreach (INamedTypeSymbol type in ns.GetTypeMembers())
+                    VisitType(type, acc);
+                foreach (INamespaceSymbol child in ns.GetNamespaceMembers())
+                    VisitNamespace(child, acc);
+            }
+
+            if (_engine.Compilation?.Assembly.GlobalNamespace is { } rootNs)
+                VisitNamespace(rootNs, types);
+
+            foreach (ITypeSymbol vtableType in _vtables.Keys)
+            {
+                if (vtableType is INamedTypeSymbol named)
+                    VisitType(named, types);
+            }
+
+            foreach (MethodConvert converted in _methodsConverted)
+            {
+                for (INamedTypeSymbol? ct = converted.Symbol.ContainingType; ct is not null; ct = ct.ContainingType)
+                    VisitType(ct, types);
+                foreach (var variable in converted.Variables)
+                {
+                    if (variable.Symbol.Type is INamedTypeSymbol localNamed)
+                        VisitType(localNamed, types);
+                }
+            }
+
+            _knownNamedTypes = types;
+            return types;
+        }
+
+        private static bool TryResolveDerivedType(
+            INamedTypeSymbol candidate,
+            INamedTypeSymbol baseType,
+            HashSet<ITypeSymbol> visited,
+            out INamedTypeSymbol derived)
+        {
+            derived = candidate;
+            if (SymbolEqualityComparer.Default.Equals(candidate, baseType))
+                return false;
+
+            for (INamedTypeSymbol? cur = candidate.BaseType; cur is not null && cur.SpecialType != SpecialType.System_Object; cur = cur.BaseType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(cur, baseType))
+                    return true;
+
+                if (candidate.IsGenericType &&
+                    SymbolEqualityComparer.Default.Equals(candidate, candidate.OriginalDefinition) &&
+                    SymbolEqualityComparer.Default.Equals(cur.OriginalDefinition, baseType.OriginalDefinition))
+                {
+                    Dictionary<ITypeParameterSymbol, ITypeSymbol> bindings = new(SymbolEqualityComparer.Default);
+                    if (!TryBindTypeArguments(cur, baseType, bindings))
+                        continue;
+
+                    if (candidate.ContainingType?.IsGenericType != true &&
+                        candidate.Arity > 0 &&
+                        !visited.Any(v => v is INamedTypeSymbol vn &&
+                            SymbolEqualityComparer.Default.Equals(vn.OriginalDefinition, candidate.OriginalDefinition)))
+                    {
+                        ITypeSymbol[] args = new ITypeSymbol[candidate.Arity];
+                        for (int i = 0; i < args.Length; i++)
+                        {
+                            ITypeParameterSymbol tp = candidate.TypeParameters[i];
+                            args[i] = bindings.TryGetValue(tp, out ITypeSymbol? bound) ? bound : tp;
+                        }
+                        derived = candidate.Construct(args);
+                    }
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryBindTypeArguments(
+            ITypeSymbol pattern,
+            ITypeSymbol concrete,
+            Dictionary<ITypeParameterSymbol, ITypeSymbol> bindings)
+        {
+            if (pattern is ITypeParameterSymbol tp)
+            {
+                if (bindings.TryGetValue(tp, out ITypeSymbol? existing))
+                    return SymbolEqualityComparer.Default.Equals(existing, concrete);
+                bindings[tp] = concrete;
+                return true;
+            }
+            if (pattern is IArrayTypeSymbol pArr)
+            {
+                return concrete is IArrayTypeSymbol cArr &&
+                    pArr.Rank == cArr.Rank &&
+                    TryBindTypeArguments(pArr.ElementType, cArr.ElementType, bindings);
+            }
+            if (pattern is INamedTypeSymbol pNamed)
+            {
+                if (concrete is not INamedTypeSymbol cNamed ||
+                    !SymbolEqualityComparer.Default.Equals(pNamed.OriginalDefinition, cNamed.OriginalDefinition) ||
+                    pNamed.TypeArguments.Length != cNamed.TypeArguments.Length)
+                {
+                    return false;
+                }
+                for (int i = 0; i < pNamed.TypeArguments.Length; i++)
+                {
+                    if (!TryBindTypeArguments(pNamed.TypeArguments[i], cNamed.TypeArguments[i], bindings))
+                        return false;
+                }
+                if (pNamed.ContainingType is not null)
+                {
+                    return cNamed.ContainingType is not null &&
+                        TryBindTypeArguments(pNamed.ContainingType, cNamed.ContainingType, bindings);
+                }
+                return true;
+            }
+            return SymbolEqualityComparer.Default.Equals(pattern, concrete);
+        }
+
+        private (List<MethodConvert> VisitOrder, HashSet<MethodConvert> InvokedViaCallA) CollectReachableMethods(
             IReadOnlyList<MethodConvert> roots,
-            Func<MethodConvert, IReadOnlySet<MethodConvert>, bool> predicate,
-            out MethodConvert? violatingMethod)
+            IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns)
         {
             List<MethodConvert> visitOrder = new();
             HashSet<MethodConvert> reachable = new();
             HashSet<MethodConvert> invokedViaCallA = new();
-            Dictionary<Instruction, MethodConvert> entryByFirstIns = new();
-            foreach (MethodConvert converted in _methodsConverted)
-            {
-                if (converted.Instructions.Count > 0)
-                    entryByFirstIns.TryAdd(converted.Instructions[0], converted);
-            }
             Dictionary<int, DelegateValue> staticSlots = new();
             Dictionary<(MethodConvert Method, int InsIndex), int> containerSiteIds = new();
             Dictionary<int, DelegateValue> containerElements = new();
@@ -451,9 +634,7 @@ namespace Neo.Compiler
 
             DelegateValue ReadContainerElements(DelegateValue container)
             {
-                if (container.IsAny)
-                    return DelegateValue.Any;
-                DelegateValue acc = DelegateValue.Empty;
+                DelegateValue acc = container.IsAny ? DelegateValue.Any : DelegateValue.Empty;
                 foreach (int cid in container.ContainerIds)
                 {
                     if (containerElements.TryGetValue(cid, out var elem))
@@ -530,17 +711,7 @@ namespace Neo.Compiler
             }
             while (changed);
 
-            foreach (MethodConvert candidate in visitOrder)
-            {
-                if (predicate(candidate, invokedViaCallA))
-                {
-                    violatingMethod = candidate;
-                    return true;
-                }
-            }
-
-            violatingMethod = null;
-            return false;
+            return (visitOrder, invokedViaCallA);
         }
 
         private static int GetParameterSlotCount(MethodConvert method)
@@ -931,8 +1102,15 @@ namespace Neo.Compiler
                             int cid = getContainerId(idx);
                             recordContainerArity(cid, null);
                             DelegateValue selfContainer = DelegateValue.FromContainer(cid);
-                            mergeContainerElement(cid, selfContainer);
-                            stack.Add(selfContainer);
+                            bool canCarryPointer = hash == ApplicationEngine.System_Contract_Call.Hash
+                                || hash == ApplicationEngine.System_Runtime_LoadScript.Hash
+                                || hash == ApplicationEngine.System_Runtime_GetNotifications.Hash;
+                            DelegateValue result = canCarryPointer
+                                ? DelegateValue.Any.UnionPayload(selfContainer)
+                                : selfContainer;
+                            if (mergeContainerElement(cid, result))
+                                globalChanged = true;
+                            stack.Add(result);
                         }
                     }
                 }
@@ -948,9 +1126,10 @@ namespace Neo.Compiler
                         {
                             int cid = getContainerId(idx);
                             recordContainerArity(cid, null);
-                            DelegateValue selfContainer = DelegateValue.FromContainer(cid);
-                            mergeContainerElement(cid, selfContainer);
-                            stack.Add(selfContainer);
+                            DelegateValue result = DelegateValue.Any.UnionPayload(DelegateValue.FromContainer(cid));
+                            if (mergeContainerElement(cid, result))
+                                globalChanged = true;
+                            stack.Add(result);
                         }
                     }
                 }
