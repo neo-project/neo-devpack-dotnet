@@ -2153,5 +2153,96 @@ public class InstanceSafeContract : SmartContract
                 context.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
                 string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
         }
+
+        [TestMethod]
+        public void SafeMethod_GenericAndConditionalCarriers_Enforced()
+        {
+            var openGenericDerived = TestHelper.CompileSingleContract(Compile(@"
+    public class GenericBase<T> { }
+    public class GenericDerived<T> : GenericBase<T[]> { public System.Action? Hook; }
+
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(GenericBase<int[]> box) => ((GenericDerived<int>)box).Hook!();"));
+
+            Assert.IsFalse(openGenericDerived.Success);
+            Assert.IsTrue(openGenericDerived.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var nestedGenericContainer = TestHelper.CompileSingleContract(Compile(@"
+    public class Outer<T>
+    {
+        public sealed class Inner { }
+    }
+
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Outer<System.Action>.Inner box) => InvokeObj(box);"));
+
+            Assert.IsFalse(nestedGenericContainer.Success);
+            Assert.IsTrue(nestedGenericContainer.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var genericInterfaceCarrier = TestHelper.CompileSingleContract(Compile(@"
+    public interface ICarrier<T> { }
+    public sealed class CarrierImpl : ICarrier<System.Action> { }
+
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(CarrierImpl box) => InvokeObj(box);"));
+
+            Assert.IsFalse(genericInterfaceCarrier.Success);
+            Assert.IsTrue(genericInterfaceCarrier.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var safePolymorphicAndInline = TestHelper.CompileSingleContract(Compile(@"
+    public record Rec(int Value);
+    public class SafeGenericBase<T>
+    {
+        public virtual int Compute(ref int a, ref int b) => a + b;
+        public virtual int Step() => 1;
+        public int CallImplicit() => Step();
+    }
+    public class SafeGenericDerived<T> : SafeGenericBase<T[]>
+    {
+        public T? Item;
+        public override int Compute(ref int a, ref int b) => a + b + 1;
+        public override int Step() => 2;
+    }
+
+    private static int AddOne(int x) => x + 1;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static int InlineDispatch(SafeGenericBase<int[]>? obj, System.Func<int, int>? fn, int v)
+    {
+        System.Func<int, int> local = AddOne;
+        int a = local(v);
+        int b = fn?.Invoke(a) ?? 0;
+        int c = obj?.Step() ?? 0;
+        int d = obj is null ? 0 : obj.Compute(ref a, ref a) + obj.CallImplicit();
+        return b + c + d;
+    }
+
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static int Read(SafeGenericBase<int[]>? box, int x)
+    {
+        var r1 = new Rec(x);
+        var r2 = r1 with { Value = x + 1 };
+        SafeGenericBase<int[]> inst = box ?? new SafeGenericDerived<int> { Item = r2.Value };
+        return InlineDispatch(inst, AddOne, r2.Value);
+    }"));
+
+            Assert.IsTrue(
+                safePolymorphicAndInline.Success,
+                string.Join('\n', safePolymorphicAndInline.Diagnostics.Select(d => d.ToString())));
+        }
     }
 }
