@@ -505,6 +505,318 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(173), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DeferredVTableOverrideInit(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper2
+            {
+                private static readonly int s_boot = Mark();
+                public static readonly int Seed = 40;
+                public static int Touch() => Seed + 2;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "helper2", 99);
+                    return 99;
+                }
+            }
+
+            public static class FieldPolyHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static readonly int Offset = 10;
+                public static int Touch() => Offset + 5;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "fieldPoly", 77);
+                    return 77;
+                }
+            }
+
+            public static class MethodHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Touch() => 8;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "methodHelper", 66);
+                    return 66;
+                }
+            }
+
+            public class BaseItem
+            {
+                public virtual int Value => 1;
+                public virtual int Compute() => 0;
+            }
+
+            public class MidItem : BaseItem
+            {
+                public override int Value => Helper2.Touch();
+            }
+
+            public class DerivedItem : MidItem
+            {
+                public override int Compute() => MethodHelper.Touch();
+            }
+
+            public class FieldDerivedItem : BaseItem
+            {
+                public override int Value => FieldPolyHelper.Touch();
+            }
+
+            public static class Factory
+            {
+                public static BaseItem Create() => new DerivedItem();
+                public static BaseItem CreateForField() => new FieldDerivedItem();
+            }
+
+            public class Contract : SmartContract
+            {
+                private static readonly int s_fieldValue = ReadValue(Factory.CreateForField());
+
+                private static int ReadValue(BaseItem item) => item.Value + item.Compute();
+
+                static Contract()
+                {
+                    Storage.Put(Storage.CurrentContext, "val", ReadValue(Factory.Create()));
+                }
+
+                public static BigInteger Get() =>
+                    (BigInteger)Storage.Get(Storage.CurrentContext, "val")
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "helper2")
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "methodHelper")
+                    + s_fieldValue
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "fieldPoly");
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 50 (val = 42 + 8) + 99 (helper2) + 66 (methodHelper) + 15 (s_fieldValue) + 77 (fieldPoly) = 307
+        Assert.AreEqual(new BigInteger(307), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ImplicitConversionAndCollectionInit(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Collections;
+            using System.Numerics;
+
+            public static class ConvHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Bonus => 5;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "conv", 30);
+                    return 30;
+                }
+            }
+
+            public static class CastHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Scale => 2;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "cast", 40);
+                    return 40;
+                }
+            }
+
+            public static class BagHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Step => 3;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "bag", 50);
+                    return 50;
+                }
+            }
+
+            public static class EnumHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Ping() => 1;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "foreach", 60);
+                    return 60;
+                }
+            }
+
+            public static class DisposeHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Ping() => 1;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "using", 70);
+                    return 70;
+                }
+            }
+
+            public static class RefDisposeHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Ping() => 1;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "refUsing", 90);
+                    return 90;
+                }
+            }
+
+            public static class DeconstructHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static int Ping() => 1;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "deconstruct", 80);
+                    return 80;
+                }
+            }
+
+            public class SourceAmount
+            {
+                public int Raw;
+
+                public static implicit operator TargetAmount(SourceAmount src) =>
+                    new TargetAmount { Value = src.Raw + ConvHelper.Bonus };
+
+                public static explicit operator ScaledAmount(SourceAmount src) =>
+                    new ScaledAmount { Value = src.Raw * CastHelper.Scale };
+            }
+
+            public class TargetAmount
+            {
+                public int Value;
+            }
+
+            public class ScaledAmount
+            {
+                public int Value;
+            }
+
+            public class CustomBag : IEnumerable
+            {
+                public int Total;
+
+                public void Add(TargetAmount item)
+                {
+                    Total += item.Value + BagHelper.Step;
+                }
+
+                public IEnumerator GetEnumerator() => null!;
+            }
+
+            public struct CustomPair
+            {
+                public int Left;
+                public int Right;
+
+                public void Deconstruct(out int left, out int right)
+                {
+                    left = Left + DeconstructHelper.Ping();
+                    right = Right;
+                }
+            }
+
+            public struct CustomEnumerator : IDisposable
+            {
+                public CustomPair Current => new CustomPair { Left = EnumHelper.Ping(), Right = 0 };
+                public bool MoveNext() => false;
+                public void Dispose() { }
+            }
+
+            public class CustomSequence
+            {
+                public CustomEnumerator GetEnumerator() => default;
+            }
+
+            public class BaseGuard
+            {
+                public virtual int Level => 1;
+            }
+
+            public class CustomGuard : BaseGuard, IDisposable
+            {
+                public void Dispose() => _ = DisposeHelper.Ping();
+            }
+
+            public ref struct RefGuard
+            {
+                public void Dispose() => _ = RefDisposeHelper.Ping();
+            }
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    using IDisposable guard = new CustomGuard();
+                    using var refGuard = new RefGuard();
+                    var src = new SourceAmount { Raw = 10 };
+                    TargetAmount converted = src;
+                    ScaledAmount scaled = (ScaledAmount)src;
+                    var bag = new CustomBag { new SourceAmount { Raw = 4 } };
+                    foreach (var (a, _) in new CustomSequence())
+                    {
+                    }
+                    var (left, right) = new CustomPair { Left = 6, Right = 9 };
+                    return converted.Value
+                        + scaled.Value
+                        + bag.Total
+                        + left + right
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "conv")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "cast")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "bag")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "foreach")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "using")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "refUsing")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "deconstruct");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 15 + 20 + 12 + (6 + 9) + 30 + 40 + 50 + 60 + 70 + 90 + 80 = 482
+        Assert.AreEqual(new BigInteger(482), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
