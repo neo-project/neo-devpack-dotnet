@@ -273,6 +273,59 @@ namespace Neo.Compiler.CSharp.UnitTests.SecurityAnalyzer
             Assert.IsTrue(writer.ToString().Contains("Write instruction addresses: 0"));
         }
 
+        [TestMethod]
+        public void Test_WriteInTry_InnerCatchOnRetTry()
+        {
+            using ScriptBuilder sb = new();
+            sb.Emit(OpCode.TRY, new byte[] { 16, 0 });
+            sb.Emit(OpCode.TRY, new byte[] { 7, 0 });
+            sb.Emit(OpCode.NEWMAP);
+            sb.Emit(OpCode.PUSH0);
+            sb.Emit(OpCode.PICKITEM);
+            sb.Emit(OpCode.RET);
+            sb.EmitSysCall(ApplicationEngine.System_Storage_Put);
+            sb.Emit(OpCode.THROW);
+            sb.Emit(OpCode.DROP);
+            sb.Emit(OpCode.ENDTRY, new byte[] { 2 });
+            sb.Emit(OpCode.RET);
+
+            var nef = new NefFile
+            {
+                Compiler = "test",
+                Source = "test.cs",
+                Tokens = Array.Empty<MethodToken>(),
+                Script = sb.ToArray()
+            };
+            var manifest = new Neo.SmartContract.Manifest.ContractManifest
+            {
+                Name = "TestContract",
+                Groups = Array.Empty<Neo.SmartContract.Manifest.ContractGroup>(),
+                SupportedStandards = Array.Empty<string>(),
+                Abi = new Neo.SmartContract.Manifest.ContractAbi
+                {
+                    Methods =
+                    [
+                        new Neo.SmartContract.Manifest.ContractMethodDescriptor
+                        {
+                            Name = "main",
+                            Offset = 0,
+                            Parameters = Array.Empty<Neo.SmartContract.Manifest.ContractParameterDefinition>(),
+                            ReturnType = ContractParameterType.Void,
+                            Safe = false
+                        }
+                    ],
+                    Events = Array.Empty<Neo.SmartContract.Manifest.ContractEventDescriptor>()
+                },
+                Permissions = Array.Empty<Neo.SmartContract.Manifest.ContractPermission>(),
+                Trusts = Neo.SmartContract.Manifest.WildcardContainer<Neo.SmartContract.Manifest.ContractPermissionDescriptor>.Create(),
+                Extra = null
+            };
+
+            var vuln = WriteInTryAnalyzer.AnalyzeWriteInTry(nef, manifest);
+            Assert.AreEqual(1, vuln.Vulnerabilities.Count);
+            CollectionAssert.AreEquivalent(new[] { 0 }, vuln.Vulnerabilities.Values.Single().ToArray());
+        }
+
         private static BasicBlock CreateStorageWriteBlock(int startAddress)
         {
             using ScriptBuilder sb = new();
