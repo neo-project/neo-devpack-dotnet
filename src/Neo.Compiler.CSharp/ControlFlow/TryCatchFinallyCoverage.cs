@@ -119,6 +119,45 @@ namespace Neo.Compiler.ControlFlow
             }
         }
 
+        private static bool HasCatchableThrowSource(BasicBlock block)
+        {
+            foreach (VmInstruction instruction in block.instructions)
+            {
+                if (instruction.OpCode is OpCode.PICKITEM or OpCode.SETITEM or OpCode.CALLT or OpCode.SYSCALL)
+                    return true;
+            }
+            return false;
+        }
+
+        private BranchType UnwindThrow(
+            Stack<(BasicBlock tryBlock, BasicBlock? endFinallyBlock, TryType tryType, bool continueAfterFinally)> sourceStack)
+        {
+            var tryStack = InstructionCoverage.CopyStack(sourceStack);
+            while (tryStack.Count > 0)
+            {
+                (BasicBlock prevTryBlock, _, TryType tryStateType, _) = tryStack.Pop();
+                if (tryStateType == TryType.TRY)
+                {
+                    if (allTry[prevTryBlock].catchBlock != null)
+                    {
+                        tryStack.Push((prevTryBlock, null, TryType.CATCH, true));
+                        return CoverSingleTry(allTry[prevTryBlock].catchBlock!, tryStack);
+                    }
+                    if (allTry[prevTryBlock].finallyBlock != null)
+                    {
+                        tryStack.Push((prevTryBlock, null, TryType.FINALLY, false));
+                        return CoverSingleTry(allTry[prevTryBlock].finallyBlock!, tryStack);
+                    }
+                }
+                else if (tryStateType == TryType.CATCH && allTry[prevTryBlock].finallyBlock != null)
+                {
+                    tryStack.Push((prevTryBlock, null, TryType.FINALLY, false));
+                    return CoverSingleTry(allTry[prevTryBlock].finallyBlock!, tryStack);
+                }
+            }
+            return BranchType.THROW;
+        }
+
         public BranchType CoverSingleTry(BasicBlock currentBlock,
             Stack<(BasicBlock tryBlock, BasicBlock? endFinallyBlock, TryType tryType, bool continueAfterFinally)> tryStack)
         {
@@ -145,6 +184,8 @@ namespace Neo.Compiler.ControlFlow
                 if (!context.VisitedBlocks.Add(currentBlock))
                     return currentBlock.branchType;
                 handledBlocks.Add(currentBlock);
+                if (HasCatchableThrowSource(currentBlock))
+                    UnwindThrow(tryStack);
                 VmInstruction instruction = currentBlock.instructions.Last();
                 if (instruction.OpCode == OpCode.ABORT || instruction.OpCode == OpCode.ABORTMSG)
                     return BranchType.ABORT;
@@ -192,35 +233,7 @@ namespace Neo.Compiler.ControlFlow
                         return CoverSingleTry(nestedTryBlock, tryStack);
                     }
                     if (instruction.OpCode == OpCode.THROW)
-                    {
-                        while (tryStack.Count > 0)
-                        {
-                            (BasicBlock prevTryBlock, _, TryType tryStateType, _) = tryStack.Pop();
-                            if (tryStateType == TryType.TRY)
-                            {
-                                if (allTry[prevTryBlock].catchBlock != null)
-                                {
-                                    tryStack.Push((prevTryBlock, null, TryType.CATCH, true));
-                                    return CoverSingleTry(allTry[prevTryBlock].catchBlock!, tryStack);
-                                }
-                                if (allTry[prevTryBlock].finallyBlock != null)
-                                {
-                                    var finallyStack = InstructionCoverage.CopyStack(tryStack);
-                                    finallyStack.Push((prevTryBlock, null, TryType.FINALLY, false));
-                                    if (CoverSingleTry(allTry[prevTryBlock].finallyBlock!, finallyStack) == BranchType.ABORT)
-                                        return BranchType.ABORT;
-                                }
-                            }
-                            else if (tryStateType == TryType.CATCH && allTry[prevTryBlock].finallyBlock != null)
-                            {
-                                var finallyStack = InstructionCoverage.CopyStack(tryStack);
-                                finallyStack.Push((prevTryBlock, null, TryType.FINALLY, false));
-                                if (CoverSingleTry(allTry[prevTryBlock].finallyBlock!, finallyStack) == BranchType.ABORT)
-                                    return BranchType.ABORT;
-                            }
-                        }
-                        return BranchType.THROW;
-                    }
+                        return UnwindThrow(tryStack);
                     if (instruction.OpCode == OpCode.ENDTRY || instruction.OpCode == OpCode.ENDTRY_L)
                     {
                         while (tryType == TryType.FINALLY && tryStack.Count > 0)
@@ -258,14 +271,16 @@ namespace Neo.Compiler.ControlFlow
                         if (tryType != TryType.FINALLY)
                             throw new BadScriptException("No finally stack on ENDFINALLY");
                         tryStack.Pop();  // pop the ending FINALLY
-                        if (continueAfterFinally && endFinallyBlock != null)
+                        if (continueAfterFinally)
                         {
-                            allTry[tryBlock].endingBlocks.Add(endFinallyBlock);
-                            return CoverSingleTry(endFinallyBlock, tryStack);
+                            if (endFinallyBlock != null)
+                            {
+                                allTry[tryBlock].endingBlocks.Add(endFinallyBlock);
+                                return CoverSingleTry(endFinallyBlock, tryStack);
+                            }
+                            return BranchType.OK;
                         }
-                        // For this basic block in finally, the branch type is OK
-                        // The throw is caused by previous codes
-                        return BranchType.OK;
+                        return UnwindThrow(tryStack);
                     }
                 }
                 if (unconditionalJump.Contains(instruction.OpCode))
