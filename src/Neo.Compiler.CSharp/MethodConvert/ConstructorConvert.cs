@@ -14,6 +14,7 @@ extern alias scfx;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.IO;
 using Neo.VM;
 using System;
@@ -88,6 +89,8 @@ internal partial class MethodConvert
         HashSet<INamedTypeSymbol> initializedClasses = new(SymbolEqualityComparer.Default);
         HashSet<INamedTypeSymbol> initializingClasses = new(SymbolEqualityComparer.Default);
         HashSet<IFieldSymbol> fieldsReadDuringInitialization = new(SymbolEqualityComparer.Default);
+        HashSet<IFieldSymbol> defaultInitializedFields = new(SymbolEqualityComparer.Default);
+        List<Instruction> defaultInitializers = new();
         HashSet<ISymbol> reachableVisited = new(SymbolEqualityComparer.Default);
         HashSet<ISymbol> vtableVisited = new(SymbolEqualityComparer.Default);
         HashSet<ISymbol> readFieldVisited = new(SymbolEqualityComparer.Default);
@@ -208,6 +211,7 @@ internal partial class MethodConvert
         int defaultsStart = _instructions.Count;
         foreach (IFieldSymbol field in _context.StaticFieldSymbols.Where(fieldsReadDuringInitialization.Contains).ToArray())
         {
+            if (defaultInitializedFields.Contains(field)) continue;
             if (!field.Type.IsStructArray() && field.Type.TypeKind != TypeKind.Enum
                 && field.Type.GetStackItemType() != VM.Types.StackItemType.Integer
                 && field.Type.GetStackItemType() != VM.Types.StackItemType.Boolean)
@@ -216,12 +220,11 @@ internal partial class MethodConvert
             PushDefault(field.Type);
             AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
         }
-        if (defaultsStart < _instructions.Count)
-        {
-            var defaults = _instructions[defaultsStart..];
-            _instructions.RemoveRange(defaultsStart, defaults.Count);
-            _instructions.InsertRange(0, defaults);
-        }
+        defaultInitializers.AddRange(_instructions[defaultsStart..]);
+        _instructions.RemoveRange(defaultsStart, _instructions.Count - defaultsStart);
+        // C# initializes all fields to their defaults before running explicit initializers.
+        // A later field without an initializer must not overwrite an earlier assignment.
+        _instructions.InsertRange(0, defaultInitializers);
 
         void InitializeClass(INamedTypeSymbol @class)
         {
@@ -253,11 +256,19 @@ internal partial class MethodConvert
                 foreach (IFieldSymbol field in @class.GetMembers().OfType<IFieldSymbol>())
                 {
                     if (field.IsConst || !field.IsStatic) continue;
+                    int start = _instructions.Count;
+                    bool defaultOnly = false;
                     ProcessFieldInitializer(model, field, null, () =>
                     {
                         byte index = _context.AddStaticField(field);
                         AccessSlot(OpCode.STSFLD, index);
-                    });
+                    }, () => defaultOnly = true);
+                    if (defaultOnly)
+                    {
+                        defaultInitializedFields.Add(field);
+                        defaultInitializers.AddRange(_instructions[start..]);
+                        _instructions.RemoveRange(start, _instructions.Count - start);
+                    }
                 }
             }
         }
@@ -274,7 +285,12 @@ internal partial class MethodConvert
             if (assembly is not ISourceAssemblySymbol sourceAssembly) return;
             SemanticModel semanticModel = sourceAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
 
-            foreach (SyntaxNode node in syntax.DescendantNodesAndSelf())
+            bool ShouldDescend(SyntaxNode n) =>
+                n is not AttributeListSyntax &&
+                (n is not LocalFunctionStatementSyntax || ReferenceEquals(n, syntax)) &&
+                semanticModel.GetOperation(n) is not INameOfOperation;
+
+            foreach (SyntaxNode node in syntax.DescendantNodesAndSelf(ShouldDescend))
             {
                 switch (semanticModel.GetSymbolInfo(node).Symbol)
                 {
@@ -423,7 +439,10 @@ internal partial class MethodConvert
             bool recordReadFields = true,
             bool registerVTables = true)
         {
-            if (!visitedMembers.Add(field)) return;
+            bool wantVTables = recordReadFields || registerVTables;
+            bool firstVisit = visitedMembers.Add(field);
+            bool firstVTable = wantVTables && vtableVisited.Add(field);
+            if (!firstVisit && !firstVTable) return;
             SyntaxNode? declaration = (field.AssociatedSymbol ?? field).DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
             EqualsValueClauseSyntax? initializer = declaration switch
             {
@@ -643,9 +662,14 @@ internal partial class MethodConvert
 
             if (unwrapped.Parent is AssignmentExpressionSyntax assignment && ReferenceEquals(assignment.Left, unwrapped))
             {
-                return assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)
-                    ? (false, true)
-                    : (true, true);
+                if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
+                {
+                    return assignment.Right is InitializerExpressionSyntax
+                        ? (true, false)
+                        : (false, true);
+                }
+
+                return (true, true);
             }
 
             if (unwrapped.Parent is PrefixUnaryExpressionSyntax prefix &&

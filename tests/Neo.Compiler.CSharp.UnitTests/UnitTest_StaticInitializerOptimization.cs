@@ -817,6 +817,316 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(482), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void NonEvaluatedSyntaxSkipsStaticInit(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public static class BootLog
+            {
+                public static int Mark(string key, int value)
+                {
+                    Storage.Put(Storage.CurrentContext, key, value);
+                    return value;
+                }
+            }
+
+            public static class UnrefPropHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("prop", 1);
+                public static bool Flag => true;
+            }
+
+            public static class UnrefFieldHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("field", 1);
+                public static int Value = 7;
+            }
+
+            public static class UnrefMethodHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("method", 1);
+                public static int Touch() => 1;
+            }
+
+            public class ChainLeaf
+            {
+                public int Item;
+            }
+
+            public static class UnrefChainHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("chain", 1);
+                public static ChainLeaf Box => new ChainLeaf();
+            }
+
+            [AttributeUsage(AttributeTargets.All)]
+            public class CustomMetaAttrAttribute : Attribute
+            {
+                private static readonly int s_boot = BootLog.Mark("attr", 1);
+            }
+
+            public static class UnrefLocalHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("unusedLocal", 1);
+                public static int Touch() => 9;
+            }
+
+            public static class UsedLocalHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("usedLocal", 10);
+                public static int Touch() => 5;
+            }
+
+            public static class NameConvHelper
+            {
+                private static readonly int s_boot = BootLog.Mark("nameConv", 20);
+                public static int Offset => 3;
+            }
+
+            public class NameBox
+            {
+                public int Score;
+
+                public static implicit operator NameBox(string text) =>
+                    new NameBox { Score = text.Length + NameConvHelper.Offset };
+            }
+
+            public class Contract : SmartContract
+            {
+                private static readonly string s_fieldName = nameof(UnrefFieldHelper.Value);
+
+                [CustomMetaAttr]
+                public static BigInteger Get()
+                {
+                    int UnusedLocal() => UnrefLocalHelper.Touch();
+                    int UsedLocal() => UsedLocalHelper.Touch();
+
+                    NameBox box = nameof(UnrefPropHelper.Flag);
+                    string labels = s_fieldName + nameof(UnrefMethodHelper.Touch) + nameof(UnrefChainHelper.Box.Item);
+                    _ = labels;
+
+                    BigInteger skipped =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "prop")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "field")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "method")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "chain")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "attr")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "unusedLocal");
+
+                    return skipped * 1000
+                        + box.Score
+                        + UsedLocal()
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "nameConv")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "usedLocal");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // skipped == 0; box.Score (4 + 3) + UsedLocal (5) + nameConv (20) + usedLocal (10) = 42
+        Assert.AreEqual(new BigInteger(42), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void InstanceFieldInitRescannedForStaticCtorVTable(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class WorkerHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static readonly int Seed = 40;
+                public static int Touch() => Seed + 2;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "workerHelper", 50);
+                    return 50;
+                }
+            }
+
+            public class Worker
+            {
+                public virtual int Run() => 1;
+            }
+
+            public class RealWorker : Worker
+            {
+                public override int Run() => WorkerHelper.Touch();
+            }
+
+            public class Holder
+            {
+                public Worker W = new RealWorker();
+                public int Tag = 10;
+            }
+
+            public class BaseFactory
+            {
+                public virtual Holder Create() => null!;
+            }
+
+            public class RealFactory : BaseFactory
+            {
+                public override Holder Create() => new Holder();
+            }
+
+            public class Contract : SmartContract
+            {
+                private static Holder Build(BaseFactory factory) => factory.Create();
+
+                static Contract()
+                {
+                    Storage.Put(Storage.CurrentContext, "boot", Build(new RealFactory()).W.Run());
+                }
+
+                public static BigInteger Get()
+                {
+                    var holder = new Holder();
+                    return holder.Tag
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "boot")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "workerHelper");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 10 (holder.Tag) + 42 (boot) + 50 (workerHelper) = 102
+        Assert.AreEqual(new BigInteger(102), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void NestedMemberInitializerScansGetterOnly(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Collections;
+            using System.Numerics;
+
+            public static class SubGetterHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static Inner Create() => new Inner();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "subGetter", 30);
+                    return 30;
+                }
+            }
+
+            public static class ItemsGetterHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static CustomList Create() => new CustomList();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "itemsGetter", 40);
+                    return 40;
+                }
+            }
+
+            public static class SubSetterHelper
+            {
+                private static readonly int s_boot = Mark();
+                public static void Ignore() { }
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "subSetter", 999);
+                    return 999;
+                }
+            }
+
+            public class Inner
+            {
+                public int X { get; set; }
+            }
+
+            public class CustomList : IEnumerable
+            {
+                public void Add(int item) { }
+                public IEnumerator GetEnumerator() => null!;
+            }
+
+            public class Outer
+            {
+                public Inner Sub
+                {
+                    get => SubGetterHelper.Create();
+                    set => SubSetterHelper.Ignore();
+                }
+
+                public CustomList Items
+                {
+                    get => ItemsGetterHelper.Create();
+                    set => SubSetterHelper.Ignore();
+                }
+            }
+
+            public class BaseProbe
+            {
+                public virtual int Run()
+                {
+                    _ = new Outer { Sub = { X = 1 }, Items = { 1, 2 } };
+                    return 0;
+                }
+            }
+
+            public class LiveProbe : BaseProbe
+            {
+                public override int Run() => 12;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    BaseProbe probe = new LiveProbe();
+                    return probe.Run()
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "subGetter")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "itemsGetter")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "subSetter");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 12 (probe.Run) + 30 (subGetter) + 40 (itemsGetter) + 0 (subSetter) = 82
+        Assert.AreEqual(new BigInteger(82), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

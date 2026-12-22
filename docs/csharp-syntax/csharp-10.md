@@ -21,15 +21,15 @@ public class FileScopedContract : SmartContract.Framework.SmartContract
 
 ### global_using - Global using directives
 
-Status: unsupported
+Status: supported
 Scope: file
-Notes: Global using directives are ignored by the compiler pipeline. Roslyn applies global usings at compilation time; Neo ignores the resulting metadata, so the syntax is ineffective.
+Notes: Global using directives (including `global using static` and global aliases) are resolved by Roslyn across compilation units before Neo compiles the syntax trees.
 ```csharp
 global using System;
 
 using Neo.SmartContract.Framework;
 
-public class Sample : SmartContract.Framework.SmartContract
+public class Sample : SmartContract
 {
     public static int Echo(int value) => value;
 }

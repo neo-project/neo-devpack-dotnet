@@ -29,7 +29,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Exception filters (`exception_filter`)
 
 - **C# 7 Syntax Checklist**  
-  - Local functions (`local_function`)
   - Ref returns (`ref_return`)
   - `ref` argument targeting array element (`ref_argument_array_element`)
   - `ref` argument targeting span element (`ref_argument_span_element`)
@@ -45,7 +44,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Function pointers (`function_pointer`)
 
 - **C# 10 Syntax Checklist**  
-  - Global using directives (`global_using`)
   - Extended property patterns (`extended_property_pattern`)
 
 - **C# 11 Syntax Checklist**  
