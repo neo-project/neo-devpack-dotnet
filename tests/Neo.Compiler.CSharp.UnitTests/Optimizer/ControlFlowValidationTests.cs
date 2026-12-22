@@ -1108,6 +1108,342 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             Assert.AreEqual(0, scope.endingBlocks.Count);
         }
 
+        [TestMethod]
+        [DataRow(OpCode.PUSH0, 1)]
+        [DataRow(OpCode.PUSH1, 2)]
+        public void SharedThrowingFinallyPreservesDistinctOuterCatchHandlers(OpCode condition, int expected)
+        {
+            //   0: <condition>
+            //   1: JMPIF +11          (to 12)
+            //   3: TRY +21, 0         (first outer catch = 24)
+            //   6: TRY 0, +15         (first inner finally = 21)
+            //   9: ENDTRY +2          (to 11: unreachable ABORT)
+            //  11: ABORT
+            //  12: TRY +18, 0         (second outer catch = 30)
+            //  15: TRY 0, +6          (second inner finally = 21)
+            //  18: ENDTRY +2          (to 20: unreachable ABORT)
+            //  20: ABORT
+            //  21: PUSH0              (shared throwing finally)
+            //  22: THROW
+            //  23: ABORT
+            //  24: DROP
+            //  25: PUSH1
+            //  26: ENDTRY +3          (to 29)
+            //  28: ABORT
+            //  29: RET
+            //  30: DROP
+            //  31: PUSH2
+            //  32: ENDTRY +3          (to 35)
+            //  34: ABORT
+            //  35: RET
+            //  36: ABORT
+            byte[] script =
+            [
+                (byte)condition,
+                (byte)OpCode.JMPIF, 0x0B,
+                (byte)OpCode.TRY, 0x15, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x0F,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.TRY, 0x12, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x06,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.THROW,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.ENDTRY, 0x03,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.RET,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.ENDTRY, 0x03,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.RET,
+                (byte)OpCode.ABORT
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.THROW, coverage.coveredMap[21]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[24]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[30]);
+            Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[11]);
+            Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[20]);
+
+            var handlers = new TryCatchFinallyCoverage(nef, manifest);
+            var blocks = handlers.contractInBasicBlocks.basicBlocksByStartAddr;
+            Assert.IsTrue(handlers.allTry[blocks[6]].catchBlocks.Contains(blocks[24]));
+            Assert.IsTrue(handlers.allTry[blocks[15]].catchBlocks.Contains(blocks[30]));
+            Assert.IsTrue(handlers.allTry[blocks[9]].finallyBlocks.Contains(blocks[21]));
+            Assert.IsTrue(handlers.allTry[blocks[18]].finallyBlocks.Contains(blocks[21]));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(VMState.HALT, engine.Execute());
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(new System.Numerics.BigInteger(expected), engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
+        [TestMethod]
+        [DataRow(OpCode.PUSH0, OpCode.PUSH0, 3)]
+        [DataRow(OpCode.PUSH0, OpCode.PUSH1, 1)]
+        [DataRow(OpCode.PUSH1, OpCode.PUSH0, 4)]
+        [DataRow(OpCode.PUSH1, OpCode.PUSH1, 2)]
+        public void SharedConditionalFinallyCoversOuterCatches(
+            OpCode outerBranch, OpCode normalFinally, int expected)
+        {
+            //   0: <outerBranch>
+            //   1: JMPIF +14          (to 15)
+            //   3: TRY +27, 0         (first outer catch = 30)
+            //   6: TRY 0, +18         (first inner finally = 24)
+            //   9: ENDTRY +2          (to 11)
+            //  11: PUSH1
+            //  12: ENDTRY +2          (to 14)
+            //  14: RET
+            //  15: TRY +20, 0         (second outer catch = 35)
+            //  18: TRY 0, +6          (second inner finally = 24)
+            //  21: ENDTRY +19         (to 40)
+            //  23: ABORT
+            //  24: <normalFinally>    (shared conditionally throwing finally)
+            //  25: JMPIF +4           (to 29: ENDFINALLY)
+            //  27: PUSH0
+            //  28: THROW
+            //  29: ENDFINALLY
+            //  30: DROP
+            //  31: PUSH3
+            //  32: ENDTRY +2          (to 34)
+            //  34: RET
+            //  35: DROP
+            //  36: PUSH4
+            //  37: ENDTRY +2          (to 39)
+            //  39: RET
+            //  40: PUSH2
+            //  41: ENDTRY +2          (to 43)
+            //  43: RET
+            byte[] script =
+            [
+                (byte)outerBranch,
+                (byte)OpCode.JMPIF, 0x0E,
+                (byte)OpCode.TRY, 0x1B, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x12,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET,
+                (byte)OpCode.TRY, 0x14, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x06,
+                (byte)OpCode.ENDTRY, 0x13,
+                (byte)OpCode.ABORT,
+                (byte)normalFinally,
+                (byte)OpCode.JMPIF, 0x04,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.THROW,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH3,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH4,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[24]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[11]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[30]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[35]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[40]);
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(VMState.HALT, engine.Execute());
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(new System.Numerics.BigInteger(expected), engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
+        [TestMethod]
+        public void UncoveredOuterCatchHandledInTryCatchFinallyCoverage()
+        {
+            //   0: TRY +11, 0         (outer catch = 11, unreachable because inner finally returns)
+            //   3: TRY 0, +5          (inner finally = 8)
+            //   6: ENDTRY +4          (to 10: unreachable ABORT)
+            //   8: PUSH1
+            //   9: RET
+            //  10: ABORT
+            //  11: DROP
+            //  12: ENDTRY +2          (to 14)
+            //  14: RET
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x0B, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x04,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET,
+                (byte)OpCode.ABORT,
+                (byte)OpCode.DROP,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[0]);
+            Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[10]);
+            Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[11]);
+
+            var handlers = new TryCatchFinallyCoverage(nef, manifest);
+            var blocks = handlers.contractInBasicBlocks.basicBlocksByStartAddr;
+            var outerTry = handlers.allTry[blocks[3]];
+            Assert.IsNull(outerTry.catchBlock);
+            Assert.AreEqual(0, outerTry.catchBlocks.Count);
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(VMState.HALT, engine.Execute());
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(System.Numerics.BigInteger.One, engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
+        [TestMethod]
+        public void InnerTryRetInFinallySkipsOuterEndTryTarget()
+        {
+            //   0: CALL +5            (to 5)
+            //   2: DROP
+            //   3: PUSH2
+            //   4: RET
+            //   5: TRY 0, +5          (outer finally = 10)
+            //   8: ENDTRY +13         (to 21: unreachable ABORT)
+            //  10: TRY +6, 0          (inner catch = 16)
+            //  13: PUSH1
+            //  14: RET
+            //  15: NOP
+            //  16: DROP
+            //  17: ENDTRY +3          (to 20: unreachable outer ENDFINALLY)
+            //  19: NOP
+            //  20: ENDFINALLY
+            //  21: ABORT
+            byte[] script =
+            [
+                (byte)OpCode.CALL, 0x05,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.RET,
+                (byte)OpCode.TRY, 0x00, 0x05,
+                (byte)OpCode.ENDTRY, 0x0D,
+                (byte)OpCode.TRY, 0x06, 0x00,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.RET,
+                (byte)OpCode.NOP,
+                (byte)OpCode.DROP,
+                (byte)OpCode.ENDTRY, 0x03,
+                (byte)OpCode.NOP,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ABORT
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[0]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[2]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[5]);
+            Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[21]);
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(VMState.HALT, engine.Execute());
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(new System.Numerics.BigInteger(2), engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
+        [TestMethod]
+        public void CyclicFinallyFixedPointConverges()
+        {
+            // Mutual cycle A(7) -> B(26) -> C(32) -> {A(7), B(26)} where ENDFINALLY at 25
+            // is only unlocked after C.CanComplete, B.CanComplete, C.CanFault, and B.CanFault converge.
+            byte[] script =
+            [
+                (byte)OpCode.TRY, 0x00, 0x07,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.PUSH9,
+                (byte)OpCode.RET,
+                (byte)OpCode.DEPTH,
+                (byte)OpCode.JMPIF, 0x10,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.TRY, 0x09, 0x00,
+                (byte)OpCode.TRY, 0x00, 0x0C,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.RET,
+                (byte)OpCode.DROP,
+                (byte)OpCode.DROP,
+                (byte)OpCode.ENDTRY, 0x03,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.TRY, 0x00, 0x06,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.ENDFINALLY,
+                (byte)OpCode.TRY, 0x00, 0xE7,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.DEPTH,
+                (byte)OpCode.PUSH2,
+                (byte)OpCode.JMPGE, 0x0B,
+                (byte)OpCode.PUSH1,
+                (byte)OpCode.TRY, 0x00, 0xF0,
+                (byte)OpCode.ENDTRY, 0x02,
+                (byte)OpCode.DROP,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.THROW,
+                (byte)OpCode.ENDFINALLY
+            ];
+            var nef = CreateNefFile(script);
+            var manifest = CreateManifest();
+            var coverage = new InstructionCoverage(nef, manifest);
+
+            Assert.IsTrue(coverage.basicBlockJump.ContainsKey(24));
+            Assert.IsTrue(coverage.basicBlockJump[24].Contains(5));
+            Assert.IsTrue(coverage.basicBlockJump.ContainsKey(25));
+            Assert.IsTrue(coverage.basicBlockJump[25].Contains(5));
+
+            var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
+            foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
+            {
+                using ExecutionEngine engine = new();
+                engine.LoadScript(candidate);
+                Assert.AreEqual(VMState.HALT, engine.Execute());
+                Assert.AreEqual(1, engine.ResultStack.Count);
+                Assert.AreEqual(new System.Numerics.BigInteger(9), engine.ResultStack.Pop().GetInteger());
+            }
+        }
+
         private static NefFile CreateNefFile(byte[] script)
         {
             return new NefFile

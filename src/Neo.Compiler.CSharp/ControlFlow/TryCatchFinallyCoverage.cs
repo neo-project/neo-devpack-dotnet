@@ -106,8 +106,12 @@ namespace Neo.Compiler.ControlFlow
                 if (lastI.OpCode == OpCode.TRY || lastI.OpCode == OpCode.TRY_L)
                 {
                     (int catchAddr, int finallyAddr) = JumpTarget.ComputeTryTarget(b.lastAddr, lastI);
-                    BasicBlock? catchBlock = catchAddr < 0 ? null : contractInBasicBlocks.basicBlocksByStartAddr[catchAddr];
-                    BasicBlock? finallyBlock = finallyAddr < 0 ? null : contractInBasicBlocks.basicBlocksByStartAddr[finallyAddr];
+                    BasicBlock? catchBlock = null;
+                    if (catchAddr >= 0)
+                        contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(catchAddr, out catchBlock);
+                    BasicBlock? finallyBlock = null;
+                    if (finallyAddr >= 0)
+                        contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(finallyAddr, out finallyBlock);
                     allTry.Add(b.nextBlock!, new TryCatchFinallySingleCoverage(contractInBasicBlocks, b.lastAddr, catchAddr, finallyAddr, b, catchBlock, finallyBlock));
                 }
             }

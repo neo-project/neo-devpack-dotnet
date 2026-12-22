@@ -127,7 +127,27 @@ namespace Neo.Compiler.ControlFlow
         }
 
         private readonly Dictionary<int, FinallySummary> _finallySummaries = new();
-        private int _finallySummariesBlockCount = -1;
+        private int _finallySummariesVersion = -1;
+        private int _cfgVersion;
+
+        private sealed class DeferredFinallySite
+        {
+            public required bool IsEndTry { get; init; }
+            public required int EntranceAddr { get; init; }
+            public required int FinallyAddr { get; init; }
+            public required int EndTryPointer { get; init; }
+            public required Stack<TryState>? OuterTryStack { get; init; }
+            public required int AnalysisDepth { get; init; }
+            public bool CoveredContinuation;
+            public bool UnwoundFault;
+        }
+
+        private readonly Dictionary<int, int> _activeFinallyCounts = new();
+        private readonly List<DeferredFinallySite> _deferredFinallySites = new();
+        private readonly HashSet<(bool IsEndTry, int EntranceAddr, int FinallyAddr, int EndTryPointer, int StackDepth)> _deferredFinallySiteKeys = new();
+        private int _activeFinallyTotal;
+        private bool _sawActiveFinallyCycle;
+        private bool _drainingDeferredFinallies;
 
         private sealed record InnerTryNode(
             int TryAddr,
@@ -146,27 +166,51 @@ namespace Neo.Compiler.ControlFlow
             return false;
         }
 
-        private HashSet<int> CollectFinallyEndBlocks(int finallyEntryAddr)
+        private static bool HasCatchableThrowInBlock(Dictionary<int, VmInstruction> instrs)
         {
-            if (_finallySummariesBlockCount != basicBlocksInDict.Count)
+            foreach (VmInstruction instruction in instrs.Values)
+            {
+                if (instruction.OpCode is OpCode.PICKITEM or OpCode.SETITEM or OpCode.CALLT or OpCode.SYSCALL
+                    or OpCode.THROW or OpCode.CALL or OpCode.CALL_L or OpCode.CALLA)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private FinallySummary GetFinallySummary(int finallyEntryAddr)
+        {
+            if (_finallySummariesVersion != _cfgVersion)
             {
                 _finallySummaries.Clear();
-                _finallySummariesBlockCount = basicBlocksInDict.Count;
+                _finallySummariesVersion = _cfgVersion;
             }
 
             if (_finallySummaries.TryGetValue(finallyEntryAddr, out FinallySummary cached))
-                return cached.EndBlocks;
+                return cached;
 
             Dictionary<int, FinallySummary> working = new();
             List<int> discoveredOrder = new();
             HashSet<int> evaluatedInPass = new();
             HashSet<int> active = new();
             bool hasCycle = false;
+            bool inFixedPointPass = false;
 
             FinallySummary GetSummary(int entryAddr)
             {
                 if (_finallySummaries.TryGetValue(entryAddr, out FinallySummary finalized))
                     return finalized;
+                if (inFixedPointPass)
+                {
+                    if (!working.TryGetValue(entryAddr, out FinallySummary current))
+                    {
+                        current = new FinallySummary(new HashSet<int>(), false);
+                        working[entryAddr] = current;
+                        discoveredOrder.Add(entryAddr);
+                    }
+                    return current;
+                }
                 if (active.Contains(entryAddr))
                 {
                     hasCycle = true;
@@ -247,29 +291,19 @@ namespace Neo.Compiler.ControlFlow
                     if (lastIns is null)
                         continue;
 
+                    if (HasCatchableThrowInBlock(instrs))
+                        UnwindInner(inner);
+
                     OpCode op = lastIns.OpCode;
                     if (op == OpCode.ENDFINALLY)
                     {
-                        if (instrs.Count > 1)
-                            UnwindInner(inner);
                         if (inner is null)
                             endBlocks.Add(blockAddr);
-                        else
-                            UnwindInner(inner);
                         continue;
                     }
 
-                    if (op is OpCode.RET or OpCode.ABORT or OpCode.ABORTMSG)
-                    {
-                        UnwindInner(inner);
+                    if (op is OpCode.RET or OpCode.ABORT or OpCode.ABORTMSG or OpCode.THROW)
                         continue;
-                    }
-
-                    if (op == OpCode.THROW)
-                    {
-                        UnwindInner(inner);
-                        continue;
-                    }
 
                     if (op is OpCode.TRY or OpCode.TRY_L)
                     {
@@ -286,7 +320,6 @@ namespace Neo.Compiler.ControlFlow
                     {
                         if (inner is not null)
                         {
-                            UnwindInner(inner);
                             int endPtr = ComputeJumpTarget(lastAddr, lastIns);
                             if (inner.FinallyAddr != -1)
                             {
@@ -312,7 +345,6 @@ namespace Neo.Compiler.ControlFlow
 
                     if (conditionalJump.Contains(op) || conditionalJump_L.Contains(op))
                     {
-                        UnwindInner(inner);
                         EnqueueState(lastAddr + lastIns.Size, inner);
                         EnqueueState(ComputeJumpTarget(lastAddr, lastIns), inner);
                         continue;
@@ -320,8 +352,6 @@ namespace Neo.Compiler.ControlFlow
 
                     if (basicBlockContinuation.TryGetValue(blockAddr, out int nextBlock))
                         EnqueueState(nextBlock, inner);
-                    if (callWithJump.Contains(op))
-                        UnwindInner(inner);
                 }
 
                 return new FinallySummary(endBlocks, canFault);
@@ -330,24 +360,19 @@ namespace Neo.Compiler.ControlFlow
             GetSummary(finallyEntryAddr);
             if (hasCycle)
             {
+                inFixedPointPass = true;
                 bool changed = true;
                 while (changed)
                 {
                     changed = false;
                     int prevCount = discoveredOrder.Count;
-                    evaluatedInPass.Clear();
                     for (int i = 0; i < discoveredOrder.Count; i++)
                     {
                         int addr = discoveredOrder[i];
-                        if (evaluatedInPass.Contains(addr))
-                            continue;
                         FinallySummary prev = working[addr];
-                        active.Add(addr);
                         FinallySummary next = EvaluateFinally(addr);
-                        active.Remove(addr);
                         working[addr] = next;
-                        evaluatedInPass.Add(addr);
-                        if (next.EndBlocks.Count != prev.EndBlocks.Count || next.CanFault != prev.CanFault)
+                        if (!next.EndBlocks.SetEquals(prev.EndBlocks) || next.CanFault != prev.CanFault)
                             changed = true;
                     }
                     if (discoveredOrder.Count != prevCount)
@@ -358,13 +383,19 @@ namespace Neo.Compiler.ControlFlow
             foreach (var kv in working)
                 _finallySummaries[kv.Key] = kv.Value;
 
-            return _finallySummaries[finallyEntryAddr].EndBlocks;
+            return _finallySummaries[finallyEntryAddr];
         }
 
         public void ResetCoveredMap(bool init = false)
         {
             _finallySummaries.Clear();
-            _finallySummariesBlockCount = -1;
+            _finallySummariesVersion = -1;
+            _activeFinallyCounts.Clear();
+            _deferredFinallySites.Clear();
+            _deferredFinallySiteKeys.Clear();
+            _activeFinallyTotal = 0;
+            _sawActiveFinallyCycle = false;
+            _drainingDeferredFinallies = false;
             foreach ((int addr, VmInstruction _) in addressAndInstructions)
                 if (init)
                     // This throws exception when there exists duplicate addr
@@ -434,6 +465,7 @@ namespace Neo.Compiler.ControlFlow
             public Stack<TryState>? PendingOuterTryStack;
             public int PendingFinallyAddr;
             public int PendingEndTryPointer;
+            public int? IsolatedFinallyAddr;
         }
 
         private enum PendingKind
@@ -445,6 +477,7 @@ namespace Neo.Compiler.ControlFlow
             ConditionalJump,
             Exception,
             EndTryFinally,
+            EndTryFinallyContinuation,
         }
 
         private enum ExceptionResult
@@ -458,9 +491,11 @@ namespace Neo.Compiler.ControlFlow
             ReturnThrow,
             ReturnAbort,
             ReturnOk,
+            ReturnBest,
             ContinueEndTry,
             ReturnThrowUnassigned,
             ReturnAbortUnassigned,
+            ReturnOkUnassigned,
         }
 
         private static Stack<TryState> CreateFreshTryStack()
@@ -468,6 +503,111 @@ namespace Neo.Compiler.ControlFlow
             Stack<TryState> stack = new();
             stack.Push(new TryState(-1, -1, TryType.NONE, false));
             return stack;
+        }
+
+        private static Stack<TryState> CreateIsolatedFinallyStack(int finallyAddr)
+        {
+            Stack<TryState> stack = new();
+            stack.Push(new TryState(-1, finallyAddr, TryType.FINALLY, false));
+            return stack;
+        }
+
+        private void PushIsolatedFinallyFrame(Stack<Frame> frames, int finallyAddr, int jumpFrom, int analysisDepth)
+        {
+            if (_activeFinallyCounts.TryGetValue(finallyAddr, out int count) && count > 0)
+                _sawActiveFinallyCycle = true;
+            _activeFinallyCounts[finallyAddr] = count + 1;
+            _activeFinallyTotal++;
+            frames.Push(new Frame
+            {
+                Addr = finallyAddr,
+                TryStackParam = CreateIsolatedFinallyStack(finallyAddr),
+                JumpFrom = jumpFrom,
+                AnalysisDepth = analysisDepth,
+                IsolatedFinallyAddr = finallyAddr,
+            });
+        }
+
+        private void RegisterDeferredFinallySite(bool isEndTry, int entranceAddr, int finallyAddr,
+            int endTryPointer, Stack<TryState>? outerTryStack, int analysisDepth)
+        {
+            int stackDepth = outerTryStack?.Count ?? 0;
+            if (!_deferredFinallySiteKeys.Add((isEndTry, entranceAddr, finallyAddr, endTryPointer, stackDepth)))
+                return;
+            _deferredFinallySites.Add(new DeferredFinallySite
+            {
+                IsEndTry = isEndTry,
+                EntranceAddr = entranceAddr,
+                FinallyAddr = finallyAddr,
+                EndTryPointer = endTryPointer,
+                OuterTryStack = outerTryStack == null ? null : CopyStack(outerTryStack),
+                AnalysisDepth = analysisDepth,
+            });
+        }
+
+        private void DrainDeferredFinallySites()
+        {
+            _drainingDeferredFinallies = true;
+            try
+            {
+                bool changed = true;
+                while (changed)
+                {
+                    changed = false;
+                    for (int i = 0; i < _deferredFinallySites.Count; i++)
+                    {
+                        DeferredFinallySite site = _deferredFinallySites[i];
+                        FinallySummary summary = GetFinallySummary(site.FinallyAddr);
+                        if (site.IsEndTry)
+                        {
+                            if (summary.CanComplete)
+                            {
+                                foreach (int endBlock in summary.EndBlocks)
+                                {
+                                    if (!basicBlockJump.TryGetValue(endBlock, out HashSet<int>? jumpTargets))
+                                    {
+                                        jumpTargets = new();
+                                        basicBlockJump[endBlock] = jumpTargets;
+                                    }
+                                    if (jumpTargets.Add(site.EndTryPointer))
+                                        changed = true;
+                                }
+                                if (!site.CoveredContinuation)
+                                {
+                                    site.CoveredContinuation = true;
+                                    changed = true;
+                                    CoverInstruction(site.EndTryPointer,
+                                        site.OuterTryStack == null ? null : CopyStack(site.OuterTryStack),
+                                        analysisDepth: site.AnalysisDepth + 1);
+                                }
+                            }
+                            if (!site.UnwoundFault
+                                && (summary.CanFault || coveredMap[site.FinallyAddr] == BranchType.THROW)
+                                && site.OuterTryStack != null)
+                            {
+                                site.UnwoundFault = true;
+                                changed = true;
+                                HandleThrow(site.EntranceAddr, site.EntranceAddr, CopyStack(site.OuterTryStack), site.AnalysisDepth + 1);
+                            }
+                        }
+                        else if (!site.UnwoundFault
+                            && (summary.CanComplete || summary.CanFault || coveredMap[site.FinallyAddr] == BranchType.THROW)
+                            && site.OuterTryStack != null)
+                        {
+                            site.UnwoundFault = true;
+                            changed = true;
+                            HandleThrow(site.EntranceAddr, site.EntranceAddr, CopyStack(site.OuterTryStack), site.AnalysisDepth + 1);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _drainingDeferredFinallies = false;
+                _sawActiveFinallyCycle = false;
+                _deferredFinallySites.Clear();
+                _deferredFinallySiteKeys.Clear();
+            }
         }
 
         private BranchType Finalize(Frame frame, BranchType result)
@@ -510,7 +650,7 @@ namespace Neo.Compiler.ControlFlow
                     handlerAddr = finallyAddr;
                     frame.PendingFinallyAddr = finallyAddr;
                     frame.PendingOuterTryStack = CopyStack(stack);
-                    stack.Push(new TryState(-1, finallyAddr, TryType.FINALLY, false));
+                    stack = CreateIsolatedFinallyStack(finallyAddr);
                     exceptionResult = ExceptionResult.Finally;
                     break;
                 }
@@ -525,13 +665,20 @@ namespace Neo.Compiler.ControlFlow
             frame.Pending = PendingKind.Exception;
             frame.PendingExceptionResult = exceptionResult;
             frame.PendingExceptionCompletion = completion;
-            frames.Push(new Frame
+            if (exceptionResult == ExceptionResult.Finally)
             {
-                Addr = handlerAddr,
-                TryStackParam = stack,
-                JumpFrom = frame.EntranceAddr,
-                AnalysisDepth = frame.AnalysisDepth + 1,
-            });
+                PushIsolatedFinallyFrame(frames, handlerAddr, frame.EntranceAddr, frame.AnalysisDepth + 1);
+            }
+            else
+            {
+                frames.Push(new Frame
+                {
+                    Addr = handlerAddr,
+                    TryStackParam = stack,
+                    JumpFrom = frame.EntranceAddr,
+                    AnalysisDepth = frame.AnalysisDepth + 1,
+                });
+            }
             return true;
         }
 
@@ -544,7 +691,10 @@ namespace Neo.Compiler.ControlFlow
                 case ExceptionCompletion.ReturnAbort:
                     return ReturnWithAssign(frame, frame.EntranceAddr, BranchType.ABORT);
                 case ExceptionCompletion.ReturnOk:
-                    return Finalize(frame, BranchType.OK);
+                    return ReturnWithAssign(frame, frame.EntranceAddr, BranchType.OK);
+                case ExceptionCompletion.ReturnBest:
+                    return ReturnWithAssign(frame, frame.EntranceAddr,
+                        throwResult < frame.PendingBranchResult ? throwResult : frame.PendingBranchResult);
                 case ExceptionCompletion.ContinueEndTry:
                     ContinueAfterEndTry(frame, frames);
                     return null;
@@ -552,6 +702,8 @@ namespace Neo.Compiler.ControlFlow
                     return throwResult;
                 case ExceptionCompletion.ReturnAbortUnassigned:
                     return BranchType.ABORT;
+                case ExceptionCompletion.ReturnOkUnassigned:
+                    return BranchType.OK;
                 default:
                     throw new InvalidOperationException($"Unknown {nameof(ExceptionCompletion)} {frame.PendingExceptionCompletion}");
             }
@@ -568,22 +720,13 @@ namespace Neo.Compiler.ControlFlow
             int endPointer = ComputeJumpTarget(frame.PendingInstrAddr, script.GetInstruction(frame.PendingInstrAddr));
             if (finallyAddr != -1)
             {
-                // Analyze the finally body independently of this ENDTRY's continuation so that
-                // an ABORT or THROW after one continuation never poisons the finally's cached
-                // BranchType for other ENDTRY sites sharing the same finally.
-                Stack<TryState> finallyStack = CopyStack(tryStack);
-                finallyStack.Push(new(-1, finallyAddr, TryType.FINALLY, false));
+                // Analyze the finally body with an isolated stack so its cached BranchType reflects
+                // only the finally body itself, independent of outer handlers or ENDTRY continuations.
                 frame.TryStack = tryStack;
                 frame.PendingFinallyAddr = finallyAddr;
                 frame.PendingEndTryPointer = endPointer;
                 frame.Pending = PendingKind.EndTryFinally;
-                frames.Push(new Frame
-                {
-                    Addr = finallyAddr,
-                    TryStackParam = finallyStack,
-                    JumpFrom = frame.EntranceAddr,
-                    AnalysisDepth = frame.AnalysisDepth + 1,
-                });
+                PushIsolatedFinallyFrame(frames, finallyAddr, frame.EntranceAddr, frame.AnalysisDepth + 1);
                 return;
             }
             frame.TailChainEntrances.Add(frame.EntranceAddr);
@@ -624,18 +767,51 @@ namespace Neo.Compiler.ControlFlow
         private BranchType RunFrames(Stack<Frame> frames)
         {
             BranchType? childResult = null;
-            while (true)
+            try
             {
-                Frame frame = frames.Peek();
-                BranchType? result = RunFrame(frame, frames, childResult);
-                childResult = null;
-                if (result == null)
-                    // frame pushed a child frame and is waiting for its result
-                    continue;
-                frames.Pop();
-                if (frames.Count == 0)
-                    return result.Value;
-                childResult = result.Value;
+                while (true)
+                {
+                    Frame frame = frames.Peek();
+                    BranchType? result = RunFrame(frame, frames, childResult);
+                    childResult = null;
+                    if (result == null)
+                        // frame pushed a child frame and is waiting for its result
+                        continue;
+                    frames.Pop();
+                    if (frame.IsolatedFinallyAddr is int isolatedFinallyAddr)
+                    {
+                        _activeFinallyCounts[isolatedFinallyAddr]--;
+                        _activeFinallyTotal--;
+                        if (_activeFinallyTotal == 0 && !_drainingDeferredFinallies && _deferredFinallySites.Count > 0)
+                            DrainDeferredFinallySites();
+                        if (result.Value != BranchType.OK && GetFinallySummary(isolatedFinallyAddr).CanComplete)
+                        {
+                            coveredMap[isolatedFinallyAddr] = BranchType.OK;
+                            result = BranchType.OK;
+                        }
+                    }
+                    if (frames.Count == 0)
+                        return result.Value;
+                    childResult = result.Value;
+                }
+            }
+            catch
+            {
+                while (frames.Count > 0)
+                {
+                    if (frames.Pop().IsolatedFinallyAddr is int isolatedFinallyAddr)
+                    {
+                        _activeFinallyCounts[isolatedFinallyAddr]--;
+                        _activeFinallyTotal--;
+                    }
+                }
+                if (_activeFinallyTotal == 0 && !_drainingDeferredFinallies)
+                {
+                    _sawActiveFinallyCycle = false;
+                    _deferredFinallySites.Clear();
+                    _deferredFinallySiteKeys.Clear();
+                }
+                throw;
             }
         }
 
@@ -649,28 +825,65 @@ namespace Neo.Compiler.ControlFlow
 
                 if (pending == PendingKind.Exception)
                 {
-                    if (frame.PendingExceptionResult == ExceptionResult.Finally && result == BranchType.OK)
+                    if (frame.PendingExceptionResult == ExceptionResult.Catch)
+                        return CompleteException(frame, frames, result);
+
+                    if (_sawActiveFinallyCycle || _drainingDeferredFinallies)
                     {
-                        if (CollectFinallyEndBlocks(frame.PendingFinallyAddr).Count == 0)
-                            return CompleteException(frame, frames, BranchType.OK);
-                        // The finally block can reach ENDFINALLY, so the pending exception continues to outer handlers
+                        RegisterDeferredFinallySite(false, frame.EntranceAddr, frame.PendingFinallyAddr,
+                            -1, frame.PendingOuterTryStack, frame.AnalysisDepth);
+                    }
+                    FinallySummary summary = GetFinallySummary(frame.PendingFinallyAddr);
+                    if (summary.CanComplete || result == BranchType.THROW)
+                    {
                         if (frame.PendingOuterTryStack != null
                             && BeginException(frame, frames, frame.PendingExceptionCompletion, frame.PendingOuterTryStack))
                             return null;
+                        return CompleteException(frame, frames, BranchType.THROW);
                     }
-                    BranchType throwResult = frame.PendingExceptionResult == ExceptionResult.Catch
-                        ? result
-                        : result == BranchType.ABORT ? BranchType.ABORT : BranchType.THROW;
-                    return CompleteException(frame, frames, throwResult);
+
+                    if (result == BranchType.OK)
+                    {
+                        if (summary.CanFault && frame.PendingOuterTryStack != null)
+                        {
+                            ExceptionCompletion faultCompletion = frame.PendingExceptionCompletion switch
+                            {
+                                ExceptionCompletion.ReturnThrow => ExceptionCompletion.ReturnOk,
+                                ExceptionCompletion.ReturnThrowUnassigned => ExceptionCompletion.ReturnOkUnassigned,
+                                _ => frame.PendingExceptionCompletion,
+                            };
+                            frame.PendingExceptionCompletion = faultCompletion;
+                            if (BeginException(frame, frames, faultCompletion, frame.PendingOuterTryStack))
+                                return null;
+                        }
+                        return CompleteException(frame, frames, BranchType.OK);
+                    }
+
+                    if (frame.PendingOuterTryStack != null)
+                    {
+                        ExceptionCompletion abortCompletion = frame.PendingExceptionCompletion switch
+                        {
+                            ExceptionCompletion.ReturnThrow => ExceptionCompletion.ReturnAbort,
+                            ExceptionCompletion.ReturnThrowUnassigned => ExceptionCompletion.ReturnAbortUnassigned,
+                            _ => frame.PendingExceptionCompletion,
+                        };
+                        frame.PendingExceptionCompletion = abortCompletion;
+                        if (BeginException(frame, frames, abortCompletion, frame.PendingOuterTryStack))
+                            return null;
+                    }
+                    return CompleteException(frame, frames, BranchType.ABORT);
                 }
                 else if (pending == PendingKind.EndTryFinally)
                 {
-                    if (result == BranchType.OK)
+                    if (_sawActiveFinallyCycle || _drainingDeferredFinallies)
                     {
-                        HashSet<int> endBlocks = CollectFinallyEndBlocks(frame.PendingFinallyAddr);
-                        if (endBlocks.Count == 0)
-                            return ReturnWithAssign(frame, frame.EntranceAddr, result);
-                        foreach (int endBlock in endBlocks)
+                        RegisterDeferredFinallySite(true, frame.EntranceAddr, frame.PendingFinallyAddr,
+                            frame.PendingEndTryPointer, frame.TryStack, frame.AnalysisDepth);
+                    }
+                    FinallySummary summary = GetFinallySummary(frame.PendingFinallyAddr);
+                    if (summary.CanComplete)
+                    {
+                        foreach (int endBlock in summary.EndBlocks)
                         {
                             if (!basicBlockJump.TryGetValue(endBlock, out HashSet<int>? jumpTargets))
                             {
@@ -679,6 +892,17 @@ namespace Neo.Compiler.ControlFlow
                             }
                             jumpTargets.Add(frame.PendingEndTryPointer);
                         }
+                        if (result == BranchType.THROW || summary.CanFault)
+                        {
+                            frame.Pending = PendingKind.EndTryFinallyContinuation;
+                            frames.Push(new Frame
+                            {
+                                Addr = frame.PendingEndTryPointer,
+                                TryStackParam = frame.TryStack,
+                                AnalysisDepth = frame.AnalysisDepth + 1,
+                            });
+                            return null;
+                        }
                         frame.TailChainEntrances.Add(frame.EntranceAddr);
                         frame.Addr = frame.PendingEndTryPointer;
                         frame.TryStackParam = frame.TryStack;
@@ -686,16 +910,38 @@ namespace Neo.Compiler.ControlFlow
                         frame.JumpFrom = null;
                         frame.AnalysisDepth += 1;
                     }
-                    else
+                    else if (result == BranchType.THROW)
                     {
-                        ExceptionCompletion completion = result == BranchType.ABORT
-                            ? ExceptionCompletion.ReturnAbort
-                            : ExceptionCompletion.ReturnThrow;
-                        frame.PendingExceptionCompletion = completion;
-                        if (BeginException(frame, frames, completion))
+                        frame.PendingExceptionCompletion = ExceptionCompletion.ReturnThrow;
+                        if (BeginException(frame, frames, ExceptionCompletion.ReturnThrow, frame.TryStack))
                             return null;
                         return CompleteException(frame, frames, BranchType.THROW);
                     }
+                    else if (result == BranchType.OK)
+                    {
+                        if (summary.CanFault)
+                        {
+                            frame.PendingExceptionCompletion = ExceptionCompletion.ReturnOk;
+                            if (BeginException(frame, frames, ExceptionCompletion.ReturnOk, frame.TryStack))
+                                return null;
+                        }
+                        return ReturnWithAssign(frame, frame.EntranceAddr, BranchType.OK);
+                    }
+                    else
+                    {
+                        frame.PendingExceptionCompletion = ExceptionCompletion.ReturnAbort;
+                        if (BeginException(frame, frames, ExceptionCompletion.ReturnAbort, frame.TryStack))
+                            return null;
+                        return CompleteException(frame, frames, BranchType.ABORT);
+                    }
+                }
+                else if (pending == PendingKind.EndTryFinallyContinuation)
+                {
+                    frame.PendingBranchResult = result;
+                    frame.PendingExceptionCompletion = ExceptionCompletion.ReturnBest;
+                    if (BeginException(frame, frames, ExceptionCompletion.ReturnBest, frame.TryStack))
+                        return null;
+                    return ReturnWithAssign(frame, frame.EntranceAddr, result);
                 }
                 else if (pending == PendingKind.ConditionalNoJump)
                 {
@@ -780,7 +1026,10 @@ namespace Neo.Compiler.ControlFlow
                 if (frame.AnalysisDepth > MaxControlFlowAnalysisDepth)
                     throw new BadScriptException($"Control flow analysis depth exceeds {MaxControlFlowAnalysisDepth}");
                 if (frame.ContinueFrom != null)
+                {
                     basicBlockContinuation[(int)frame.ContinueFrom] = frame.Addr;
+                    _cfgVersion++;
+                }
                 if (frame.JumpFrom != null)
                 {
                     if (!basicBlockJump.TryGetValue((int)frame.JumpFrom, out HashSet<int>? jumpTargets))
@@ -857,6 +1106,7 @@ namespace Neo.Compiler.ControlFlow
                         }
                         // Add this instruction to the basic block starting from entranceAddr
                         instructions.Add(addr, instruction);
+                        _cfgVersion++;
                     }
 
                     // ABORT and ABORTMSG terminate execution and cannot be caught.
