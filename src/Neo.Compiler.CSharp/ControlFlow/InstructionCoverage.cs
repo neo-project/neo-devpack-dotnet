@@ -1193,6 +1193,7 @@ namespace Neo.Compiler.ControlFlow
                         if (instruction.OpCode == OpCode.TRY || instruction.OpCode == OpCode.TRY_L)
                         {
                             (int catchTarget, int finallyTarget) = ComputeTryTarget(addr, instruction);
+                            Stack<TryState> outerTryStack = CopyStack(tryStack);
                             tryStack.Push(new(catchTarget, finallyTarget, TryType.TRY, true));
                             frame.TailChainEntrances.Add(entranceAddr);
                             frame.Addr = addr + instruction.Size;
@@ -1200,8 +1201,23 @@ namespace Neo.Compiler.ControlFlow
                             frame.ContinueFrom = entranceAddr;
                             frame.JumpFrom = null;
                             frame.AnalysisDepth += 1;
-                            startedNewBlock = true;
-                            break;
+                            // Any instruction in the try block may fault, so its handlers are reachable
+                            // even if the block never leaves normally (endless loop, ABORT in an inner try).
+                            // This frame continues with the try block after the handlers are covered.
+                            if (finallyTarget != -1)
+                                PushIsolatedFinallyFrame(frames, finallyTarget, entranceAddr, frame.AnalysisDepth);
+                            if (catchTarget != -1)
+                            {
+                                outerTryStack.Push(new(-1, finallyTarget, TryType.CATCH, true));
+                                frames.Push(new Frame
+                                {
+                                    Addr = catchTarget,
+                                    TryStackParam = outerTryStack,
+                                    JumpFrom = entranceAddr,
+                                    AnalysisDepth = frame.AnalysisDepth,
+                                });
+                            }
+                            return null;
                         }
                         if (instruction.OpCode == OpCode.THROW)
                         {
