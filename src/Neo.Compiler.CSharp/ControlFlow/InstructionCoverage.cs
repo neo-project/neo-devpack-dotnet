@@ -1204,8 +1204,6 @@ namespace Neo.Compiler.ControlFlow
                             // Any instruction in the try block may fault, so its handlers are reachable
                             // even if the block never leaves normally (endless loop, ABORT in an inner try).
                             // This frame continues with the try block after the handlers are covered.
-                            if (finallyTarget != -1)
-                                PushIsolatedFinallyFrame(frames, finallyTarget, entranceAddr, frame.AnalysisDepth);
                             if (catchTarget != -1)
                             {
                                 outerTryStack.Push(new(-1, finallyTarget, TryType.CATCH, true));
@@ -1217,6 +1215,10 @@ namespace Neo.Compiler.ControlFlow
                                     AnalysisDepth = frame.AnalysisDepth,
                                 });
                             }
+                            // Pushed last so that it runs first: a pushed finally counts as active, and the
+                            // catch block must not see it as active before it has started.
+                            if (finallyTarget != -1)
+                                PushIsolatedFinallyFrame(frames, finallyTarget, entranceAddr, frame.AnalysisDepth);
                             return null;
                         }
                         if (instruction.OpCode == OpCode.THROW)
