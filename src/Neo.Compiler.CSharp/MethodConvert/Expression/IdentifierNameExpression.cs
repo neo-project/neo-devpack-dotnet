@@ -85,7 +85,7 @@ internal partial class MethodConvert
             case IPropertySymbol property:
                 if (NeedInstanceConstructor(property.GetMethod!))
                     AddInstruction(OpCode.LDARG0);
-                CallMethodWithConvention(model, property.GetMethod!);
+                CallMethodWithConvention(model, property.GetMethod!, isImplicitThis: !property.IsStatic);
                 break;
             case ITypeSymbol type:
                 IsType(type.GetPatternType());

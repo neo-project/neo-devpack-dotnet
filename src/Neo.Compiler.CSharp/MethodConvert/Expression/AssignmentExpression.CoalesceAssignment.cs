@@ -305,22 +305,23 @@ internal partial class MethodConvert
 
     private void ConvertPropertyIdentifierNameCoalesceAssignment(SemanticModel model, IPropertySymbol left, ExpressionSyntax right, bool leaveResultOnStack)
     {
+        bool isImplicitThis = !left.IsStatic;
         JumpTarget endTarget = new();
         if (!NeedInstanceConstructor(left.GetMethod!))
         {
-            CallMethodWithConvention(model, left.GetMethod!);
+            CallMethodWithConvention(model, left.GetMethod!, isImplicitThis: isImplicitThis);
             if (leaveResultOnStack) Dup();
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIFNOT_L, endTarget);
             if (leaveResultOnStack) Drop();
             ConvertExpression(model, right);
             if (leaveResultOnStack) Dup();
-            CallMethodWithConvention(model, left.SetMethod!);
+            CallMethodWithConvention(model, left.SetMethod!, isImplicitThis: isImplicitThis);
         }
         else
         {
             AddInstruction(OpCode.LDARG0);
-            CallMethodWithConvention(model, left.GetMethod!);
+            CallMethodWithConvention(model, left.GetMethod!, isImplicitThis: isImplicitThis);
             if (leaveResultOnStack) Dup();
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIFNOT_L, endTarget);
@@ -328,7 +329,7 @@ internal partial class MethodConvert
             AddInstruction(OpCode.LDARG0);
             ConvertExpression(model, right);
             if (leaveResultOnStack) Tuck();
-            CallMethodWithConvention(model, left.SetMethod!, CallingConvention.StdCall);
+            CallMethodWithConvention(model, left.SetMethod!, CallingConvention.StdCall, isImplicitThis: isImplicitThis);
         }
         endTarget.Instruction = AddInstruction(OpCode.NOP);
     }

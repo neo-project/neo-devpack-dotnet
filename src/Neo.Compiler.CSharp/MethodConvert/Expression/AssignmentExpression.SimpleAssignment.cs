@@ -295,7 +295,7 @@ internal partial class MethodConvert
                 else
                 {
                     if (NeedInstanceConstructor(property.SetMethod)) AddInstruction(OpCode.LDARG0);
-                    CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl);
+                    CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl, isImplicitThis: !property.IsStatic);
                 }
                 break;
             default:
@@ -641,7 +641,7 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.LDLOC, valueSlot);
                 if (NeedInstanceConstructor(property.SetMethod))
                     AccessSlot(OpCode.LDLOC, receiverSlot);
-                CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl);
+                CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl, receiverType: TryGetConditionalAccessReceiverType(model, memberBinding));
                 break;
             case IFieldSymbol field:
                 if (field.IsStatic)
@@ -675,7 +675,7 @@ internal partial class MethodConvert
         {
             case IPropertySymbol property when property.GetMethod is not null:
                 if (NeedInstanceConstructor(property.GetMethod)) AccessSlot(OpCode.LDLOC, receiverSlot);
-                CallMethodWithConvention(model, property.GetMethod);
+                CallMethodWithConvention(model, property.GetMethod, receiverType: TryGetConditionalAccessReceiverType(model, memberBinding));
                 break;
             case IFieldSymbol field:
                 if (field.IsStatic)
@@ -729,12 +729,13 @@ internal partial class MethodConvert
         switch (symbol)
         {
             case IPropertySymbol property when property.GetMethod is not null && property.SetMethod is not null:
+                ITypeSymbol? bindingReceiverType = TryGetConditionalAccessReceiverType(model, memberBinding);
                 if (NeedInstanceConstructor(property.GetMethod)) AccessSlot(OpCode.LDLOC, receiverSlot);
-                CallMethodWithConvention(model, property.GetMethod);
+                CallMethodWithConvention(model, property.GetMethod, receiverType: bindingReceiverType);
                 EmitComplexAssignmentOperator(model, type, operatorToken, right);
                 AddInstruction(OpCode.DUP);
                 if (NeedInstanceConstructor(property.SetMethod)) AccessSlot(OpCode.LDLOC, receiverSlot);
-                CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl);
+                CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl, receiverType: bindingReceiverType);
                 break;
             case IFieldSymbol field:
                 if (field.IsStatic)
@@ -866,7 +867,7 @@ internal partial class MethodConvert
             if (NeedInstanceConstructor(property.GetMethod))
                 AccessSlot(OpCode.LDLOC, receiverSlot);
             AccessSlot(OpCode.LDLOC, indexSlots[0]);
-            CallMethodWithConvention(model, property.GetMethod, CallingConvention.StdCall);
+            CallMethodWithConvention(model, property.GetMethod, CallingConvention.StdCall, receiverType: receiverType);
             return;
         }
 
@@ -891,7 +892,7 @@ internal partial class MethodConvert
             AccessSlot(OpCode.LDLOC, indexSlots[0]);
             if (NeedInstanceConstructor(property.SetMethod))
                 AccessSlot(OpCode.LDLOC, receiverSlot);
-            CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl);
+            CallMethodWithConvention(model, property.SetMethod, CallingConvention.Cdecl, receiverType: receiverType);
             return;
         }
 

@@ -204,21 +204,22 @@ internal partial class MethodConvert
 
     private void ConvertPropertyIdentifierNamePostIncrementOrDecrementExpression(SemanticModel model, SyntaxToken operatorToken, IPropertySymbol symbol)
     {
+        bool isImplicitThis = !symbol.IsStatic;
         if (!NeedInstanceConstructor(symbol.GetMethod!))
         {
-            CallMethodWithConvention(model, symbol.GetMethod!);
+            CallMethodWithConvention(model, symbol.GetMethod!, isImplicitThis: isImplicitThis);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
-            CallMethodWithConvention(model, symbol.SetMethod!);
+            CallMethodWithConvention(model, symbol.SetMethod!, isImplicitThis: isImplicitThis);
         }
         else
         {
             AddInstruction(OpCode.LDARG0);
             AddInstruction(OpCode.DUP);
-            CallMethodWithConvention(model, symbol.GetMethod!);
+            CallMethodWithConvention(model, symbol.GetMethod!, isImplicitThis: isImplicitThis);
             AddInstruction(OpCode.TUCK);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
-            CallMethodWithConvention(model, symbol.SetMethod!, CallingConvention.StdCall);
+            CallMethodWithConvention(model, symbol.SetMethod!, CallingConvention.StdCall, isImplicitThis: isImplicitThis);
         }
     }
 

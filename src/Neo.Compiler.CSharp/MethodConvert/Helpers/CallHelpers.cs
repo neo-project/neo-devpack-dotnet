@@ -87,7 +87,7 @@ internal partial class MethodConvert
     /// <param name="instanceOnStack">Whether the instance is on the stack.</param>
     /// <param name="arguments">The list of arguments for the method call.</param>
     /// <param name="evaluatedInstanceExpression">The source expression for a receiver already evaluated by conditional access.</param>
-    private void CallInstanceMethod(SemanticModel model, IMethodSymbol symbol, bool instanceOnStack, IReadOnlyList<ArgumentSyntax> arguments, ExpressionSyntax? evaluatedInstanceExpression = null)
+    private void CallInstanceMethod(SemanticModel model, IMethodSymbol symbol, bool instanceOnStack, IReadOnlyList<ArgumentSyntax> arguments, ExpressionSyntax? evaluatedInstanceExpression = null, ITypeSymbol? receiverType = null)
     {
         using var anonymousVariableScope = PreserveAnonymousVariables();
         PushOutStaticFieldSyncScope();
@@ -152,7 +152,7 @@ internal partial class MethodConvert
 
             HandleInstanceOnStack(symbol, instanceOnStack, methodCallingConvention);
 
-            EmitMethodCall(model, convert, symbol, evaluatedInstanceExpression);
+            EmitMethodCall(model, convert, symbol, evaluatedInstanceExpression, receiverType);
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -248,7 +248,7 @@ internal partial class MethodConvert
             else
                 HandleInstanceExpression(model, symbol, instanceExpression, methodCallingConvention, beforeArguments: false);
 
-            EmitMethodCall(model, convert, symbol, instanceExpression);
+            EmitMethodCall(model, convert, symbol, instanceExpression, isImplicitThis: instanceExpression is null);
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -324,7 +324,7 @@ internal partial class MethodConvert
     /// <param name="symbol">The method symbol representing the method to call.</param>
     /// <param name="callingConvention">The calling convention to use for the method call.</param>
     /// <param name="instanceExpression">The receiver used to resolve virtual dispatch.</param>
-    private void CallMethodWithConvention(SemanticModel model, IMethodSymbol symbol, CallingConvention callingConvention = CallingConvention.Cdecl, ExpressionSyntax? instanceExpression = null)
+    private void CallMethodWithConvention(SemanticModel model, IMethodSymbol symbol, CallingConvention callingConvention = CallingConvention.Cdecl, ExpressionSyntax? instanceExpression = null, ITypeSymbol? receiverType = null, bool isImplicitThis = false)
     {
         using var anonymousVariableScope = PreserveAnonymousVariables();
         PushOutStaticFieldSyncScope();
@@ -343,7 +343,7 @@ internal partial class MethodConvert
                 ReverseStackItems(pc);
 
             if (convert is null)
-                CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression));
+                CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression, receiverType, isImplicitThis));
             else
                 EmitCall(convert);
 
@@ -893,22 +893,60 @@ internal partial class MethodConvert
             ConvertInstanceExpression(model, instanceExpression);
     }
 
-    private INamedTypeSymbol ResolveReceiverStaticType(SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression)
+    private static ExpressionSyntax? TryGetConditionalAccessReceiver(SyntaxNode binding)
     {
-        if (instanceExpression is not null)
+        SyntaxNode current = binding;
+        while (current.Parent is not null)
         {
-            ITypeSymbol? receiverType = model.GetModelForNode(instanceExpression).GetTypeInfo(instanceExpression).Type;
-            if (receiverType is INamedTypeSymbol namedReceiver &&
-                (SymbolEqualityComparer.Default.Equals(namedReceiver, symbol.ContainingType) ||
-                 Helper.InheritsFrom(namedReceiver, symbol.ContainingType)))
+            switch (current.Parent)
             {
-                return namedReceiver;
+                case ConditionalAccessExpressionSyntax conditional when ReferenceEquals(conditional.WhenNotNull, current):
+                    return conditional.Expression;
+                case ConditionalAccessExpressionSyntax conditional when ReferenceEquals(conditional.Expression, current):
+                case InvocationExpressionSyntax invocation when ReferenceEquals(invocation.Expression, current):
+                case MemberAccessExpressionSyntax memberAccess when ReferenceEquals(memberAccess.Expression, current):
+                case ElementAccessExpressionSyntax elementAccess when ReferenceEquals(elementAccess.Expression, current):
+                case AssignmentExpressionSyntax assignment when ReferenceEquals(assignment.Left, current):
+                case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression) && ReferenceEquals(postfix.Operand, current):
+                    current = current.Parent;
+                    continue;
+                default:
+                    return null;
             }
         }
-        else if (!symbol.IsStatic &&
-                 Symbol.ContainingType is INamedTypeSymbol selfType &&
-                 (SymbolEqualityComparer.Default.Equals(selfType, symbol.ContainingType) ||
-                  Helper.InheritsFrom(selfType, symbol.ContainingType)))
+        return null;
+    }
+
+    private static ITypeSymbol? TryGetConditionalAccessReceiverType(SemanticModel model, SyntaxNode binding)
+    {
+        ExpressionSyntax? receiver = TryGetConditionalAccessReceiver(binding);
+        return receiver is null ? null : model.GetModelForNode(receiver).GetTypeInfo(receiver).Type;
+    }
+
+    private INamedTypeSymbol ResolveReceiverStaticType(
+        SemanticModel model,
+        IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression,
+        ITypeSymbol? receiverType = null,
+        bool isImplicitThis = false)
+    {
+        ITypeSymbol? candidateType = receiverType;
+        if (candidateType is null && instanceExpression is not null)
+            candidateType = model.GetModelForNode(instanceExpression).GetTypeInfo(instanceExpression).Type;
+
+        if (candidateType is INamedTypeSymbol namedReceiver &&
+            (SymbolEqualityComparer.Default.Equals(namedReceiver, symbol.ContainingType) ||
+             Helper.InheritsFrom(namedReceiver, symbol.ContainingType)))
+        {
+            return namedReceiver;
+        }
+
+        if (isImplicitThis &&
+            !Symbol.IsStatic &&
+            !symbol.IsStatic &&
+            Symbol.ContainingType is INamedTypeSymbol selfType &&
+            (SymbolEqualityComparer.Default.Equals(selfType, symbol.ContainingType) ||
+             Helper.InheritsFrom(selfType, symbol.ContainingType)))
         {
             return selfType;
         }
@@ -916,14 +954,20 @@ internal partial class MethodConvert
         return symbol.ContainingType;
     }
 
-    private void EmitMethodCall(SemanticModel model, MethodConvert? convert, IMethodSymbol symbol, ExpressionSyntax? instanceExpression)
+    private void EmitMethodCall(
+        SemanticModel model,
+        MethodConvert? convert,
+        IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression,
+        ITypeSymbol? receiverType = null,
+        bool isImplicitThis = false)
     {
         Dictionary<byte, byte>? aliases = _byRefAliasParameters.Count > 0 && _byRefAliasParameters.Peek().Count > 0
             ? _byRefAliasParameters.Peek().ToDictionary(p => p.Value.Original, p => p.Value.Alias)
             : null;
 
         if (convert is null)
-            CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression), aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
+            CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression, receiverType, isImplicitThis), aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
         else if (aliases is not null)
             EmitCall(_context.AddByRefAliasMethod(convert, aliases));
         else

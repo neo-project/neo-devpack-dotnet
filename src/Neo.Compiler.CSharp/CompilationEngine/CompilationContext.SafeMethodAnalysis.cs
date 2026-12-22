@@ -169,25 +169,65 @@ namespace Neo.Compiler
                    && (IsAny || Targets.SetEquals(other.Targets));
         }
 
-        private readonly record struct ActiveTryFrame(int CatchIdx, int FinallyIdx, bool IsFinally, int EntryStackDepth);
+        private const int MaxTryNestingDepth = 16;
+
+        private readonly record struct ActiveTryFrame(
+            int CatchIdx,
+            int FinallyIdx,
+            bool IsFinally,
+            int EndIdx,
+            int EntryStackDepth);
+
+        private readonly struct FlowKey : IEquatable<FlowKey>
+        {
+            public int Idx { get; }
+            public ImmutableArray<ActiveTryFrame> Frames { get; }
+            private readonly int _hash;
+
+            public FlowKey(int idx, ImmutableArray<ActiveTryFrame> frames)
+            {
+                Idx = idx;
+                Frames = frames;
+                HashCode hc = new();
+                hc.Add(idx);
+                foreach (ActiveTryFrame f in frames)
+                    hc.Add(HashCode.Combine(f.CatchIdx, f.FinallyIdx, f.IsFinally, f.EndIdx));
+                _hash = hc.ToHashCode();
+            }
+
+            public bool Equals(FlowKey other)
+            {
+                if (Idx != other.Idx || _hash != other._hash || Frames.Length != other.Frames.Length)
+                    return false;
+                for (int i = 0; i < Frames.Length; i++)
+                {
+                    ActiveTryFrame a = Frames[i];
+                    ActiveTryFrame b = other.Frames[i];
+                    if (a.CatchIdx != b.CatchIdx ||
+                        a.FinallyIdx != b.FinallyIdx ||
+                        a.IsFinally != b.IsFinally ||
+                        a.EndIdx != b.EndIdx)
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            public override bool Equals(object? obj) => obj is FlowKey other && Equals(other);
+            public override int GetHashCode() => _hash;
+        }
 
         private sealed record DelegateFlowState(
             ImmutableArray<DelegateValue> Stack,
             ImmutableDictionary<int, DelegateValue> Locals,
             ImmutableDictionary<int, DelegateValue> Args,
-            ImmutableArray<ActiveTryFrame> TryFrames,
-            ImmutableDictionary<int, ImmutableHashSet<int>> FinallyEndTargets,
-            ImmutableHashSet<int> ExceptionalFinallySet)
+            ImmutableArray<ActiveTryFrame> TryFrames)
         {
             public bool StateEquals(DelegateFlowState other)
             {
                 if (Stack.Length != other.Stack.Length || !TryFrames.SequenceEqual(other.TryFrames))
                     return false;
-                if (!ExceptionalFinallySet.SetEquals(other.ExceptionalFinallySet) || FinallyEndTargets.Count != other.FinallyEndTargets.Count)
-                    return false;
-                foreach (var (finIdx, targets) in FinallyEndTargets)
-                    if (!other.FinallyEndTargets.TryGetValue(finIdx, out var otherTargets) || !targets.SetEquals(otherTargets))
-                        return false;
                 for (int i = 0; i < Stack.Length; i++)
                     if (!Stack[i].ValueEquals(other.Stack[i]))
                         return false;
@@ -222,26 +262,24 @@ namespace Neo.Compiler
                         : [.. Enumerable.Repeat(merged, paddedLen)];
                 }
 
-                ImmutableArray<ActiveTryFrame> frames = TryFrames.SequenceEqual(other.TryFrames)
-                    ? TryFrames
-                    : [.. TryFrames.Union(other.TryFrames)];
-
-                ImmutableDictionary<int, ImmutableHashSet<int>> endTargets = FinallyEndTargets;
-                if (!ReferenceEquals(FinallyEndTargets, other.FinallyEndTargets))
+                ImmutableArray<ActiveTryFrame> frames = TryFrames;
+                if (!TryFrames.SequenceEqual(other.TryFrames))
                 {
-                    var eb = FinallyEndTargets.ToBuilder();
-                    foreach (var (k, set) in other.FinallyEndTargets)
-                        eb[k] = eb.TryGetValue(k, out var cur) ? cur.Union(set) : set;
-                    endTargets = eb.ToImmutable();
+                    ImmutableArray<ActiveTryFrame>.Builder fb = TryFrames.ToBuilder();
+                    for (int i = 0; i < fb.Count; i++)
+                    {
+                        int minDepth = Math.Min(fb[i].EntryStackDepth, other.TryFrames[i].EntryStackDepth);
+                        if (minDepth != fb[i].EntryStackDepth)
+                            fb[i] = fb[i] with { EntryStackDepth = minDepth };
+                    }
+                    frames = fb.ToImmutable();
                 }
 
                 return new(
                     stack,
                     JoinDict(Locals, other.Locals),
                     JoinDict(Args, other.Args),
-                    frames,
-                    endTargets,
-                    ExceptionalFinallySet.Union(other.ExceptionalFinallySet));
+                    frames);
             }
 
             private static bool DictEquals(ImmutableDictionary<int, DelegateValue> a, ImmutableDictionary<int, DelegateValue> b)
@@ -545,37 +583,34 @@ namespace Neo.Compiler
                 ImmutableArray<DelegateValue>.Empty,
                 ImmutableDictionary<int, DelegateValue>.Empty,
                 initialArgs,
-                ImmutableArray<ActiveTryFrame>.Empty,
-                ImmutableDictionary<int, ImmutableHashSet<int>>.Empty,
-                ImmutableHashSet<int>.Empty);
+                ImmutableArray<ActiveTryFrame>.Empty);
 
-            Dictionary<int, DelegateFlowState> stateBefore = new();
-            Queue<int> worklist = new();
-            HashSet<int> queued = new();
+            Dictionary<FlowKey, DelegateFlowState> stateBefore = new();
+            Queue<FlowKey> worklist = new();
+            HashSet<FlowKey> queued = new();
 
             void Enqueue(int idx, DelegateFlowState state)
             {
                 if ((uint)idx >= (uint)instructions.Count)
                     return;
-                if (stateBefore.TryGetValue(idx, out var existing))
+                FlowKey key = new(idx, state.TryFrames);
+                if (stateBefore.TryGetValue(key, out var existing))
                 {
                     DelegateFlowState joined = existing.Join(state);
                     if (joined.StateEquals(existing))
                         return;
-                    stateBefore[idx] = joined;
+                    stateBefore[key] = joined;
                 }
                 else
                 {
-                    stateBefore[idx] = state;
+                    stateBefore[key] = state;
                 }
-                if (queued.Add(idx))
-                    worklist.Enqueue(idx);
+                if (queued.Add(key))
+                    worklist.Enqueue(key);
             }
 
             void PropagateToHandlers(
                 ImmutableArray<ActiveTryFrame> frames,
-                ImmutableDictionary<int, ImmutableHashSet<int>> endTargets,
-                ImmutableHashSet<int> excFinally,
                 ImmutableDictionary<int, DelegateValue> curLocals,
                 ImmutableDictionary<int, DelegateValue> curArgs,
                 IReadOnlyList<DelegateValue> curStack)
@@ -592,22 +627,14 @@ namespace Neo.Compiler
                         : [.. curStack.Take(keepDepth)];
                     if (frame.CatchIdx >= 0)
                     {
-                        var catchFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: false, keepDepth));
-                        Enqueue(frame.CatchIdx, new(prefix.Add(DelegateValue.Empty), curLocals, curArgs, catchFrames, endTargets, excFinally));
+                        var catchFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: false, EndIdx: -1, keepDepth));
+                        Enqueue(frame.CatchIdx, new(prefix.Add(DelegateValue.Empty), curLocals, curArgs, catchFrames));
                         return;
                     }
                     if (frame.FinallyIdx >= 0)
                     {
-                        var finFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: true, keepDepth));
-                        Enqueue(
-                            frame.FinallyIdx,
-                            new(
-                                prefix,
-                                curLocals,
-                                curArgs,
-                                finFrames,
-                                endTargets.Remove(frame.FinallyIdx),
-                                excFinally.Add(frame.FinallyIdx)));
+                        var finFrames = outer.Add(new ActiveTryFrame(-1, frame.FinallyIdx, IsFinally: true, EndIdx: -1, keepDepth));
+                        Enqueue(frame.FinallyIdx, new(prefix, curLocals, curArgs, finFrames));
                         return;
                     }
                 }
@@ -664,10 +691,11 @@ namespace Neo.Compiler
 
             while (worklist.Count > 0)
             {
-                int idx = worklist.Dequeue();
-                queued.Remove(idx);
+                FlowKey key = worklist.Dequeue();
+                queued.Remove(key);
+                int idx = key.Idx;
 
-                DelegateFlowState entry = stateBefore[idx];
+                DelegateFlowState entry = stateBefore[key];
                 Instruction ins = instructions[idx];
                 OpCode op = ins.OpCode;
 
@@ -675,15 +703,13 @@ namespace Neo.Compiler
                 ImmutableDictionary<int, DelegateValue> locals = entry.Locals;
                 ImmutableDictionary<int, DelegateValue> args = entry.Args;
                 ImmutableArray<ActiveTryFrame> tryFrames = entry.TryFrames;
-                ImmutableDictionary<int, ImmutableHashSet<int>> finallyEndTargets = entry.FinallyEndTargets;
-                ImmutableHashSet<int> exceptionalFinallySet = entry.ExceptionalFinallySet;
                 bool fallThrough = true;
 
                 DelegateFlowState Snapshot(ImmutableArray<DelegateValue> s)
-                    => new(s, locals, args, tryFrames, finallyEndTargets, exceptionalFinallySet);
+                    => new(s, locals, args, tryFrames);
 
                 if (!tryFrames.IsEmpty && CanInstructionFault(op))
-                    PropagateToHandlers(tryFrames, finallyEndTargets, exceptionalFinallySet, locals, args, stack);
+                    PropagateToHandlers(tryFrames, locals, args, stack);
 
                 if (TryDecodeSmallIntPush(ins, out int pushedInt))
                 {
@@ -963,8 +989,15 @@ namespace Neo.Compiler
                 {
                     int catchIdx = ins.Target?.Instruction is { } catchIns && indexByIns.TryGetValue(catchIns, out int cIdx) ? cIdx : -1;
                     int finallyIdx = ins.Target2?.Instruction is { } finallyIns && indexByIns.TryGetValue(finallyIns, out int fIdx) ? fIdx : -1;
-                    if (catchIdx >= 0 || finallyIdx >= 0)
-                        tryFrames = tryFrames.Add(new ActiveTryFrame(catchIdx, finallyIdx, IsFinally: false, stack.Count));
+                    if (tryFrames.Length >= MaxTryNestingDepth)
+                    {
+                        PropagateToHandlers(tryFrames, locals, args, stack);
+                        fallThrough = false;
+                    }
+                    else if (catchIdx >= 0 || finallyIdx >= 0)
+                    {
+                        tryFrames = tryFrames.Add(new ActiveTryFrame(catchIdx, finallyIdx, IsFinally: false, EndIdx: -1, stack.Count));
+                    }
                 }
                 else if (op is OpCode.ENDTRY or OpCode.ENDTRY_L)
                 {
@@ -972,20 +1005,22 @@ namespace Neo.Compiler
                     if (!tryFrames.IsEmpty)
                     {
                         ActiveTryFrame ended = tryFrames[^1];
-                        var outer = tryFrames.RemoveAt(tryFrames.Length - 1);
-                        if (!ended.IsFinally && ended.FinallyIdx >= 0)
+                        if (ended.IsFinally)
                         {
-                            var finFrames = outer.Add(new ActiveTryFrame(-1, ended.FinallyIdx, IsFinally: true, ended.EntryStackDepth));
-                            var curTargets = finallyEndTargets.TryGetValue(ended.FinallyIdx, out var set) ? set : ImmutableHashSet<int>.Empty;
-                            if (endIdx >= 0)
-                                curTargets = curTargets.Add(endIdx);
-                            Enqueue(
-                                ended.FinallyIdx,
-                                new([.. stack], locals, args, finFrames, finallyEndTargets.SetItem(ended.FinallyIdx, curTargets), exceptionalFinallySet.Remove(ended.FinallyIdx)));
+                            PropagateToHandlers(tryFrames, locals, args, stack);
                         }
-                        else if (endIdx >= 0)
+                        else
                         {
-                            Enqueue(endIdx, new([.. stack], locals, args, outer, finallyEndTargets, exceptionalFinallySet));
+                            var outer = tryFrames.RemoveAt(tryFrames.Length - 1);
+                            if (ended.FinallyIdx >= 0)
+                            {
+                                var finFrames = outer.Add(new ActiveTryFrame(-1, ended.FinallyIdx, IsFinally: true, endIdx, ended.EntryStackDepth));
+                                Enqueue(ended.FinallyIdx, new([.. stack], locals, args, finFrames));
+                            }
+                            else if (endIdx >= 0)
+                            {
+                                Enqueue(endIdx, new([.. stack], locals, args, outer));
+                            }
                         }
                     }
                     else if (endIdx >= 0)
@@ -1000,16 +1035,10 @@ namespace Neo.Compiler
                     {
                         ActiveTryFrame ended = tryFrames[^1];
                         var outer = tryFrames.RemoveAt(tryFrames.Length - 1);
-                        var nextEndTargets = finallyEndTargets.Remove(ended.FinallyIdx);
-                        var nextExc = exceptionalFinallySet.Remove(ended.FinallyIdx);
-
-                        if (finallyEndTargets.TryGetValue(ended.FinallyIdx, out var endSet))
-                        {
-                            foreach (int contIdx in endSet)
-                                Enqueue(contIdx, new([.. stack], locals, args, outer, nextEndTargets, nextExc));
-                        }
-                        if (exceptionalFinallySet.Contains(ended.FinallyIdx))
-                            PropagateToHandlers(outer, nextEndTargets, nextExc, locals, args, stack);
+                        if (ended.EndIdx >= 0)
+                            Enqueue(ended.EndIdx, new([.. stack], locals, args, outer));
+                        else
+                            PropagateToHandlers(outer, locals, args, stack);
                     }
                     fallThrough = false;
                 }

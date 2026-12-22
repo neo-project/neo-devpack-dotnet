@@ -1722,5 +1722,312 @@ public class InstanceSafeContract : SmartContract
             Assert.IsFalse(rawDelegateParam.Success);
             Assert.IsTrue(rawDelegateParam.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
         }
+
+        [TestMethod]
+        public void SafeMethod_ConditionalAndPatternReceiverInDerivedClass()
+        {
+            const string hierarchy = @"
+    public class Base
+    {
+        public virtual int Value
+        {
+            get => 1;
+            set { }
+        }
+
+        public virtual int Length => 2;
+
+        public virtual int this[int index] => index;
+
+        public virtual int Run() => 1;
+    }
+
+    public class Writer : Base
+    {
+        public override int Value
+        {
+            get
+            {
+                Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+                return 2;
+            }
+            set => Storage.Put(Storage.CurrentContext, ""k"", value);
+        }
+
+        public override int Length
+        {
+            get
+            {
+                Storage.Put(Storage.CurrentContext, ""k"", ""len"");
+                return 2;
+            }
+        }
+
+        public override int this[int index]
+        {
+            get
+            {
+                Storage.Put(Storage.CurrentContext, ""k"", index);
+                return index;
+            }
+        }
+
+        public override int Run()
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", ""run"");
+            return 2;
+        }
+    }";
+
+            string[] rejectedSnippets =
+            [
+                @"
+    public class Reader : Base
+    {
+        public static int Trigger(Base? target) => target?.Value ?? 0;
+    }
+    [Safe]
+    public static int Entry() => Reader.Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public int Trigger(Base? target) => target?.Value ?? 0;
+    }
+    [Safe]
+    public static int Entry() => new Reader().Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public static bool Trigger(Base? target) => target is { Value: 1 };
+    }
+    [Safe]
+    public static bool Entry() => Reader.Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public bool Trigger(Base? target) => target is { Value: 1 };
+    }
+    [Safe]
+    public static bool Entry() => new Reader().Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public int Trigger(Base? target) => target?[0] ?? 0;
+    }
+    [Safe]
+    public static int Entry() => new Reader().Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public int Trigger(Base target) => target[^1];
+    }
+    [Safe]
+    public static int Entry() => new Reader().Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public string Trigger(Base? target) => target?.Run().ToString() ?? """";
+    }
+    [Safe]
+    public static string Entry() => new Reader().Trigger(new Writer());",
+                @"
+    public class Reader : Base
+    {
+        public void Trigger(Base? target) { target?.Value += 1; }
+    }
+    [Safe]
+    public static void Entry() => new Reader().Trigger(new Writer());",
+            ];
+
+            foreach (string snippet in rejectedSnippets)
+            {
+                var rejected = TestHelper.CompileSingleContract(Compile(hierarchy + snippet));
+                Assert.IsFalse(rejected.Success, $"Expected NC3011 failure for:\n{snippet}");
+                Assert.IsTrue(
+                    rejected.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                    string.Join('\n', rejected.Diagnostics.Select(d => d.ToString())));
+            }
+
+            var safeLeafReader = TestHelper.CompileSingleContract(Compile(hierarchy + @"
+    public sealed class Reader : Base
+    {
+        public int ReadSelf() => this.Value + Value;
+        public static int ReadNarrow(Reader? r) => (r?.Value ?? 0) + (r?[0] ?? 0) + (r is { Value: 1 } ? 1 : 0);
+    }
+
+    public static int TouchWriter() => new Writer().Value + new Writer()[0] + new Writer().Run();
+
+    [Safe]
+    public static int Entry()
+    {
+        Reader r = new();
+        return r.ReadSelf() + Reader.ReadNarrow(r);
+    }"));
+
+            Assert.IsTrue(
+                safeLeafReader.Success,
+                string.Join('\n', safeLeafReader.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_FinallyIsolatesExceptionalAndDistinctEndTryPaths()
+        {
+            var exceptionalBeforeOverwrite = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Read()
+    {
+        System.Action action = Writer;
+        try
+        {
+            Runtime.Log(""step"");
+            action = Reader;
+        }
+        finally
+        {
+            Runtime.Log(""cleanup"");
+        }
+        action();
+    }"));
+
+            Assert.IsTrue(
+                exceptionalBeforeOverwrite.Success,
+                string.Join('\n', exceptionalBeforeOverwrite.Diagnostics.Select(d => d.ToString())));
+
+            var distinctEndTryTargets = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Read(bool early)
+    {
+        System.Action action = Reader;
+        try
+        {
+            if (early)
+            {
+                action = Writer;
+                return;
+            }
+            action = Reader;
+        }
+        finally
+        {
+            Runtime.Log(""cleanup"");
+        }
+        action();
+    }"));
+
+            Assert.IsTrue(
+                distinctEndTryTargets.Success,
+                string.Join('\n', distinctEndTryTargets.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_NestedFinallyPreservesContinuationAndDetectsWrites()
+        {
+            var nestedSafeContinuation = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Read(bool early)
+    {
+        System.Action action = Writer;
+        try
+        {
+            try
+            {
+                if (early)
+                {
+                    action = Writer;
+                    return;
+                }
+                Runtime.Log(""step"");
+                action = Reader;
+            }
+            finally
+            {
+                try
+                {
+                    Runtime.Log(""inner-cleanup"");
+                }
+                finally
+                {
+                    Runtime.Log(""inner-done"");
+                }
+            }
+            action();
+        }
+        catch
+        {
+            Runtime.Log(""caught"");
+        }
+    }"));
+
+            Assert.IsTrue(
+                nestedSafeContinuation.Success,
+                string.Join('\n', nestedSafeContinuation.Diagnostics.Select(d => d.ToString())));
+
+            var outerCatchInvokesUnwoundWriter = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Read()
+    {
+        System.Action action = Writer;
+        try
+        {
+            try
+            {
+                Runtime.Log(""step"");
+                action = Reader;
+            }
+            finally
+            {
+                Runtime.Log(""cleanup"");
+            }
+        }
+        catch
+        {
+            action();
+        }
+    }"));
+
+            Assert.IsFalse(outerCatchInvokesUnwoundWriter.Success);
+            Assert.IsTrue(outerCatchInvokesUnwoundWriter.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+
+            var innerFinallyInsideOuterFinallyWrites = TestHelper.CompileSingleContract(Compile(@"
+    private static void Reader() { }
+    private static void Writer() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void Read()
+    {
+        System.Action action = Reader;
+        try
+        {
+            Runtime.Log(""step"");
+        }
+        finally
+        {
+            try
+            {
+                Runtime.Log(""inner"");
+            }
+            finally
+            {
+                action = Writer;
+            }
+        }
+        action();
+    }"));
+
+            Assert.IsFalse(innerFinallyInsideOuterFinallyWrites.Success);
+            Assert.IsTrue(innerFinallyInsideOuterFinallyWrites.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+        }
     }
 }
