@@ -230,6 +230,12 @@ public class UnitTest_CrossTypeCapture
         (string members, string setup, string invocation)[] cases =
         [
             ("", "Func<int, int> next = Run;", "next(n - 1)"),
+            ("private static void Set(out Func<int, int> f) => f = Run;", "Func<int, int> next = v => v; Set(out next);", "next(n - 1)"),
+            ("private static void Set(ref Func<int, int> f) => f = Run;", "Func<int, int> next = v => v; Set(ref next);", "next(n - 1)"),
+            ("private static Func<int, int> Next = v => v; private static void Set(out Func<int, int> f) => f = Run;", "Set(out Next);", "Next(n - 1)"),
+            ("", "Func<int, int> next = v => v; (next, _) = ((Func<int, int>)Run, 0);", "next(n - 1)"),
+            ("private static Func<int, int> Next = v => v;", "(_, Next) = (0, (Func<int, int>)Run);", "Next(n - 1)"),
+            ("", "Func<int, int>[] callbacks = { Run };", "callbacks[0](n - 1)"),
             ("private static T Apply<T>(Func<T, T> f, T x) => f(x);", "", "Apply<int>(Run, n - 1)"),
             ("", "Func<int, int> next = v => v; next = v => Run(v);", "next(n - 1)"),
             ("", "Func<int, int> next = v => v; next = Run;", "next(n - 1)"),
@@ -301,13 +307,143 @@ public class UnitTest_CrossTypeCapture
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
     }
 
+    [TestMethod]
+    [DataRow("public int Value => Contract.Run(0);", "int result = helper.Value;")]
+    [DataRow("public int Value { set { Contract.Run(value); } }", "helper.Value = 0;")]
+    [DataRow("public int this[int n] => Contract.Run(n);", "int result = helper[0];")]
+    [DataRow("public int this[int n] { set => Contract.Run(value); }", "helper[0] = 0;")]
+    [DataRow("public static int operator +(Helper h, int n) => Contract.Run(n);", "int result = helper + 0;")]
+    [DataRow("public static int operator -(Helper h) => Contract.Run(0);", "int result = -helper;")]
+    [DataRow("public static implicit operator int(Helper h) => Contract.Run(0);", "int result = helper;")]
+    [DataRow("private int value = Contract.Run(0);", "")]
+    [DataRow("public int Value { get; } = Contract.Run(0); public Helper() { }", "")]
+    public void ImplicitCallsReportRecursion(string members, string statement)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> read = () => n;
+                    var helper = new Helper();
+                    {{statement}}
+                    return read();
+                }
+            }
+
+            public class Helper { {{members}} }
+            """;
+        AssertReportsCapture(source, CompilationOptions.OptimizationType.All);
+    }
+
+    [TestMethod]
+    [DataRow("interface", "", "", false)]
+    [DataRow("interface", "", "", true)]
+    [DataRow("abstract class", "public abstract", "override", false)]
+    [DataRow("abstract class", "public abstract", "override", true)]
+    public void DelegateFactoriesFollowConcreteImplementations(string kind, string declaration, string implementation, bool recursive)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> read = () => n;
+                    Provider p = new Helper();
+                    return p.Get()() + read();
+                }
+            }
+
+            public {{kind}} Provider { {{declaration}} Func<int> Get(); }
+            public class Helper : Provider { public {{implementation}} Func<int> Get() => () => {{(recursive ? "Contract.Run(0)" : "1")}}; }
+            """;
+        if (recursive)
+        {
+            AssertReportsCapture(source, CompilationOptions.OptimizationType.All);
+            return;
+        }
+
+        var context = TestHelper.CompileSingleContract(source);
+        if (kind == "interface")
+        {
+            // Interface dispatch is still unsupported by the VM lowering step.
+            Assert.IsFalse(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture));
+            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.InterfaceCall),
+                string.Join(Environment.NewLine, context.Diagnostics));
+            return;
+        }
+
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<RecursiveContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(4, contract.Run(3));
+    }
+
+    [TestMethod]
+    [DataRow("Set(out next);")]
+    [DataRow("Replace(ref next);")]
+    [DataRow("(next, _) = ((Func<int>)One, 0);")]
+    public void NonRecursiveDelegateWritesRemainSupported(string statement)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int One() => 1;
+                private static void Set(out Func<int> f) => f = One;
+                private static void Replace(ref Func<int> f) => f = One;
+
+                public static int Run(int n)
+                {
+                    Func<int> read = () => n;
+                    Func<int> next = () => 0;
+                    {{statement}}
+                    return next() + read();
+                }
+            }
+            """;
+        var context = TestHelper.CompileSingleContract(source);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+    }
+
+    [TestMethod]
+    [DataRow("foreach (var callback in callbacks) return callback() + read(); return read();")]
+    [DataRow("return callbacks[0]() + read();")]
+    public void UnresolvedListElementsReportCapture(string statement)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Run(Func<int>[] arr, int n)
+                {
+                    Func<int> read = () => n;
+                    var callbacks = new List<Func<int>>();
+                    callbacks.Add(arr[0]);
+                    {{statement}}
+                }
+            }
+            """;
+        AssertReportsCapture(source, CompilationOptions.OptimizationType.All);
+    }
+
     private static void AssertReportsCapture(string source, CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
         var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsFalse(context.Success, source);
-        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture &&
+            d.GetMessage().Contains("recursive method", StringComparison.Ordinal)),
             string.Join(Environment.NewLine, context.Diagnostics));
     }
 

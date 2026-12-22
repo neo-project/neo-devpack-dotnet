@@ -34,6 +34,7 @@ namespace Neo.Compiler
 
         private readonly CompilationContext _context;
         private readonly ISymbol? _typeOfContext;
+        private INamedTypeSymbol? _fieldInitializerContext;
         private CallingConvention _callingConvention = CallingConvention.Cdecl;
         private bool _inline;
         // _initSlot is a boolean flag that determines whether an INITSLOT instruction
@@ -118,7 +119,7 @@ namespace Neo.Compiler
         {
             // Lambdas are emitted as separate methods, but their overflow context
             // comes from the declaration site, even if invocation happens elsewhere.
-            if (symbol.MethodKind == MethodKind.AnonymousFunction && !symbol.DeclaringSyntaxReferences.IsEmpty)
+            if (symbol.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction && !symbol.DeclaringSyntaxReferences.IsEmpty)
             {
                 foreach (var scope in symbol.DeclaringSyntaxReferences[0].GetSyntax().Ancestors())
                 {
@@ -354,7 +355,7 @@ namespace Neo.Compiler
             _startTarget.Instruction = _instructions[0];
         }
 
-        private void ProcessFieldInitializer(SemanticModel model, IFieldSymbol field, Action? preInitialize, Action? postInitialize)
+        private void ProcessFieldInitializer(SemanticModel model, IFieldSymbol field, Action? preInitialize, Action? postInitialize, Action? onDefaultInitialize = null)
         {
             AttributeData? initialValue = _context.GetInitialValueAttribute(field, out var derivedParameterType);
             if (initialValue is null)
@@ -391,12 +392,26 @@ namespace Neo.Compiler
                 {
                     preInitialize?.Invoke();
                     if (initializer is null)
+                    {
+                        onDefaultInitialize?.Invoke();
                         PushDefault(field.Type);
+                    }
                     else
                     {
                         var assembly = (ISourceAssemblySymbol)field.ContainingAssembly;
                         model = assembly.Compilation.GetSemanticModel(syntaxNode.SyntaxTree);
-                        ConvertExpression(model, initializer.Value, syntaxNode);
+                        // The initializer syntax belongs to the generic definition, while this
+                        // field may belong to a constructed type such as GenericHolder<int>.
+                        INamedTypeSymbol? previousContext = _fieldInitializerContext;
+                        _fieldInitializerContext = field.ContainingType;
+                        try
+                        {
+                            ConvertExpression(model, initializer.Value, syntaxNode);
+                        }
+                        finally
+                        {
+                            _fieldInitializerContext = previousContext;
+                        }
                     }
                     postInitialize?.Invoke();
                 }

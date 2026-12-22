@@ -40,6 +40,13 @@ internal partial class MethodConvert
         ArgumentSyntax[] arguments = expression.ArgumentList.Arguments.ToArray();
         ISymbol symbol = model.GetSymbolInfo(expression.Expression).Symbol!;
 
+        // Validate tuple storage before resolving the factory's lowering, which
+        // can fail before its arguments are converted.
+        if (symbol is IMethodSymbol factory && IsValueTupleFactory(model, factory))
+            foreach (var argument in arguments)
+                if (GetCallbackLambda(model, argument.Expression) is { } lambda)
+                    ValidateCapturedLambda(model, lambda);
+
         if (symbol is IMethodSymbol methodSymbol && TryOptimizeParseInvocation(model, methodSymbol, arguments))
             return;
 
@@ -48,9 +55,9 @@ internal partial class MethodConvert
             case IEventSymbol @event:
                 ConvertEventInvocationExpression(model, @event, arguments);
                 break;
-            // ((Func<int, int>)Method)(x) invokes the delegate created by the cast, although
-            // Roslyn reports Method itself as the symbol of the cast.
-            case IMethodSymbol method when UnwrapParentheses(expression.Expression) is not CastExpressionSyntax:
+            // For ((Func<int>)Method)() and Factory()(), Roslyn reports the underlying
+            // method, but the outer call invokes the resulting delegate.
+            case IMethodSymbol method when UnwrapParentheses(expression.Expression) is not (CastExpressionSyntax or InvocationExpressionSyntax):
                 ConvertMethodInvocationExpression(model, method, expression.Expression, arguments);
                 break;
             default:

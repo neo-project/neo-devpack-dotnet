@@ -238,6 +238,8 @@ internal partial class MethodConvert
 
     private Instruction PushDefault(ITypeSymbol type)
     {
+        if (type.IsReadOnlySpanOfByte())
+            return Push(Array.Empty<byte>());
         // A struct is lowered to an array of its fields. Pushing null for it makes every field read
         // fault on the VM, so the default value has to be a zero-initialized struct of the same shape.
         if (type.IsStructArray())

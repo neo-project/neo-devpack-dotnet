@@ -60,6 +60,12 @@ internal partial class MethodConvert
         if (NeedInstanceConstructor(inlineSymbol) || inlineSymbol.Parameters.Any(parameter => IsByRef(parameter.RefKind)))
             return false;
 
+        // Captures need the callee's registration and parameter initialization before
+        // any branch runs. Reusing the caller's slots across expansions loses writes.
+        if (syntax.DescendantNodes().OfType<AnonymousFunctionExpressionSyntax>().Any(lambda =>
+            lambda.SyntaxTree != model.SyntaxTree || !model.AnalyzeDataFlow((SyntaxNode)lambda).CapturedInside.IsEmpty))
+            return false;
+
         IReadOnlyList<SyntaxNode>? inlineArguments = GetInlineArguments(symbol, inlineSymbol, instanceExpression, arguments);
         if (inlineArguments is null && inlineSymbol.Parameters.Length > 0)
             return false;
@@ -195,7 +201,7 @@ internal partial class MethodConvert
 
     private void ValidateMethodName()
     {
-        if (Symbol.Name.StartsWith("_") && !Symbol.IsInternalCoreMethod())
+        if (Symbol.MethodKind != MethodKind.LocalFunction && Symbol.Name.StartsWith("_") && !Symbol.IsInternalCoreMethod())
             throw new CompilationException(Symbol, DiagnosticId.InvalidMethodName, $"The method name {Symbol.Name} is not valid.");
     }
 

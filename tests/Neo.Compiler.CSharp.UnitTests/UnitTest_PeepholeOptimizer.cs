@@ -24,14 +24,14 @@ namespace Neo.Compiler.CSharp.UnitTests
     public class PeepholeOptimizerTests
     {
         [TestMethod]
-        public void Test_UseIncDec_RewritesConstantArithmetic()
+        public void Test_StrengthReduceArithmetic_RewritesConstantArithmetic()
         {
             using ScriptBuilder sb = new();
             sb.Emit(OpCode.PUSH1);
             sb.Emit(OpCode.ADD);
             sb.Emit(OpCode.RET);
 
-            var (optimizedNef, _, _) = Strategies.ApplyPeephole(CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.UseIncDec);
+            var (optimizedNef, _, _) = Strategies.ApplyPeephole(CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.StrengthReduceArithmetic);
             CollectionAssert.AreEqual(new[] { OpCode.INC, OpCode.RET },
                 new Script(optimizedNef.Script.AsMemory().ToArray()).EnumerateInstructions().Select(static item => item.instruction.OpCode).ToArray());
         }
@@ -325,7 +325,7 @@ namespace Neo.Compiler.CSharp.UnitTests
 
         // INC INC / DEC DEC is cheaper before Huyao but more expensive after it, so PUSH2 stays.
         [TestMethod]
-        public void Test_UseIncDec_Push2_IsNotRewritten()
+        public void Test_StrengthReduceArithmetic_Push2AddSub_IsNotRewritten()
         {
             foreach (var op in new[] { OpCode.ADD, OpCode.SUB })
             {
@@ -334,13 +334,13 @@ namespace Neo.Compiler.CSharp.UnitTests
                 foreach (var o in original) sb.Emit(o);
 
                 var (optimizedNef, _, _) = Strategies.ApplyPeephole(
-                    CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.UseIncDec);
+                    CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.StrengthReduceArithmetic);
                 Assert.AreSequenceEqual(original, new Script(optimizedNef.Script.AsMemory().ToArray()).EnumerateInstructions().Select(static i => i.instruction.OpCode).ToArray());
             }
         }
 
         [TestMethod]
-        public void Test_UseIncDec_Push1_AndPushInt8_Of_One_StillRewritten()
+        public void Test_StrengthReduceArithmetic_Push1_AndPushInt8_Of_One_StillRewritten()
         {
             using ScriptBuilder sb = new();
             sb.Emit(OpCode.PUSH1);
@@ -349,7 +349,7 @@ namespace Neo.Compiler.CSharp.UnitTests
             sb.Emit(OpCode.ADD);
             sb.Emit(OpCode.RET);
 
-            var (optimizedNef, _, _) = Strategies.ApplyPeephole(CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.UseIncDec);
+            var (optimizedNef, _, _) = Strategies.ApplyPeephole(CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.StrengthReduceArithmetic);
             Assert.AreSequenceEqual([OpCode.DEC, OpCode.INC, OpCode.RET],
                 new Script(optimizedNef.Script.AsMemory().ToArray()).EnumerateInstructions().Select(static i => i.instruction.OpCode).ToArray());
         }

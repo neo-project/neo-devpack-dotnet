@@ -117,15 +117,14 @@ internal partial class MethodConvert
             }
         }
 
-        bool nullableTarget = IsNullableValueType(tType);
         sType = GetNonNullableValueType(sType!);
+        if (sType.SpecialType == SpecialType.System_Object)
+            GuardObjectCast(tType);
         tType = GetNonNullableValueType(tType);
         if (sType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } sEnum)
             sType = sEnum.EnumUnderlyingType;
         if (tType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } tEnum)
             tType = tEnum.EnumUnderlyingType;
-        if (sType.SpecialType == SpecialType.System_Object)
-            GuardObjectCast(tType, nullableTarget);
         switch ((sType.Name, tType.Name))
         {
             case ("ByteString", "ECPoint"):
@@ -234,8 +233,13 @@ internal partial class MethodConvert
             nullableEnd.Instruction = AddInstruction(OpCode.NOP);
     }
 
-    private void GuardObjectCast(ITypeSymbol targetType, bool nullableTarget)
+    private void GuardObjectCast(ITypeSymbol targetType)
     {
+        bool nullableTarget = IsNullableValueType(targetType);
+        targetType = GetNonNullableValueType(targetType);
+        if (targetType is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: not null } targetEnum)
+            targetType = targetEnum.EnumUnderlyingType;
+
         bool integer = targetType.Name is "SByte" or "Byte" or "Int16" or "UInt16" or "Int32" or "UInt32" or "Int64" or "UInt64" or "Char" or "BigInteger";
         bool boolean = targetType.SpecialType == SpecialType.System_Boolean;
         int byteLength = targetType.Name switch
@@ -261,7 +265,24 @@ internal partial class MethodConvert
         IsType(integer ? StackItemType.Integer : boolean ? StackItemType.Boolean : StackItemType.ByteString);
         JumpTarget typeMatches = new();
         Jump(OpCode.JMPIF_L, typeMatches);
-        Throw();
+        if (integer || boolean)
+        {
+            // Storage values and iterator values are exposed as object but are ByteString
+            // stack items. Boxed strings have the same VM type and are accepted here too;
+            // integer casts still run the target range check below; boolean casts
+            // use the ByteString's VM truth value.
+            Dup();
+            IsType(StackItemType.ByteString);
+            JumpTarget byteStringMatches = new();
+            Jump(OpCode.JMPIF_L, byteStringMatches);
+            Throw();
+            byteStringMatches.Instruction = Nop();
+            Convert(integer ? StackItemType.Integer : StackItemType.Boolean);
+        }
+        else
+        {
+            Throw();
+        }
         typeMatches.Instruction = Nop();
 
         if (integer && targetType.Name != "BigInteger")

@@ -28,9 +28,9 @@ var matches = data is [1, .., 4];
 
 ### utf_8_string_literals - UTF-8 string literals
 
-Status: unsupported
+Status: supported
 Scope: method
-Notes: UTF-8 literals are rejected; use byte arrays to represent UTF-8 data.
+Notes: UTF-8 string literals (`"..."u8`, verbatim `@"..."u8`, and raw `"""..."""u8`) are emitted as their UTF-8 byte sequence (`ByteString`) and support `Length`, `IsEmpty`, byte indexing, `foreach`, and `ToArray()`.
 ```csharp
 var label = "neo"u8;
 int length = label.Length;

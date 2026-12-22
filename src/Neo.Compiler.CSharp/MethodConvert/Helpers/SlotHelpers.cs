@@ -410,7 +410,7 @@ internal partial class MethodConvert
         var argumentMap = MapArgumentsToParameters(model, symbol, arguments);
         var argumentExpressions = MapArgumentExpressionsToParameters(symbol, arguments);
 
-        if (ShouldPreserveArgumentEvaluationOrder(model, symbol, arguments))
+        if (ShouldPreserveArgumentEvaluationOrder(model, symbol, arguments, callingConvention))
         {
             if (TryPrepareParamsArgumentsPreservingEvaluationOrder(model, symbol, arguments, callingConvention))
                 return;
@@ -466,9 +466,7 @@ internal partial class MethodConvert
         return arguments.OfType<ArgumentSyntax>()
              .Where(p => p.NameColon is not null)
              .Select(p => (Symbol: (IParameterSymbol)ModelExtensions.GetSymbolInfo(model, p.NameColon!.Name).Symbol!, p.Expression))
-             .ToDictionary(p =>
-                 p.Symbol,
-                 p => p.Expression, (IEqualityComparer<IParameterSymbol>)SymbolEqualityComparer.Default);
+             .ToDictionary(p => p.Symbol, p => p.Expression, (IEqualityComparer<IParameterSymbol>)SymbolEqualityComparer.Default);
     }
 
     private static Dictionary<IParameterSymbol, ExpressionSyntax> MapArgumentExpressionsToParameters(IMethodSymbol symbol, IEnumerable<SyntaxNode> arguments)
@@ -515,7 +513,29 @@ internal partial class MethodConvert
 
     private static IEnumerable<IParameterSymbol> DetermineParameterOrder(IMethodSymbol symbol, CallingConvention callingConvention)
     {
-        return callingConvention == CallingConvention.Cdecl ? symbol.Parameters.Reverse() : symbol.Parameters;
+        return UsesReversedParameterOrder(callingConvention) ? symbol.Parameters.Reverse() : symbol.Parameters;
+    }
+
+    private static bool UsesReversedParameterOrder(CallingConvention callingConvention) => callingConvention == CallingConvention.Cdecl;
+
+    private static bool ArgumentsAlreadyFollowEmissionOrder(IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention)
+    {
+        bool reversed = UsesReversedParameterOrder(callingConvention);
+        int previousOrdinal = reversed ? symbol.Parameters.Length : -1;
+        bool[] seenParameters = new bool[symbol.Parameters.Length];
+        int positionalIndex = 0;
+        foreach (SyntaxNode argument in arguments)
+        {
+            if (!TryGetRegularArgumentExpression(symbol, argument, ref positionalIndex, out var parameter, out var expression) ||
+                parameter is null || expression is null || seenParameters[parameter.Ordinal])
+            {
+                return false;
+            }
+            if (reversed ? parameter.Ordinal >= previousOrdinal : parameter.Ordinal <= previousOrdinal) return false;
+            seenParameters[parameter.Ordinal] = true;
+            previousOrdinal = parameter.Ordinal;
+        }
+        return true;
     }
 
     private void PrepareArgumentsPreservingEvaluationOrder(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention)
@@ -527,12 +547,9 @@ internal partial class MethodConvert
         Dictionary<IParameterSymbol, Action> byRefArguments = new(SymbolEqualityComparer.Default);
         List<byte> anonymousSlots = [];
         int positionalIndex = 0;
-
         foreach (SyntaxNode argument in arguments)
         {
-            if (!TryGetRegularArgumentExpression(symbol, argument, ref positionalIndex, out IParameterSymbol? parameter, out ExpressionSyntax? expression) ||
-                parameter is null ||
-                expression is null)
+            if (!TryGetRegularArgumentExpression(symbol, argument, ref positionalIndex, out var parameter, out var expression) || parameter is null || expression is null)
                 continue;
 
             if (IsByRef(parameter.RefKind))
@@ -556,7 +573,7 @@ internal partial class MethodConvert
             else if (slots.TryGetValue(parameter, out byte slot))
                 AccessSlot(OpCode.LDLOC, slot);
             else
-                Push(parameter.ExplicitDefaultValue);
+                PushParameterDefaultValue(parameter);
         }
 
         foreach (byte slot in anonymousSlots)
@@ -640,7 +657,7 @@ internal partial class MethodConvert
                 else if (regularSlots.TryGetValue(parameter, out byte slot))
                     AccessSlot(OpCode.LDLOC, slot);
                 else
-                    Push(parameter.ExplicitDefaultValue);
+                    PushParameterDefaultValue(parameter);
                 continue;
             }
 
@@ -685,7 +702,7 @@ internal partial class MethodConvert
                 CopyStructValueBeforeStore(model, symbol.Parameters[i].Type, expression);
             }
             else
-                Push(symbol.Parameters[i].ExplicitDefaultValue);
+                PushParameterDefaultValue(symbol.Parameters[i]);
         }
 
         if (symbol.Parameters.Length > 1)
@@ -744,11 +761,10 @@ internal partial class MethodConvert
         }
     }
 
-    private static bool ShouldPreserveArgumentEvaluationOrder(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments)
+    private static bool ShouldPreserveArgumentEvaluationOrder(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention)
     {
         bool hasParams = symbol.Parameters.Any(parameter => parameter.IsParams);
-        if (!hasParams && symbol.Parameters.Length <= 1)
-            return false;
+        if (!hasParams && symbol.Parameters.Length <= 1) return false;
 
         foreach (SyntaxNode argument in arguments)
         {
@@ -756,9 +772,12 @@ internal partial class MethodConvert
                 return false;
         }
 
-        return symbol.Parameters.Any(parameter => IsByRef(parameter.RefKind)) || arguments
-            .Select(ExtractExpression)
-            .Any(expression => HasObservableEvaluationOrder(model, expression));
+        bool hasByRef = symbol.Parameters.Any(parameter => IsByRef(parameter.RefKind));
+        if (!hasByRef && !arguments.Select(ExtractExpression).Any(expression => HasObservableEvaluationOrder(model, expression)))
+            return false;
+        if (!hasParams && !hasByRef && ArgumentsAlreadyFollowEmissionOrder(symbol, arguments, callingConvention))
+            return false;
+        return true;
     }
 
     private static bool HasObservableEvaluationOrder(SemanticModel model, ExpressionSyntax expression)
@@ -777,11 +796,16 @@ internal partial class MethodConvert
                 case ImplicitObjectCreationExpressionSyntax:
                 case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
                 case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
+                case ConditionalAccessExpressionSyntax:
+                    return true;
+                case ExpressionSyntax convertedExpression when model.GetConversion(convertedExpression) is { IsUserDefined: true, MethodSymbol: { } conversion } &&
+                    !IsNoOpConversion(conversion):
+                    return true;
+                case IdentifierNameSyntax identifier when model.GetSymbolInfo(identifier).Symbol is IPropertySymbol:
                     return true;
                 case BinaryExpressionSyntax binary when model.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
                 case PrefixUnaryExpressionSyntax prefixOperator when model.GetSymbolInfo(prefixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
                 case PostfixUnaryExpressionSyntax postfixOperator when model.GetSymbolInfo(postfixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
-                    return true;
                 case MemberAccessExpressionSyntax memberAccess when model.GetSymbolInfo(memberAccess).Symbol is IPropertySymbol:
                 case ElementAccessExpressionSyntax elementAccess when model.GetSymbolInfo(elementAccess).Symbol is IPropertySymbol:
                     return true;
@@ -791,6 +815,21 @@ internal partial class MethodConvert
         return false;
     }
 
+    private static bool IsNoOpConversion(IMethodSymbol conversion)
+    {
+        // Integral values already use the VM Integer type. Widening to BigInteger
+        // emits no instructions, unlike explicit, range-checked narrowing conversions.
+        if (conversion.Name == "op_Implicit" &&
+            conversion.ContainingType.ToDisplayString() == "System.Numerics.BigInteger")
+            return true;
+
+        // The conversion itself emits no instructions. The operand is still checked
+        // for observable effects while traversing its syntax nodes.
+        return conversion.IsExtern && conversion.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "Neo.SmartContract.Framework.Attributes.OpCodeAttribute" &&
+            attribute.ConstructorArguments.Length > 0 &&
+            (OpCode)attribute.ConstructorArguments[0].Value! == OpCode.NOP);
+    }
     private bool TryProcessNamedArgument(SemanticModel model, Dictionary<IParameterSymbol, ExpressionSyntax> namedArguments, IParameterSymbol parameter)
     {
         if (!namedArguments.TryGetValue(parameter, out var expression)) return false;
@@ -844,6 +883,14 @@ internal partial class MethodConvert
             ConvertExpression(model, expression);
             CopyStructValueBeforeStore(model, parameter.Type, expression);
         }
+        else
+            PushParameterDefaultValue(parameter);
+    }
+
+    private void PushParameterDefaultValue(IParameterSymbol parameter)
+    {
+        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsReadOnlySpanOfByte())
+            PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);
     }
