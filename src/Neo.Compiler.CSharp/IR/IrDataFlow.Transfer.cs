@@ -32,12 +32,15 @@ public static partial class IrDataFlow
         int[] localGen,
         int[] argGen,
         ref bool isDynamic,
+        ref int minDepth,
         ref int? topSavedDepth,
         ref ImmutableDictionary<int, int> savedDepths,
         Dictionary<int, IReadOnlyList<IrStackValue>> consumedMap,
         Dictionary<int, IReadOnlyList<IrStackValue>> producedMap,
         Func<int, int, int> allocateStableId)
     {
+        bool wasDynamic = isDynamic;
+        int preCount = stack.Count;
         int ordinal = 0;
         int AllocateNext() => allocateStableId(instruction.Index, ordinal++);
         ExecuteInstructionCore(
@@ -54,6 +57,50 @@ public static partial class IrDataFlow
             consumedMap,
             producedMap,
             AllocateNext);
+
+        if (!isDynamic)
+        {
+            minDepth = stack.Count;
+        }
+        else
+        {
+            int baseMin = wasDynamic ? minDepth : preCount;
+            OpCode op = instruction.OpCode;
+            if (op is OpCode.INITSLOT or OpCode.CLEAR)
+            {
+                minDepth = 0;
+            }
+            else if (op == OpCode.UNPACK)
+            {
+                minDepth = Math.Max(1, baseMin);
+            }
+            else if (op is OpCode.PACK or OpCode.PACKSTRUCT or OpCode.PACKMAP)
+            {
+                minDepth = 1;
+            }
+            else if (op is OpCode.CALL or OpCode.CALL_L or OpCode.CALLT or OpCode.SYSCALL or OpCode.CALLA)
+            {
+                if (instruction.CallSignature is { } sig)
+                {
+                    int pops = op == OpCode.CALLA ? 1 + sig.ArgumentCount : sig.ArgumentCount;
+                    minDepth = Math.Max(0, baseMin - pops) + (sig.ReturnsValue ? 1 : 0);
+                }
+                else
+                {
+                    minDepth = 0;
+                }
+            }
+            else if (IrOpStackEffect.TryGetStaticEffect(op, out IrStackEffect eff))
+            {
+                minDepth = eff.ClearsStack ? 0 : Math.Max(0, baseMin - eff.PopCount) + eff.PushCount;
+            }
+            else
+            {
+                minDepth = 0;
+            }
+        }
+
+        savedDepths = PruneSavedDepthsAbove(savedDepths, minDepth);
     }
 
     private static void ExecuteInstructionCore(

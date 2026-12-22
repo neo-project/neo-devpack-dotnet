@@ -26,6 +26,9 @@ public static partial class IrStackVerifier
         IrBasicBlock block,
         ref StackState state,
         bool isFinallyRelativePass,
+        Dictionary<int, bool> finallyCompletesNormally,
+        Dictionary<int, StackState> entryStates,
+        Queue<int> worklist,
         List<IrVerificationDiagnostic> diagnostics)
     {
         for (int instrIndex = 0; instrIndex < block.Instructions.Count; instrIndex++)
@@ -74,8 +77,8 @@ public static partial class IrStackVerifier
                     return false;
                 }
 
-                if ((!state.IsLowerBound && state.Depth != paramCount) ||
-                    (state.IsLowerBound && state.Depth > paramCount))
+                if ((!state.IsDynamicArity && state.Depth != paramCount) ||
+                    (state.IsDynamicArity && state.Depth > paramCount))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     AddDiagnostic(diagnostics, function, block, instruction,
@@ -83,7 +86,7 @@ public static partial class IrStackVerifier
                     return false;
                 }
 
-                state = StackState.Exact(0, state.ActiveFinallyIds, state.SavedDepths, slotsInitialized: true, isAbsoluteRestoredDepth: state.IsAbsoluteRestoredDepth);
+                state = StackState.Exact(0, state.ActiveTryScopes, state.SavedDepths, slotsInitialized: true, isAbsoluteRestoredDepth: state.IsAbsoluteRestoredDepth);
                 continue;
             }
 
@@ -152,7 +155,7 @@ public static partial class IrStackVerifier
             if (IrOpStackEffect.TryDecodeSlotAccess(op, instruction.Operand.Span, out var slotKind, out bool isStore, out int slotIdx) &&
                 slotKind == IrSlotKind.Local && isStore)
             {
-                if (!state.IsLowerBound && state.Depth < 1)
+                if (!state.IsDynamicArity && state.Depth < 1)
                 {
                     ReportUnderflow(function, block, instruction, 1, state.Depth, isFinallyRelativePass, diagnostics);
                     return false;
@@ -185,23 +188,41 @@ public static partial class IrStackVerifier
 
             if (effect.ClearsStack)
             {
-                state = StackState.Exact(0, state.ActiveFinallyIds, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth);
+                state = StackState.Exact(0, state.ActiveTryScopes, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth);
                 continue;
             }
 
-            if (!state.IsLowerBound && state.Depth < effect.PopCount)
+            if (!state.IsDynamicArity && state.Depth < effect.PopCount)
             {
                 ReportUnderflow(function, block, instruction, effect.PopCount, state.Depth, isFinallyRelativePass, diagnostics);
                 return false;
             }
 
+            if (CanInvokeCatchHandler(op))
+            {
+                int postPop = Math.Max(0, state.Depth - effect.PopCount);
+                PropagateEnclosingCatches(
+                    function,
+                    block,
+                    instruction,
+                    state,
+                    postPop,
+                    onlyUnvisited: false,
+                    finallyCompletesNormally,
+                    entryStates,
+                    worklist,
+                    diagnostics);
+            }
+
             if (lowerBoundDepth is int minDepth)
             {
-                state = StackState.AtLeast(minDepth, state.ActiveFinallyIds, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth);
+                ImmutableDictionary<int, int> postPopSaved = IrDataFlow.PruneSavedDepthsAbove(state.SavedDepths, Math.Max(0, state.Depth - effect.PopCount));
+                state = StackState.AtLeast(minDepth, state.ActiveTryScopes, postPopSaved, state.SlotsInitialized, state.IsAbsoluteRestoredDepth, isDynamicArity: true);
             }
             else if (clearConstants && !state.IsLowerBound)
             {
-                state = StackState.Exact(state.Depth - effect.PopCount + effect.PushCount, state.ActiveFinallyIds, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth);
+                ImmutableDictionary<int, int> postPopSaved = IrDataFlow.PruneSavedDepthsAbove(state.SavedDepths, Math.Max(0, state.Depth - effect.PopCount));
+                state = StackState.Exact(state.Depth - effect.PopCount + effect.PushCount, state.ActiveTryScopes, postPopSaved, state.SlotsInitialized, state.IsAbsoluteRestoredDepth);
             }
             else
             {
@@ -482,7 +503,7 @@ public static partial class IrStackVerifier
 
             case OpCode.PACK:
             case OpCode.PACKSTRUCT:
-                if (!state.IsLowerBound && state.Depth < 1)
+                if (!state.IsDynamicArity && state.Depth < 1)
                 {
                     effect = new IrStackEffect(1, 1);
                     return true;
@@ -504,7 +525,7 @@ public static partial class IrStackVerifier
                 return true;
 
             case OpCode.PACKMAP:
-                if (!state.IsLowerBound && state.Depth < 1)
+                if (!state.IsDynamicArity && state.Depth < 1)
                 {
                     effect = new IrStackEffect(1, 1);
                     return true;
@@ -525,7 +546,7 @@ public static partial class IrStackVerifier
                 return true;
 
             case OpCode.PICK:
-                if (!state.IsLowerBound && state.Depth < 2)
+                if (!state.IsDynamicArity && state.Depth < 2)
                 {
                     ReportUnderflow(function, block, instruction, 2, state.Depth, isFinallyRelativePass, diagnostics);
                     effect = default;
@@ -545,7 +566,7 @@ public static partial class IrStackVerifier
                 return true;
 
             case OpCode.REVERSEN:
-                if (!state.IsLowerBound && state.Depth < 1)
+                if (!state.IsDynamicArity && state.Depth < 1)
                 {
                     effect = new IrStackEffect(1, 0);
                     return true;
@@ -577,5 +598,9 @@ public static partial class IrStackVerifier
                 return false;
         }
     }
+
+    private static bool CanInvokeCatchHandler(OpCode op) =>
+        op is OpCode.THROW or OpCode.PICKITEM or OpCode.SETITEM or
+        OpCode.CALL or OpCode.CALL_L or OpCode.CALLA or OpCode.CALLT or OpCode.SYSCALL or OpCode.ENDFINALLY;
 
 }

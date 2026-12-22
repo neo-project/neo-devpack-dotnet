@@ -33,6 +33,7 @@ public static partial class IrStackVerifier
             [finallyEntry.Id] = StackState.Exact(0, slotsInitialized: function.HasInitSlot),
         };
         HashSet<int> verifiedRestoreDropBlocks = [];
+        Dictionary<int, int> matchedDropByHeader = [];
         Queue<int> worklist = new();
         worklist.Enqueue(finallyEntry.Id);
         bool reachedEndFinally = false;
@@ -46,8 +47,9 @@ public static partial class IrStackVerifier
 
             if (TryMatchDepthRestoreLoop(function, block, state.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
             {
+                matchedDropByHeader[blockId] = dropBlockId;
                 verifiedRestoreDropBlocks.Add(dropBlockId);
-                if (!state.IsLowerBound && state.Depth < restoredDepth)
+                if (!state.IsDynamicArity && state.Depth < restoredDepth)
                 {
                     AddDiagnostic(diagnostics, function, block, block.Instructions[0],
                         $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop.");
@@ -59,7 +61,7 @@ public static partial class IrStackVerifier
                     block,
                     block.Terminator,
                     resumeBlockId,
-                    StackState.Exact(restoredDepth, state.ActiveFinallyIds, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth),
+                    StackState.Exact(restoredDepth, state.ActiveTryScopes, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth),
                     entryStates,
                     worklist,
                     diagnostics);
@@ -70,23 +72,31 @@ public static partial class IrStackVerifier
             {
                 // MethodConvert restores to function-entry absolute depth inside finally on throwing paths;
                 // mark the resumed state so reaching ENDFINALLY afterward is rejected.
+                matchedDropByHeader[blockId] = absDropBlockId;
                 verifiedRestoreDropBlocks.Add(absDropBlockId);
                 PropagateEdge(
                     function,
                     block,
                     block.Terminator,
                     absResumeBlockId,
-                    StackState.Exact(absRestoredDepth, state.ActiveFinallyIds, state.SavedDepths, state.SlotsInitialized, isAbsoluteRestoredDepth: true),
+                    StackState.Exact(absRestoredDepth, state.ActiveTryScopes, state.SavedDepths, state.SlotsInitialized, isAbsoluteRestoredDepth: true),
                     entryStates,
                     worklist,
                     diagnostics);
                 continue;
             }
 
+            if (matchedDropByHeader.Remove(blockId, out int prevDropId))
+            {
+                verifiedRestoreDropBlocks.Remove(prevDropId);
+                if (entryStates.ContainsKey(prevDropId))
+                    worklist.Enqueue(prevDropId);
+            }
+
             if (verifiedRestoreDropBlocks.Contains(blockId))
                 continue;
 
-            if (!ExecuteBlock(function, block, ref state, isFinallyRelativePass: true, diagnostics))
+            if (!ExecuteBlock(function, block, ref state, isFinallyRelativePass: true, finallyCompletesNormally, entryStates, worklist, diagnostics))
                 continue;
 
             IrInstruction term = block.Terminator;
@@ -97,14 +107,14 @@ public static partial class IrStackVerifier
                     AddDiagnostic(diagnostics, function, block, term,
                         "Cannot reach ENDFINALLY after restoring to function-entry absolute stack depth.");
                 }
-                if (!state.ActiveFinallyIds.IsEmpty)
+                if (!state.ActiveTryScopes.IsEmpty)
                 {
                     AddDiagnostic(diagnostics, function, block, term,
                         "ENDFINALLY executed with an unclosed inner TRY scope.");
                 }
                 reachedEndFinally = true;
-                if ((!state.IsLowerBound && state.Depth != 0) ||
-                    (state.IsLowerBound && state.Depth > 0))
+                if ((!state.IsDynamicArity && state.Depth != 0) ||
+                    (state.IsDynamicArity && state.Depth > 0))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     AddDiagnostic(diagnostics, function, block, term,
@@ -138,24 +148,24 @@ public static partial class IrStackVerifier
     {
         if (IrOpStackEffect.IsTry(term.OpCode))
         {
-            bool hasCatch = false;
+            int? catchId = null;
             int? finallyId = null;
             foreach (IrControlFlowEdge edge in block.OutgoingEdges)
             {
                 if (edge.Kind == IrEdgeKind.TryCatch)
-                    hasCatch = true;
+                    catchId = edge.TargetBlockId;
                 else if (edge.Kind == IrEdgeKind.TryFinally)
                     finallyId = edge.TargetBlockId;
             }
 
-            if (!hasCatch && !finallyId.HasValue)
+            if (!catchId.HasValue && !finallyId.HasValue)
             {
                 AddDiagnostic(diagnostics, function, block, term,
                     "TRY instruction must specify at least a catch or finally handler.");
                 return;
             }
 
-            if (term.BranchTargetOffset.HasValue && term.BranchTargetOffset.Value != 0 && !hasCatch)
+            if (term.BranchTargetOffset.HasValue && term.BranchTargetOffset.Value != 0 && !catchId.HasValue)
             {
                 AddDiagnostic(diagnostics, function, block, term,
                     $"TRY catch target offset 0x{term.BranchTargetOffset.Value:X4} could not be resolved.");
@@ -169,57 +179,50 @@ public static partial class IrStackVerifier
                 return;
             }
 
-            ImmutableStack<int?> nestedFinallyIds = state.ActiveFinallyIds.Push(finallyId);
+            if (catchId is int targetCatch && !function.BlocksById.ContainsKey(targetCatch))
+            {
+                AddDiagnostic(diagnostics, function, block, term,
+                    $"Control-flow edge targets missing block bb{targetCatch}.");
+                return;
+            }
+
+            ImmutableHashSet<int> catchIds = catchId is int cid
+                ? ImmutableHashSet.Create(cid)
+                : ImmutableHashSet<int>.Empty;
+            ImmutableStack<ActiveTryScope> nestedScopes = state.ActiveTryScopes.Push(
+                new ActiveTryScope(catchIds, CanUnwindPastCatch: !catchId.HasValue, finallyId));
             foreach (IrControlFlowEdge edge in block.OutgoingEdges)
             {
-                switch (edge.Kind)
-                {
-                    case IrEdgeKind.TryFinally:
-                        break;
-                    case IrEdgeKind.TryCatch:
-                        PropagateEdge(
-                            function,
-                            block,
-                            term,
-                            edge.TargetBlockId,
-                            StackState.AtLeast(
-                                1,
-                                nestedFinallyIds,
-                                FilterCatchSavedDepths(function, block, state.SavedDepths),
-                                state.SlotsInitialized,
-                                state.IsAbsoluteRestoredDepth),
-                            entryStates,
-                            worklist,
-                            diagnostics);
-                        break;
-                    default:
-                        PropagateEdge(
-                            function,
-                            block,
-                            term,
-                            edge.TargetBlockId,
-                            state.WithFinallyStack(nestedFinallyIds),
-                            entryStates,
-                            worklist,
-                            diagnostics);
-                        break;
-                }
+                if (edge.Kind is IrEdgeKind.TryFinally or IrEdgeKind.TryCatch)
+                    continue;
+
+                PropagateEdge(
+                    function,
+                    block,
+                    term,
+                    edge.TargetBlockId,
+                    state.WithTryScopes(nestedScopes),
+                    entryStates,
+                    worklist,
+                    diagnostics);
             }
             return;
         }
 
         if (IrOpStackEffect.IsEndTry(term.OpCode))
         {
-            if (state.ActiveFinallyIds.IsEmpty)
+            if (state.ActiveTryScopes.IsEmpty)
             {
                 AddDiagnostic(diagnostics, function, block, term,
                     "ENDTRY encountered with an empty exception-handler stack.");
                 return;
             }
 
-            ImmutableStack<int?> afterEndTry = state.ActiveFinallyIds.Pop(out int? exitedFinallyId);
+            SeedUnvisitedEnclosingCatch(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics);
 
-            if (exitedFinallyId is int fid && finallyCompletesNormally.TryGetValue(fid, out bool canComplete) && !canComplete)
+            ImmutableStack<ActiveTryScope> afterEndTry = state.ActiveTryScopes.Pop(out ActiveTryScope exitedScope);
+
+            if (exitedScope.FinallyId is int fid && finallyCompletesNormally.TryGetValue(fid, out bool canComplete) && !canComplete)
             {
                 // The associated finally handler unconditionally throws or aborts, so ENDTRY never resumes at endPointer.
                 return;
@@ -231,7 +234,7 @@ public static partial class IrStackVerifier
                 if (edge.Kind == IrEdgeKind.EndTryResume)
                 {
                     sawResume = true;
-                    PropagateEdge(function, block, term, edge.TargetBlockId, state.WithFinallyStack(afterEndTry), entryStates, worklist, diagnostics);
+                    PropagateEdge(function, block, term, edge.TargetBlockId, state.WithTryScopes(afterEndTry), entryStates, worklist, diagnostics);
                 }
             }
             if (!sawResume)
@@ -241,6 +244,9 @@ public static partial class IrStackVerifier
             }
             return;
         }
+
+        if (IrOpStackEffect.TerminatesFallThrough(term.OpCode))
+            SeedUnvisitedEnclosingCatch(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics);
 
         if (IrOpStackEffect.IsConditionalBranch(term.OpCode))
         {
@@ -294,26 +300,97 @@ public static partial class IrStackVerifier
         }
     }
 
-    private static ImmutableDictionary<int, int> FilterCatchSavedDepths(
+    private static void SeedUnvisitedEnclosingCatch(
         IrFunction function,
-        IrBasicBlock tryBlock,
+        IrBasicBlock block,
+        IrInstruction term,
+        StackState state,
+        Dictionary<int, bool> finallyCompletesNormally,
+        Dictionary<int, StackState> entryStates,
+        Queue<int> worklist,
+        List<IrVerificationDiagnostic> diagnostics)
+        => PropagateEnclosingCatches(
+            function,
+            block,
+            term,
+            state,
+            postPopDepth: state.Depth,
+            onlyUnvisited: true,
+            finallyCompletesNormally,
+            entryStates,
+            worklist,
+            diagnostics);
+
+    private static void PropagateEnclosingCatches(
+        IrFunction function,
+        IrBasicBlock block,
+        IrInstruction instruction,
+        StackState state,
+        int postPopDepth,
+        bool onlyUnvisited,
+        Dictionary<int, bool> finallyCompletesNormally,
+        Dictionary<int, StackState> entryStates,
+        Queue<int> worklist,
+        List<IrVerificationDiagnostic> diagnostics)
+    {
+        ImmutableStack<ActiveTryScope> cur = state.ActiveTryScopes;
+        ImmutableDictionary<int, int> curSaved = IrDataFlow.PruneSavedDepthsAbove(state.SavedDepths, postPopDepth);
+        while (!cur.IsEmpty)
+        {
+            cur = cur.Pop(out ActiveTryScope scope);
+            foreach (int cid in scope.CatchBlockIds)
+            {
+                if (onlyUnvisited && entryStates.ContainsKey(cid))
+                    continue;
+
+                ImmutableStack<ActiveTryScope> catchScopes = cur.Push(
+                    new ActiveTryScope(ImmutableHashSet<int>.Empty, CanUnwindPastCatch: true, scope.FinallyId));
+                PropagateEdge(
+                    function,
+                    block,
+                    instruction,
+                    cid,
+                    StackState.AtLeast(
+                        postPopDepth + 1,
+                        catchScopes,
+                        curSaved,
+                        state.SlotsInitialized,
+                        state.IsAbsoluteRestoredDepth,
+                        isDynamicArity: state.IsDynamicArity),
+                    entryStates,
+                    worklist,
+                    diagnostics);
+            }
+
+            if (!scope.CanUnwindPastCatch)
+                break;
+
+            if (scope.FinallyId is int fid)
+            {
+                if (finallyCompletesNormally.TryGetValue(fid, out bool canComplete) && !canComplete)
+                    break;
+                curSaved = StripLocalsWrittenInFinally(function, fid, curSaved);
+            }
+        }
+    }
+
+    private static ImmutableDictionary<int, int> StripLocalsWrittenInFinally(
+        IrFunction function,
+        int finallyEntryBlockId,
         ImmutableDictionary<int, int> savedDepths)
     {
         if (savedDepths.IsEmpty)
             return savedDepths;
 
-        Queue<(int BlockId, int Nesting)> queue = new();
-        HashSet<(int BlockId, int Nesting)> visited = [];
-        foreach (IrControlFlowEdge edge in tryBlock.OutgoingEdges)
-        {
-            if (edge.Kind == IrEdgeKind.FallThrough && visited.Add((edge.TargetBlockId, 1)))
-                queue.Enqueue((edge.TargetBlockId, 1));
-        }
+        Queue<int> queue = new();
+        HashSet<int> visited = [];
+        if (visited.Add(finallyEntryBlockId))
+            queue.Enqueue(finallyEntryBlockId);
 
         ImmutableDictionary<int, int>.Builder? builder = null;
-        while (queue.TryDequeue(out var item))
+        while (queue.TryDequeue(out int bid))
         {
-            if (!function.BlocksById.TryGetValue(item.BlockId, out IrBasicBlock? b))
+            if (!function.BlocksById.TryGetValue(bid, out IrBasicBlock? b))
                 continue;
 
             foreach (IrInstruction ins in b.Instructions)
@@ -326,35 +403,13 @@ public static partial class IrStackVerifier
                 }
             }
 
-            OpCode termOp = b.Terminator.OpCode;
-            if (IrOpStackEffect.IsTry(termOp))
-            {
-                foreach (IrControlFlowEdge e in b.OutgoingEdges)
-                {
-                    int nextNesting = e.Kind == IrEdgeKind.TryFinally ? item.Nesting : item.Nesting + 1;
-                    if (visited.Add((e.TargetBlockId, nextNesting)))
-                        queue.Enqueue((e.TargetBlockId, nextNesting));
-                }
+            if (b.Terminator.OpCode == OpCode.ENDFINALLY)
                 continue;
-            }
-
-            if (IrOpStackEffect.IsEndTry(termOp))
-            {
-                if (item.Nesting > 1)
-                {
-                    foreach (IrControlFlowEdge e in b.OutgoingEdges)
-                    {
-                        if (e.Kind == IrEdgeKind.EndTryResume && visited.Add((e.TargetBlockId, item.Nesting - 1)))
-                            queue.Enqueue((e.TargetBlockId, item.Nesting - 1));
-                    }
-                }
-                continue;
-            }
 
             foreach (IrControlFlowEdge e in b.OutgoingEdges)
             {
-                if (visited.Add((e.TargetBlockId, item.Nesting)))
-                    queue.Enqueue((e.TargetBlockId, item.Nesting));
+                if (visited.Add(e.TargetBlockId))
+                    queue.Enqueue(e.TargetBlockId);
             }
         }
 
@@ -381,21 +436,50 @@ public static partial class IrStackVerifier
         return builder is null ? left : builder.ToImmutable();
     }
 
-    private static bool FinallyStacksEqual(ImmutableStack<int?> left, ImmutableStack<int?> right)
+    private static bool TryMergeTryScopes(
+        ImmutableStack<ActiveTryScope> existing,
+        ImmutableStack<ActiveTryScope> incoming,
+        out ImmutableStack<ActiveTryScope> merged,
+        out bool changed)
     {
-        if (ReferenceEquals(left, right))
+        merged = existing;
+        changed = false;
+        if (ReferenceEquals(existing, incoming))
             return true;
 
-        ImmutableStack<int?> a = left;
-        ImmutableStack<int?> b = right;
+        List<ActiveTryScope> frames = [];
+        ImmutableStack<ActiveTryScope> a = existing;
+        ImmutableStack<ActiveTryScope> b = incoming;
         while (!a.IsEmpty && !b.IsEmpty)
         {
-            if (a.Peek() != b.Peek())
+            a = a.Pop(out ActiveTryScope sa);
+            b = b.Pop(out ActiveTryScope sb);
+            if (sa.FinallyId != sb.FinallyId)
                 return false;
-            a = a.Pop();
-            b = b.Pop();
+
+            ImmutableHashSet<int> unionCatches = sa.CatchBlockIds;
+            foreach (int cid in sb.CatchBlockIds)
+                unionCatches = unionCatches.Add(cid);
+
+            bool unionUnwind = sa.CanUnwindPastCatch || sb.CanUnwindPastCatch;
+            if (unionCatches.Count != sa.CatchBlockIds.Count || unionUnwind != sa.CanUnwindPastCatch)
+                changed = true;
+
+            frames.Add(new ActiveTryScope(unionCatches, unionUnwind, sa.FinallyId));
         }
-        return a.IsEmpty && b.IsEmpty;
+
+        if (!a.IsEmpty || !b.IsEmpty)
+            return false;
+
+        if (changed)
+        {
+            ImmutableStack<ActiveTryScope> rebuilt = ImmutableStack<ActiveTryScope>.Empty;
+            for (int i = frames.Count - 1; i >= 0; i--)
+                rebuilt = rebuilt.Push(frames[i]);
+            merged = rebuilt;
+        }
+
+        return true;
     }
 
     private static void PropagateEdge(
@@ -422,7 +506,7 @@ public static partial class IrStackVerifier
             return;
         }
 
-        if (!FinallyStacksEqual(existing.ActiveFinallyIds, incoming.ActiveFinallyIds))
+        if (!TryMergeTryScopes(existing.ActiveTryScopes, incoming.ActiveTryScopes, out ImmutableStack<ActiveTryScope> mergedScopes, out bool scopesChanged))
         {
             AddDiagnostic(diagnostics, function, sourceBlock, sourceInstruction,
                 $"Inconsistent active exception-handler stack at join block bb{targetBlockId}.");
@@ -437,6 +521,7 @@ public static partial class IrStackVerifier
         }
 
         bool mergedAbsRestored = existing.IsAbsoluteRestoredDepth || incoming.IsAbsoluteRestoredDepth;
+        bool mergedDynamicArity = existing.IsDynamicArity || incoming.IsDynamicArity;
         ImmutableDictionary<int, int> mergedSavedDepths = IntersectSavedDepths(existing.SavedDepths, incoming.SavedDepths);
         bool savedDepthsChanged = mergedSavedDepths.Count != existing.SavedDepths.Count;
 
@@ -449,7 +534,7 @@ public static partial class IrStackVerifier
                 return;
             }
 
-            bool changed = savedDepthsChanged || mergedAbsRestored != existing.IsAbsoluteRestoredDepth;
+            bool changed = scopesChanged || savedDepthsChanged || mergedAbsRestored != existing.IsAbsoluteRestoredDepth;
             var builder = existing.Values.ToBuilder();
             for (int i = 0; i < builder.Count; i++)
             {
@@ -470,7 +555,7 @@ public static partial class IrStackVerifier
                     existing.Depth,
                     isLowerBound: false,
                     builder.ToImmutable(),
-                    existing.ActiveFinallyIds,
+                    mergedScopes,
                     mergedSavedDepths,
                     mergedSavedDepth,
                     existing.SlotsInitialized,
@@ -493,14 +578,22 @@ public static partial class IrStackVerifier
         }
 
         int minDepth = Math.Min(existing.Depth, incoming.Depth);
-        if (!existing.IsLowerBound || minDepth < existing.Depth || savedDepthsChanged || mergedAbsRestored != existing.IsAbsoluteRestoredDepth)
+        ImmutableDictionary<int, int> prunedSaved = IrDataFlow.PruneSavedDepthsAbove(mergedSavedDepths, minDepth);
+        bool prunedSavedChanged = prunedSaved.Count != existing.SavedDepths.Count;
+        if (!existing.IsLowerBound ||
+            scopesChanged ||
+            minDepth < existing.Depth ||
+            prunedSavedChanged ||
+            mergedAbsRestored != existing.IsAbsoluteRestoredDepth ||
+            mergedDynamicArity != existing.IsDynamicArity)
         {
             entryStates[targetBlockId] = StackState.AtLeast(
                 minDepth,
-                existing.ActiveFinallyIds,
-                mergedSavedDepths,
+                mergedScopes,
+                prunedSaved,
                 existing.SlotsInitialized,
-                mergedAbsRestored);
+                mergedAbsRestored,
+                isDynamicArity: mergedDynamicArity);
             worklist.Enqueue(targetBlockId);
         }
     }

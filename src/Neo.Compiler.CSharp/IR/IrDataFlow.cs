@@ -35,6 +35,7 @@ public static partial class IrDataFlow
         public List<int>[]? PhiIncomingValueIds;
         public HashSet<int>? DynamicEscapedValueIds;
         public bool IsDynamicDepth;
+        public int MinStackDepth;
         public int MergeCount;
     }
 
@@ -117,6 +118,7 @@ public static partial class IrDataFlow
                 EntryArgs = initialArgs,
                 SavedDepths = ImmutableDictionary<int, int>.Empty,
                 IsDynamicDepth = false,
+                MinStackDepth = function.EntryStackDepth,
             }
         };
 
@@ -147,7 +149,8 @@ public static partial class IrDataFlow
             if (restoreDropBlocks.Contains(blockId))
                 continue;
 
-            if (TryMatchRestoreLoop(function, block, inState.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
+            if (TryMatchRestoreLoop(function, block, inState.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId) &&
+                inState.MinStackDepth >= restoredDepth)
             {
                 matchedDropByHeader[blockId] = dropBlockId;
                 restoreDropBlocks.Add(dropBlockId);
@@ -169,7 +172,7 @@ public static partial class IrDataFlow
                     restoredStack = rb.MoveToImmutable();
                 }
 
-                MergeIntoSuccessor(function, resumeBlockId, restoredStack, inState.EntryLocals, inState.EntryArgs, inState.SavedDepths, isDynamic: false, blockStates, Enqueue, ref nextValueId);
+                MergeIntoSuccessor(function, resumeBlockId, restoredStack, inState.EntryLocals, inState.EntryArgs, inState.SavedDepths, isDynamic: false, restoredDepth, blockStates, Enqueue, ref nextValueId);
                 continue;
             }
             else if (matchedDropByHeader.Remove(blockId, out int prevDropId))
@@ -186,6 +189,7 @@ public static partial class IrDataFlow
             int[] argGen = new int[args.Length];
             ImmutableDictionary<int, int> savedDepths = inState.SavedDepths;
             bool isDynamic = inState.IsDynamicDepth;
+            int minDepth = isDynamic ? inState.MinStackDepth : stack.Count;
             int? topSavedDepth = null;
 
             foreach (IrInstruction instruction in block.Instructions)
@@ -199,6 +203,7 @@ public static partial class IrDataFlow
                     localGen,
                     argGen,
                     ref isDynamic,
+                    ref minDepth,
                     ref topSavedDepth,
                     ref savedDepths,
                     consumedMap,
@@ -232,6 +237,7 @@ public static partial class IrDataFlow
                             UnknownSlotArray(paramCount),
                             ImmutableDictionary<int, int>.Empty,
                             isDynamic: true,
+                            incomingMinDepth: 1,
                             blockStates,
                             Enqueue,
                             ref nextValueId);
@@ -248,6 +254,7 @@ public static partial class IrDataFlow
                             UnknownSlotArray(paramCount),
                             ImmutableDictionary<int, int>.Empty,
                             isDynamic: true,
+                            incomingMinDepth: 0,
                             blockStates,
                             Enqueue,
                             ref nextValueId);
@@ -268,6 +275,7 @@ public static partial class IrDataFlow
                                 resumedArgs,
                                 resumedSavedDepths,
                                 isDynamic,
+                                minDepth,
                                 blockStates,
                                 Enqueue,
                                 ref nextValueId);
@@ -298,6 +306,7 @@ public static partial class IrDataFlow
                                 edgeArgs,
                                 savedDepths,
                                 isDynamic,
+                                minDepth,
                                 blockStates,
                                 Enqueue,
                                 ref nextValueId);
@@ -313,6 +322,7 @@ public static partial class IrDataFlow
                             outArgs,
                             savedDepths,
                             isDynamic,
+                            minDepth,
                             blockStates,
                             Enqueue,
                             ref nextValueId);
@@ -348,6 +358,7 @@ public static partial class IrDataFlow
                 int[] argGen = new int[args.Length];
                 ImmutableDictionary<int, int> savedDepths = ImmutableDictionary<int, int>.Empty;
                 bool isDynamic = true;
+                int minDepth = 0;
                 int? topSavedDepth = null;
 
                 foreach (IrInstruction instruction in block.Instructions)
@@ -361,6 +372,7 @@ public static partial class IrDataFlow
                         localGen,
                         argGen,
                         ref isDynamic,
+                        ref minDepth,
                         ref topSavedDepth,
                         ref savedDepths,
                         consumedMap,
@@ -523,6 +535,26 @@ public static partial class IrDataFlow
         }
 
         return builder is null ? left : builder.ToImmutable();
+    }
+
+    internal static ImmutableDictionary<int, int> PruneSavedDepthsAbove(
+        ImmutableDictionary<int, int> savedDepths,
+        int maxAllowedDepth)
+    {
+        if (savedDepths.IsEmpty)
+            return savedDepths;
+
+        ImmutableDictionary<int, int>.Builder? builder = null;
+        foreach (var (slot, depth) in savedDepths)
+        {
+            if (depth > maxAllowedDepth)
+            {
+                builder ??= savedDepths.ToBuilder();
+                builder.Remove(slot);
+            }
+        }
+
+        return builder is null ? savedDepths : builder.ToImmutable();
     }
 
     private static void RecordRestoreLoopDataFlow(

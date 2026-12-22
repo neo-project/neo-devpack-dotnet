@@ -29,6 +29,7 @@ public static partial class IrDataFlow
         ImmutableArray<IrSlotValue> incomingArgs,
         ImmutableDictionary<int, int> incomingSavedDepths,
         bool isDynamic,
+        int incomingMinDepth,
         Dictionary<int, BlockFlowState> blockStates,
         Action<int> enqueue,
         ref int nextValueId)
@@ -37,6 +38,8 @@ public static partial class IrDataFlow
             return;
 
         ImmutableArray<IrStackValue> cleanIncomingStack = StripStackMetadata(incomingStack);
+        int effectiveIncomingMin = isDynamic ? Math.Max(0, incomingMinDepth) : cleanIncomingStack.Length;
+        incomingSavedDepths = PruneSavedDepthsAbove(incomingSavedDepths, effectiveIncomingMin);
 
         if (!blockStates.TryGetValue(targetBlockId, out BlockFlowState? existing))
         {
@@ -55,6 +58,7 @@ public static partial class IrDataFlow
                 SavedDepths = incomingSavedDepths,
                 DynamicEscapedValueIds = dynamicEscaped,
                 IsDynamicDepth = isDynamic,
+                MinStackDepth = effectiveIncomingMin,
             };
             enqueue(targetBlockId);
             return;
@@ -93,6 +97,7 @@ public static partial class IrDataFlow
             ImmutableArray<IrStackValue> nextStack = isDynamic ? ImmutableArray<IrStackValue>.Empty : cleanIncomingStack;
             bool singleChanged =
                 existing.IsDynamicDepth != isDynamic ||
+                existing.MinStackDepth != effectiveIncomingMin ||
                 !existing.EntryLocals.SequenceEqual(incomingLocals) ||
                 !existing.EntryArgs.SequenceEqual(incomingArgs) ||
                 !SavedDepthsEqual(existing.SavedDepths, incomingSavedDepths) ||
@@ -101,6 +106,7 @@ public static partial class IrDataFlow
             if (singleChanged)
             {
                 existing.IsDynamicDepth = isDynamic;
+                existing.MinStackDepth = effectiveIncomingMin;
                 existing.EntryStack = nextStack;
                 existing.EntryLocals = incomingLocals;
                 existing.EntryArgs = incomingArgs;
@@ -135,7 +141,16 @@ public static partial class IrDataFlow
             }
         }
 
-        ImmutableDictionary<int, int> mergedSavedDepths = IntersectSavedDepths(existing.SavedDepths, incomingSavedDepths);
+        int nextMinDepth = Math.Min(existing.MinStackDepth, effectiveIncomingMin);
+        if (nextMinDepth != existing.MinStackDepth)
+        {
+            existing.MinStackDepth = nextMinDepth;
+            changed = true;
+        }
+
+        ImmutableDictionary<int, int> mergedSavedDepths = PruneSavedDepthsAbove(
+            IntersectSavedDepths(existing.SavedDepths, incomingSavedDepths),
+            nextMinDepth);
         if (mergedSavedDepths.Count != existing.SavedDepths.Count)
         {
             existing.SavedDepths = mergedSavedDepths;

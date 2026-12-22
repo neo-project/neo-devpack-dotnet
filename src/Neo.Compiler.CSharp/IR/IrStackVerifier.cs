@@ -24,23 +24,30 @@ namespace Neo.Compiler.IR;
 /// </summary>
 public static partial class IrStackVerifier
 {
+    private readonly record struct ActiveTryScope(
+        ImmutableHashSet<int> CatchBlockIds,
+        bool CanUnwindPastCatch,
+        int? FinallyId);
+
     private readonly struct StackState
     {
         public StackState(
             int depth,
             bool isLowerBound,
             ImmutableArray<BigInteger?> values,
-            ImmutableStack<int?> activeFinallyIds,
+            ImmutableStack<ActiveTryScope> activeTryScopes,
             ImmutableDictionary<int, int> savedDepths,
             int? topSavedDepth = null,
             bool slotsInitialized = false,
-            bool isAbsoluteRestoredDepth = false)
+            bool isAbsoluteRestoredDepth = false,
+            bool isDynamicArity = false)
         {
             Depth = depth;
             IsLowerBound = isLowerBound;
+            IsDynamicArity = isLowerBound && isDynamicArity;
             Values = values;
-            ActiveFinallyIds = activeFinallyIds;
-            SavedDepths = savedDepths;
+            ActiveTryScopes = activeTryScopes;
+            SavedDepths = IrDataFlow.PruneSavedDepthsAbove(savedDepths, depth);
             TopSavedDepth = topSavedDepth;
             SlotsInitialized = slotsInitialized;
             IsAbsoluteRestoredDepth = isAbsoluteRestoredDepth;
@@ -48,8 +55,9 @@ public static partial class IrStackVerifier
 
         public int Depth { get; }
         public bool IsLowerBound { get; }
+        public bool IsDynamicArity { get; }
         public ImmutableArray<BigInteger?> Values { get; }
-        public ImmutableStack<int?> ActiveFinallyIds { get; }
+        public ImmutableStack<ActiveTryScope> ActiveTryScopes { get; }
         public ImmutableDictionary<int, int> SavedDepths { get; }
         public int? TopSavedDepth { get; }
         public bool SlotsInitialized { get; }
@@ -57,7 +65,7 @@ public static partial class IrStackVerifier
 
         public static StackState Exact(
             int depth,
-            ImmutableStack<int?>? activeFinallyIds = null,
+            ImmutableStack<ActiveTryScope>? activeTryScopes = null,
             ImmutableDictionary<int, int>? savedDepths = null,
             bool slotsInitialized = false,
             bool isAbsoluteRestoredDepth = false)
@@ -69,7 +77,7 @@ public static partial class IrStackVerifier
                 depth,
                 isLowerBound: false,
                 builder.MoveToImmutable(),
-                activeFinallyIds ?? ImmutableStack<int?>.Empty,
+                activeTryScopes ?? ImmutableStack<ActiveTryScope>.Empty,
                 savedDepths ?? ImmutableDictionary<int, int>.Empty,
                 slotsInitialized: slotsInitialized,
                 isAbsoluteRestoredDepth: isAbsoluteRestoredDepth);
@@ -77,24 +85,26 @@ public static partial class IrStackVerifier
 
         public static StackState AtLeast(
             int minDepth,
-            ImmutableStack<int?>? activeFinallyIds = null,
+            ImmutableStack<ActiveTryScope>? activeTryScopes = null,
             ImmutableDictionary<int, int>? savedDepths = null,
             bool slotsInitialized = false,
-            bool isAbsoluteRestoredDepth = false)
+            bool isAbsoluteRestoredDepth = false,
+            bool isDynamicArity = false)
             => new(
                 Math.Max(0, minDepth),
                 isLowerBound: true,
                 ImmutableArray<BigInteger?>.Empty,
-                activeFinallyIds ?? ImmutableStack<int?>.Empty,
+                activeTryScopes ?? ImmutableStack<ActiveTryScope>.Empty,
                 savedDepths ?? ImmutableDictionary<int, int>.Empty,
                 slotsInitialized: slotsInitialized,
-                isAbsoluteRestoredDepth: isAbsoluteRestoredDepth);
+                isAbsoluteRestoredDepth: isAbsoluteRestoredDepth,
+                isDynamicArity: isDynamicArity);
 
-        public StackState WithFinallyStack(ImmutableStack<int?> finallyIds)
-            => new(Depth, IsLowerBound, Values, finallyIds, SavedDepths, TopSavedDepth, SlotsInitialized, IsAbsoluteRestoredDepth);
+        public StackState WithTryScopes(ImmutableStack<ActiveTryScope> tryScopes)
+            => new(Depth, IsLowerBound, Values, tryScopes, SavedDepths, TopSavedDepth, SlotsInitialized, IsAbsoluteRestoredDepth, IsDynamicArity);
 
         public StackState WithSavedDepths(ImmutableDictionary<int, int> savedDepths)
-            => new(Depth, IsLowerBound, Values, ActiveFinallyIds, savedDepths, TopSavedDepth, SlotsInitialized, IsAbsoluteRestoredDepth);
+            => new(Depth, IsLowerBound, Values, ActiveTryScopes, savedDepths, TopSavedDepth, SlotsInitialized, IsAbsoluteRestoredDepth, IsDynamicArity);
 
         public BigInteger? PeekConstant(int distanceFromTop = 0)
         {
@@ -107,18 +117,22 @@ public static partial class IrStackVerifier
         {
             if (IsLowerBound)
             {
-                int nextMinDepth = Math.Max(0, Depth - popCount) + pushCount;
+                int postPop = Math.Max(0, Depth - popCount);
+                ImmutableDictionary<int, int> prunedSaved = IrDataFlow.PruneSavedDepthsAbove(SavedDepths, postPop);
+                int nextMinDepth = postPop + pushCount;
                 return new StackState(
                     nextMinDepth,
                     isLowerBound: true,
                     ImmutableArray<BigInteger?>.Empty,
-                    ActiveFinallyIds,
-                    SavedDepths,
+                    ActiveTryScopes,
+                    prunedSaved,
                     slotsInitialized: SlotsInitialized,
-                    isAbsoluteRestoredDepth: IsAbsoluteRestoredDepth);
+                    isAbsoluteRestoredDepth: IsAbsoluteRestoredDepth,
+                    isDynamicArity: IsDynamicArity);
             }
 
             int kept = Values.Length - popCount;
+            ImmutableDictionary<int, int> keptSaved = IrDataFlow.PruneSavedDepthsAbove(SavedDepths, Math.Max(0, kept));
             var builder = ImmutableArray.CreateBuilder<BigInteger?>(kept + pushCount);
             for (int i = 0; i < kept; i++)
                 builder.Add(Values[i]);
@@ -129,15 +143,15 @@ public static partial class IrStackVerifier
                 Depth - popCount + pushCount,
                 isLowerBound: false,
                 builder.MoveToImmutable(),
-                ActiveFinallyIds,
-                SavedDepths,
+                ActiveTryScopes,
+                keptSaved,
                 pushCount > 0 ? pushedSavedDepth : null,
                 SlotsInitialized,
                 IsAbsoluteRestoredDepth);
         }
 
         public StackState WithPermutedValues(ImmutableArray<BigInteger?> newValues)
-            => new(newValues.Length, isLowerBound: false, newValues, ActiveFinallyIds, SavedDepths, slotsInitialized: SlotsInitialized, isAbsoluteRestoredDepth: IsAbsoluteRestoredDepth);
+            => new(newValues.Length, isLowerBound: false, newValues, ActiveTryScopes, SavedDepths, slotsInitialized: SlotsInitialized, isAbsoluteRestoredDepth: IsAbsoluteRestoredDepth);
     }
 
     public static IReadOnlyList<IrVerificationDiagnostic> Verify(IrModule module)
@@ -296,6 +310,7 @@ public static partial class IrStackVerifier
         Dictionary<int, StackState> entryStates = [];
         Queue<int> worklist = new();
         HashSet<int> verifiedRestoreDropBlocks = [];
+        Dictionary<int, int> matchedDropByHeader = [];
 
         entryStates[function.EntryBlock.Id] = StackState.Exact(function.EntryStackDepth);
         worklist.Enqueue(function.EntryBlock.Id);
@@ -309,8 +324,9 @@ public static partial class IrStackVerifier
 
             if (TryMatchDepthRestoreLoop(function, block, state.SavedDepths, out int restoredDepth, out int resumeBlockId, out int dropBlockId))
             {
+                matchedDropByHeader[blockId] = dropBlockId;
                 verifiedRestoreDropBlocks.Add(dropBlockId);
-                if (!state.IsLowerBound && state.Depth < restoredDepth)
+                if (!state.IsDynamicArity && state.Depth < restoredDepth)
                 {
                     AddDiagnostic(diagnostics, function, block, block.Instructions[0],
                         $"Stack depth {state.Depth} is below saved depth {restoredDepth} in stack-restoration loop.");
@@ -322,25 +338,32 @@ public static partial class IrStackVerifier
                     block,
                     block.Terminator,
                     resumeBlockId,
-                    StackState.Exact(restoredDepth, state.ActiveFinallyIds, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth),
+                    StackState.Exact(restoredDepth, state.ActiveTryScopes, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth),
                     entryStates,
                     worklist,
                     diagnostics);
                 continue;
             }
+            else if (matchedDropByHeader.Remove(blockId, out int prevDropId))
+            {
+                verifiedRestoreDropBlocks.Remove(prevDropId);
+                if (entryStates.ContainsKey(prevDropId))
+                    worklist.Enqueue(prevDropId);
+            }
 
             if (verifiedRestoreDropBlocks.Contains(blockId))
                 continue;
 
-            if (!ExecuteBlock(function, block, ref state, isFinallyRelativePass: false, diagnostics))
+            if (!ExecuteBlock(function, block, ref state, isFinallyRelativePass: false, finallyCompletesNormally, entryStates, worklist, diagnostics))
                 continue;
 
             IrInstruction term = block.Terminator;
             if (term.OpCode == OpCode.RET)
             {
+                SeedUnvisitedEnclosingCatch(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics);
                 int expectedReturnDepth = function.ReturnsValue ? 1 : 0;
-                if ((!state.IsLowerBound && state.Depth != expectedReturnDepth) ||
-                    (state.IsLowerBound && state.Depth > expectedReturnDepth))
+                if ((!state.IsDynamicArity && state.Depth != expectedReturnDepth) ||
+                    (state.IsDynamicArity && state.Depth > expectedReturnDepth))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     AddDiagnostic(diagnostics, function, block, term,
@@ -353,13 +376,14 @@ public static partial class IrStackVerifier
                 term.TargetFunction is { } tailTarget &&
                 block.OutgoingEdges.Count == 0)
             {
+                SeedUnvisitedEnclosingCatch(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics);
                 if ((state.SlotsInitialized || function.HasInitSlot) && tailTarget.HasInitSlot)
                 {
                     AddDiagnostic(diagnostics, function, block, term,
                         $"Tail jump from an INITSLOT function into '{tailTarget.Name}' which also executes INITSLOT.");
                 }
-                if ((!state.IsLowerBound && state.Depth != tailTarget.EntryStackDepth) ||
-                    (state.IsLowerBound && state.Depth > tailTarget.EntryStackDepth))
+                if ((!state.IsDynamicArity && state.Depth != tailTarget.EntryStackDepth) ||
+                    (state.IsDynamicArity && state.Depth > tailTarget.EntryStackDepth))
                 {
                     string foundDesc = state.IsLowerBound ? $"at least {state.Depth}" : state.Depth.ToString();
                     AddDiagnostic(diagnostics, function, block, term,
@@ -415,8 +439,9 @@ public static partial class IrStackVerifier
             {
                 if (depth < 1)
                     break;
-                if (topSavedDepth is int sd && totalLocalWrites.GetValueOrDefault(slotIdx) == 1)
-                    savedDepths[slotIdx] = sd;
+                // Only base-depth 0 is guaranteed to be <= actual runtime stack height across all finally entries.
+                if (topSavedDepth is 0 && totalLocalWrites.GetValueOrDefault(slotIdx) == 1)
+                    savedDepths[slotIdx] = 0;
                 else
                     savedDepths.Remove(slotIdx);
                 depth--;

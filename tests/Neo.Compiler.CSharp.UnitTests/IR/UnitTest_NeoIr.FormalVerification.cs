@@ -579,6 +579,103 @@ public partial class UnitTest_NeoIr
         IrBuilder.WireBlockEdges(owBlocks);
         IrFunction staleCatchDepth = new("StaleCatchDepth", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, owBlocks);
         Assert.IsGreaterThan(0, IrStackVerifier.Verify(staleCatchDepth).Count);
+
+        VerifySavedDepthFloorAndCatchBounds();
+    }
+
+    private static void VerifySavedDepthFloorAndCatchBounds()
+    {
+        // 1. SavedDepth invalidated when stack drops below D before a restore loop:
+        //    [PUSH 99, DEPTH, STLOC0, DROP, NEWARRAY0, UNPACK, DROP] -> restore loop -> [PUSH0, ROLL, RET] must still FAULT on NeoVM!
+        IrBasicBlock sd0 = new(0, 0, 24,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+            new(1, 4, OpCode.PUSHINT8, new byte[] { 99 }),
+            new(2, 8, OpCode.DEPTH),
+            new(3, 12, OpCode.STLOC0),
+            new(4, 16, OpCode.DROP),
+            new(5, 20, OpCode.NEWARRAY0),
+            new(6, 22, OpCode.UNPACK),
+            new(7, 24, OpCode.DROP),
+        ], isEntryBlock: true);
+        IrBasicBlock sd1 = new(1, 50, 58, [new(8, 50, OpCode.DEPTH), new(9, 54, OpCode.LDLOC0), new(10, 58, OpCode.JMPLE_L, branchTargetOffset: 100)]);
+        IrBasicBlock sd2 = new(2, 70, 74, [new(11, 70, OpCode.DROP), new(12, 74, OpCode.JMP_L, branchTargetOffset: 50)]);
+        IrBasicBlock sd3 = new(3, 100, 108, [new(13, 100, OpCode.PUSH0), new(14, 104, OpCode.ROLL), new(15, 108, OpCode.RET)]);
+        IrBasicBlock[] sdBlocks = [sd0, sd1, sd2, sd3];
+        IrBuilder.WireBlockEdges(sdBlocks);
+        IrFunction sdFn = new("SavedDepthPopped", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, true, ContractParameterType.Integer, sdBlocks, isExported: true, abiName: "run");
+        (IrFunction optSdFn, IrOptimizationReport sdRep) = IrOptimizer.OptimizeFunction(sdFn);
+        Assert.IsFalse(sdRep.RolledBackOnVerificationFailure);
+        byte[] rawSdScript = AssembleIrModule(new IrModule("RawSd", 0, [sdFn]));
+        byte[] optSdScript = AssembleIrModule(new IrModule("OptSd", 0, [optSdFn]));
+        using ExecutionEngine sdEng = AssertScriptsEquivalent(rawSdScript, optSdScript, [], [], "SavedDepthPoppedRollFault");
+        Assert.AreEqual(VMState.FAULT, sdEng.State);
+
+        // 2. TryCatch where try pops pre-TRY items below savedDepth (D=3 -> 0) before THROW: restore loop in catch cannot fabricate Exact(3).
+        IrBasicBlock cp0 = new(0, 0, 24,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+            new(1, 4, OpCode.PUSH1),
+            new(2, 8, OpCode.PUSH2),
+            new(3, 12, OpCode.PUSH3),
+            new(4, 16, OpCode.DEPTH),
+            new(5, 20, OpCode.STLOC0),
+            new(6, 24, OpCode.TRY_L, branchTargetOffset: 100),
+        ], isEntryBlock: true);
+        IrBasicBlock cp1 = new(1, 40, 56,
+        [
+            new(7, 40, OpCode.DROP),
+            new(8, 44, OpCode.DROP),
+            new(9, 48, OpCode.DROP),
+            new(10, 52, OpCode.PUSH1),
+            new(11, 56, OpCode.THROW),
+        ]);
+        IrBasicBlock cp2 = new(2, 100, 108, [new(12, 100, OpCode.DEPTH), new(13, 104, OpCode.LDLOC0), new(14, 108, OpCode.JMPLE_L, branchTargetOffset: 200)]) { IsCatchHandlerEntry = true };
+        IrBasicBlock cp3 = new(3, 120, 124, [new(15, 120, OpCode.DROP), new(16, 124, OpCode.JMP_L, branchTargetOffset: 100)]);
+        IrBasicBlock cp4 = new(4, 200, 212, [new(17, 200, OpCode.DROP), new(18, 204, OpCode.DROP), new(19, 208, OpCode.DROP), new(20, 212, OpCode.ENDTRY_L, branchTargetOffset: 300)]);
+        IrBasicBlock cp5 = new(5, 300, 300, [new(21, 300, OpCode.RET)]);
+        IrBasicBlock[] cpBlocks = [cp0, cp1, cp2, cp3, cp4, cp5];
+        IrBuilder.WireBlockEdges(cpBlocks);
+        Assert.IsGreaterThan(0, IrStackVerifier.Verify(new IrFunction("CatchPoppedBelowSaved", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, cpBlocks)).Count);
+
+        // 3. Catch handler stack underflow ([DROP, ADD, DROP]) and under-filled value RET ([DROP, ENDTRY -> value RET]) must be rejected.
+        IrBasicBlock cu0 = new(0, 0, 0, [new(0, 0, OpCode.TRY_L, branchTargetOffset: 100)], isEntryBlock: true);
+        IrBasicBlock cu1 = new(1, 20, 24, [new(1, 20, OpCode.PUSH1), new(2, 24, OpCode.THROW)]);
+        IrBasicBlock cu2 = new(2, 100, 112, [new(3, 100, OpCode.DROP), new(4, 104, OpCode.ADD), new(5, 108, OpCode.DROP), new(6, 112, OpCode.ENDTRY_L, branchTargetOffset: 200)]) { IsCatchHandlerEntry = true };
+        IrBasicBlock cu3 = new(3, 200, 200, [new(7, 200, OpCode.RET)]);
+        IrBasicBlock[] cuBlocks = [cu0, cu1, cu2, cu3];
+        IrBuilder.WireBlockEdges(cuBlocks);
+        Assert.IsGreaterThan(0, IrStackVerifier.Verify(new IrFunction("CatchUnderflow", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, cuBlocks)).Count);
+
+        IrBasicBlock ur2 = new(2, 100, 108, [new(3, 100, OpCode.DROP), new(4, 108, OpCode.ENDTRY_L, branchTargetOffset: 200)]) { IsCatchHandlerEntry = true };
+        IrBasicBlock[] urBlocks = [new(0, 0, 0, [new(0, 0, OpCode.TRY_L, branchTargetOffset: 100)], isEntryBlock: true), new(1, 20, 24, [new(1, 20, OpCode.PUSH1), new(2, 24, OpCode.THROW)]), ur2, new(3, 200, 200, [new(5, 200, OpCode.RET)])];
+        IrBuilder.WireBlockEdges(urBlocks);
+        Assert.IsGreaterThan(0, IrStackVerifier.Verify(new IrFunction("UnderfilledCatchRet", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, urBlocks)).Count);
+
+        // 4. ExtractEntrySavedDepths must reject non-zero entry depth snapshot (D=3) dropped before TRY/FINALLY.
+        IrBasicBlock ef0 = new(0, 0, 36,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+            new(1, 4, OpCode.PUSH1),
+            new(2, 8, OpCode.PUSH2),
+            new(3, 12, OpCode.PUSH3),
+            new(4, 16, OpCode.DEPTH),
+            new(5, 20, OpCode.STLOC0),
+            new(6, 24, OpCode.DROP),
+            new(7, 28, OpCode.DROP),
+            new(8, 32, OpCode.DROP),
+            new(9, 36, OpCode.TRY_L, secondaryBranchTargetOffset: 100),
+        ], isEntryBlock: true);
+        IrBasicBlock ef1 = new(1, 50, 50, [new(10, 50, OpCode.ENDTRY_L, branchTargetOffset: 300)]);
+        IrBasicBlock ef2 = new(2, 100, 104, [new(11, 100, OpCode.PUSH1), new(12, 104, OpCode.JMPIF_L, branchTargetOffset: 150)]) { IsFinallyHandlerEntry = true };
+        IrBasicBlock ef2b = new(3, 120, 120, [new(13, 120, OpCode.ENDFINALLY)]);
+        IrBasicBlock ef3 = new(4, 150, 158, [new(14, 150, OpCode.DEPTH), new(15, 154, OpCode.LDLOC0), new(16, 158, OpCode.JMPLE_L, branchTargetOffset: 200)]);
+        IrBasicBlock ef4 = new(5, 170, 174, [new(17, 170, OpCode.DROP), new(18, 174, OpCode.JMP_L, branchTargetOffset: 150)]);
+        IrBasicBlock ef5 = new(6, 200, 208, [new(19, 200, OpCode.ADD), new(20, 204, OpCode.ADD), new(21, 208, OpCode.THROW)]);
+        IrBasicBlock ef6 = new(7, 300, 300, [new(22, 300, OpCode.RET)]);
+        IrBasicBlock[] efBlocks = [ef0, ef1, ef2, ef2b, ef3, ef4, ef5, ef6];
+        IrBuilder.WireBlockEdges(efBlocks);
+        Assert.IsGreaterThan(0, IrStackVerifier.Verify(new IrFunction("NonZeroEntrySavedFinally", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, efBlocks)).Count);
     }
 
     private static void VerifyRoslynTypeMapping()
