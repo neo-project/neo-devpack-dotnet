@@ -263,6 +263,37 @@ public partial class UnitTest_NeoIr
                 }
             }
             """,
+            // 6. Valid NeoVM CONVERT Pointer ([OpCode(OpCode.CONVERT, "10")]) on null, delegates, and non-pointer faults
+            """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using System;
+
+            public class FuzzPointerConvertContract : SmartContract
+            {
+                [OpCode(OpCode.CONVERT, "10")]
+                private static extern Func<int, int>? AsPointerOrNull(object? candidate);
+
+                private static int Inc(int v) => v + 1;
+
+                public static int InvokePointerCast(int mode, int arg)
+                {
+                    if (mode == 0)
+                    {
+                        Func<int, int>? nil = AsPointerOrNull(null);
+                        return nil is null ? 100 + arg : -1;
+                    }
+                    if (mode == 1)
+                    {
+                        Func<int, int> fn = Inc;
+                        Func<int, int>? ok = AsPointerOrNull(fn);
+                        return ok!(arg);
+                    }
+                    Func<int, int>? bad = AsPointerOrNull(arg);
+                    return bad is null ? 0 : bad(arg);
+                }
+            }
+            """,
         ];
 
         StackItem[][] untrustedInputs =
@@ -329,10 +360,14 @@ public partial class UnitTest_NeoIr
         int verified = 0;
         foreach (CompilationContext ctx in contexts)
         {
+            string name = ctx.ContractName ?? "unknown";
+            Assert.IsFalse(
+                ctx.Diagnostics.Any(static d => d.Id is DiagnosticId.IrVerificationFailed or DiagnosticId.UnexpectedCompilerError),
+                $"{name} emitted NeoIR verification/internal error:\n{string.Join(Environment.NewLine, ctx.Diagnostics)}");
+
             if (!ctx.Success)
                 continue;
 
-            string name = ctx.ContractName ?? "unknown";
             Assert.IsFalse(ctx.LastIrOptimizationReport?.RolledBackOnVerificationFailure ?? false, $"{name} rolled back!");
             var diags = ctx.CreateIrModule().VerifyStack();
             Assert.AreEqual(0, diags.Count, $"{name} NC5002:\n{string.Join(Environment.NewLine, diags)}");
@@ -349,6 +384,7 @@ public partial class UnitTest_NeoIr
         {
             list.AddRange(pairVectors);
             list.Add([(Integer)0, (Integer)0]);
+            list.Add([(Integer)1, (Integer)9]);
             list.Add([(Integer)4, (Integer)2]);
             list.Add([(Integer)(-3), (Integer)5]);
         }
@@ -390,8 +426,8 @@ public partial class UnitTest_NeoIr
             baseNef.ToArray(),
             Encoding.UTF8.GetBytes(baseManifest.ToJson().ToString(false)),
             null)!;
-        int baseNotifs = 0;
-        baseEngine.OnRuntimeNotify += (_, _, _) => baseNotifs++;
+        List<(string EventName, StackItem State)> baseNotifs = [];
+        baseEngine.OnRuntimeNotify += (_, eventName, state) => baseNotifs.Add((eventName, CloneTestItem(state)));
         byte[] baseCall = BuildContractCallScript(baseDeployed.Hash, methodName, args);
         bool baseFaulted = false;
         StackItem baseRes = StackItem.Null;
@@ -409,8 +445,8 @@ public partial class UnitTest_NeoIr
             irNef.ToArray(),
             Encoding.UTF8.GetBytes(irManifest.ToJson().ToString(false)),
             null)!;
-        int irNotifs = 0;
-        irEngine.OnRuntimeNotify += (_, _, _) => irNotifs++;
+        List<(string EventName, StackItem State)> irNotifs = [];
+        irEngine.OnRuntimeNotify += (_, eventName, state) => irNotifs.Add((eventName, CloneTestItem(state)));
         byte[] irCall = BuildContractCallScript(irDeployed.Hash, methodName, args);
         bool irFaulted = false;
         StackItem irRes = StackItem.Null;
@@ -429,7 +465,27 @@ public partial class UnitTest_NeoIr
             Assert.IsTrue(
                 DeepStackItemsEqual(baseRes, irRes),
                 $"Result mismatch on {baseManifest.Name}.{methodName}: base={DescribeItem(baseRes)}, ir={DescribeItem(irRes)}");
-            Assert.AreEqual(baseNotifs, irNotifs);
+            Assert.AreEqual(baseNotifs.Count, irNotifs.Count, $"Notification count mismatch on {baseManifest.Name}.{methodName}");
+            for (int n = 0; n < baseNotifs.Count; n++)
+            {
+                Assert.AreEqual(baseNotifs[n].EventName, irNotifs[n].EventName);
+                Assert.IsTrue(DeepStackItemsEqual(baseNotifs[n].State, irNotifs[n].State));
+            }
+
+            var baseStorage = baseEngine.Storage.Snapshot
+                .Find(StorageKey.CreateSearchPrefix(baseDeployed.Id, ReadOnlySpan<byte>.Empty))
+                .OrderBy(static kv => Convert.ToHexString(kv.Key.Key.Span), StringComparer.Ordinal)
+                .ToArray();
+            var irStorage = irEngine.Storage.Snapshot
+                .Find(StorageKey.CreateSearchPrefix(irDeployed.Id, ReadOnlySpan<byte>.Empty))
+                .OrderBy(static kv => Convert.ToHexString(kv.Key.Key.Span), StringComparer.Ordinal)
+                .ToArray();
+            Assert.AreEqual(baseStorage.Length, irStorage.Length, $"Storage entry count mismatch on {baseManifest.Name}.{methodName}");
+            for (int s = 0; s < baseStorage.Length; s++)
+            {
+                Assert.IsTrue(baseStorage[s].Key.Key.Span.SequenceEqual(irStorage[s].Key.Key.Span));
+                Assert.IsTrue(baseStorage[s].Value.Value.Span.SequenceEqual(irStorage[s].Value.Value.Span));
+            }
         }
     }
 

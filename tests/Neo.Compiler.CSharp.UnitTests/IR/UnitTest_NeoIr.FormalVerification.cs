@@ -177,6 +177,7 @@ public partial class UnitTest_NeoIr
         [
             StackItemType.Boolean, StackItemType.Integer, StackItemType.ByteString,
             StackItemType.Buffer, StackItemType.Array, StackItemType.Struct, StackItemType.Map,
+            StackItemType.Pointer, StackItemType.InteropInterface,
         ];
 
         StackItem[] adversarialItems = BuildAdversarialStackItems();
@@ -294,8 +295,13 @@ public partial class UnitTest_NeoIr
                     byte[] rawScript = AssembleIrModule(new IrModule("RangeRaw", 0, [guardedFn]));
                     byte[] optScript = AssembleIrModule(new IrModule("RangeOpt", 0, [optFn]));
 
-                    BigInteger[] w1s = [r1.Lo, r1.Hi, (r1.Lo + r1.Hi) / 2];
-                    BigInteger[] w2s = [r2.Lo, r2.Hi, (r2.Lo + r2.Hi) / 2];
+                    List<BigInteger> w1s = [r1.Lo, r1.Hi, (r1.Lo + r1.Hi) / 2];
+                    if (r1.Lo <= 0 && r1.Hi >= 0) w1s.Add(0);
+                    if (r1.Lo <= -1 && r1.Hi >= -1) w1s.Add(-1);
+
+                    List<BigInteger> w2s = [r2.Lo, r2.Hi, (r2.Lo + r2.Hi) / 2];
+                    if (r2.Lo <= 0 && r2.Hi >= 0) w2s.Add(0);
+                    if (r2.Lo <= -1 && r2.Hi >= -1) w2s.Add(-1);
 
                     foreach (BigInteger x in w1s.Distinct())
                     {
@@ -434,11 +440,11 @@ public partial class UnitTest_NeoIr
                 new(2, 8, OpCode.INITSLOT, new byte[] { 1, 0 }),
                 new(3, 12, OpCode.RET),
             ], hasInitSlot: true, locals: 1),
-            // 7. Invalid StackItemType on CONVERT (Pointer is forbidden target for CONVERT)
+            // 7. Invalid StackItemType on CONVERT (Any is forbidden target for CONVERT)
             MakeSingleBlockFn(
             [
                 new(0, 0, OpCode.PUSH1),
-                new(1, 4, OpCode.CONVERT, new byte[] { (byte)StackItemType.Pointer }),
+                new(1, 4, OpCode.CONVERT, new byte[] { (byte)StackItemType.Any }),
                 new(2, 8, OpCode.DROP),
                 new(3, 12, OpCode.RET),
             ]),
@@ -479,18 +485,111 @@ public partial class UnitTest_NeoIr
         var badFinallyDiags = IrStackVerifier.Verify(badFinallyFn);
         Assert.IsTrue(badFinallyDiags.Any(static d => d.Message.Contains("RET is not permitted inside a finally", StringComparison.Ordinal)));
         Assert.IsTrue(badFinallyDiags.Any(static d => d.Message.Contains("cannot jump or fall into finally", StringComparison.Ordinal)));
+
+        VerifyTailJumpAndStandaloneStaticVerify();
+    }
+
+    private static void VerifyTailJumpAndStandaloneStaticVerify()
+    {
+        // 1. Exported single-function verification and OptimizeFunction with static slot access must succeed without rollback.
+        IrBasicBlock staticExpBlock = new(0, 0, 12,
+        [
+            new(0, 0, OpCode.NOP),
+            new(1, 4, OpCode.LDSFLD0),
+            new(2, 8, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction staticExpFn = new("GetStatic", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Integer, [staticExpBlock], isExported: true, abiName: "get");
+        Assert.AreEqual(0, IrStackVerifier.Verify(staticExpFn, staticSlotCount: 1).Count);
+        (IrFunction optStaticExp, IrOptimizationReport staticExpRep) = IrOptimizer.OptimizeFunction(staticExpFn);
+        Assert.IsFalse(staticExpRep.RolledBackOnVerificationFailure);
+        Assert.AreEqual(2, optStaticExp.BasicBlocks[0].Instructions.Count);
+
+        // 2. Cross-function tail-jump whose original BranchTargetOffset (16) collides with a rebuilt synthetic block offset (0 + 2*8 = 16).
+        IrBasicBlock noOpB = new(0, 100, 104, [new(0, 100, OpCode.NOP), new(1, 104, OpCode.RET)], isEntryBlock: true);
+        IrFunction noOpLeaf = new("NoOpLeaf", IrFunctionKind.Ordinary, 100, false, 0, 0, 0, false, ContractParameterType.Void, [noOpB]);
+
+        IrBasicBlock tailCalleeB = new(0, 16, 28,
+        [
+            new(0, 16, OpCode.DROP),
+            new(1, 20, OpCode.PUSHDATA1, new byte[] { 1, 0x2A }),
+            new(2, 24, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction tailCallee = new("TailCallee", IrFunctionKind.Ordinary, 16, false, 0, 1, 1, true, ContractParameterType.Any, [tailCalleeB]);
+
+        IrInstruction callNoOp = new(0, 0, OpCode.CALL_L, branchTargetOffset: 100, callSignature: new IrCallSignature(0, false)) { TargetFunction = noOpLeaf };
+        IrBasicBlock d0 = new(0, 0, 4, [callNoOp, new(1, 2, OpCode.DUP), new(2, 4, OpCode.JMPIF_L, branchTargetOffset: 7)], isEntryBlock: true);
+        IrBasicBlock d1 = new(1, 6, 6, [new(3, 6, OpCode.RET)]);
+        IrBasicBlock d2 = new(2, 7, 7, [new(4, 7, OpCode.JMP_L, branchTargetOffset: 16) { TargetFunction = tailCallee }]);
+        d0.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.ConditionalFalse));
+        d0.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.ConditionalTrue));
+        IrFunction dispatcher = new("Dispatcher", IrFunctionKind.Ordinary, 0, false, 0, 1, 1, true, ContractParameterType.Any, [d0, d1, d2]);
+
+        IrInstruction callDisp = new(1, 36, OpCode.CALL_L, branchTargetOffset: 0, callSignature: new IrCallSignature(1, true)) { TargetFunction = dispatcher };
+        IrBasicBlock callerB = new(0, 32, 48,
+        [
+            new(0, 32, OpCode.PUSH1),
+            callDisp,
+            new(2, 44, OpCode.CONVERT, new byte[] { (byte)StackItemType.Integer }),
+            new(3, 48, OpCode.RET),
+        ], isEntryBlock: true);
+        IrFunction callerFn = new("run", IrFunctionKind.Ordinary, 32, false, 0, 0, 0, true, ContractParameterType.Integer, [callerB], isExported: true, abiName: "run");
+
+        IrModule tailMod = new("TailCollisionMod", 0, [dispatcher, tailCallee, callerFn, noOpLeaf]);
+        Assert.AreEqual(0, tailMod.VerifyStack().Count);
+        (IrModule optTailMod, IrOptimizationReport tailRep) = tailMod.Optimize();
+        Assert.IsFalse(tailRep.RolledBackOnVerificationFailure);
+        Assert.AreEqual(0, optTailMod.VerifyStack().Count);
+
+        byte[] rawTailScript = AssembleIrModuleWithBootstrap(tailMod, "run", out int rawTailStart);
+        byte[] optTailScript = AssembleIrModuleWithBootstrap(optTailMod, "run", out int optTailStart);
+        using ExecutionEngine tailEng = AssertScriptsEquivalent(rawTailScript, optTailScript, [], [], "TailOffsetCollision", rawTailStart, optTailStart);
+        Assert.AreEqual(VMState.HALT, tailEng.State);
+        Assert.AreEqual((BigInteger)42, tailEng.ResultStack.Peek().GetInteger());
+
+        // 3. TryCatch pre-TRY stack pop (valid) & overwritten SavedDepth slot inside try body (must reject stale restore loop).
+        IrBasicBlock tc0 = new(0, 0, 8, [new(0, 0, OpCode.PUSH1), new(1, 4, OpCode.PUSH2), new(2, 8, OpCode.TRY_L, branchTargetOffset: 100)], isEntryBlock: true);
+        IrBasicBlock tc1 = new(1, 20, 32, [new(3, 20, OpCode.DROP), new(4, 24, OpCode.DROP), new(5, 28, OpCode.PUSH1), new(6, 32, OpCode.THROW)]);
+        IrBasicBlock tc2 = new(2, 100, 108, [new(7, 100, OpCode.DROP), new(8, 108, OpCode.ENDTRY_L, branchTargetOffset: 200)]) { IsCatchHandlerEntry = true };
+        IrBasicBlock tc3 = new(3, 200, 200, [new(9, 200, OpCode.RET)]);
+        IrBasicBlock[] tcBlocks = [tc0, tc1, tc2, tc3];
+        IrBuilder.WireBlockEdges(tcBlocks);
+        IrFunction validPopInTry = new("ValidPopInTry", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, tcBlocks);
+        Assert.AreEqual(0, IrStackVerifier.Verify(validPopInTry).Count);
+
+        IrBasicBlock ow0 = new(0, 0, 12,
+        [
+            new(0, 0, OpCode.INITSLOT, new byte[] { 1, 0 }),
+            new(1, 4, OpCode.DEPTH),
+            new(2, 8, OpCode.STLOC0),
+            new(3, 12, OpCode.TRY_L, branchTargetOffset: 100),
+        ], isEntryBlock: true);
+        IrBasicBlock ow1 = new(1, 30, 42,
+        [
+            new(4, 30, OpCode.PUSH9),
+            new(5, 34, OpCode.STLOC0), // overwrites saved-depth slot inside try!
+            new(6, 38, OpCode.PUSH1),
+            new(7, 42, OpCode.THROW),
+        ]);
+        IrBasicBlock ow2 = new(2, 100, 104, [new(8, 100, OpCode.PUSH1), new(9, 104, OpCode.PUSH2)]) { IsCatchHandlerEntry = true };
+        IrBasicBlock ow3 = new(3, 110, 118, [new(10, 110, OpCode.DEPTH), new(11, 114, OpCode.LDLOC0), new(12, 118, OpCode.JMPLE_L, branchTargetOffset: 200)]);
+        IrBasicBlock ow4 = new(4, 130, 134, [new(13, 130, OpCode.DROP), new(14, 134, OpCode.JMP_L, branchTargetOffset: 110)]);
+        IrBasicBlock ow5 = new(5, 200, 204, [new(15, 200, OpCode.ENDTRY_L, branchTargetOffset: 300)]);
+        IrBasicBlock ow6 = new(6, 300, 300, [new(16, 300, OpCode.RET)]);
+        IrBasicBlock[] owBlocks = [ow0, ow1, ow2, ow3, ow4, ow5, ow6];
+        IrBuilder.WireBlockEdges(owBlocks);
+        IrFunction staleCatchDepth = new("StaleCatchDepth", IrFunctionKind.Ordinary, 0, true, 1, 0, 0, false, ContractParameterType.Void, owBlocks);
+        Assert.IsGreaterThan(0, IrStackVerifier.Verify(staleCatchDepth).Count);
     }
 
     private static void VerifyRoslynTypeMapping()
     {
         Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromRoslynType(null));
-        Assert.AreEqual(IrValueKind.Boolean, IrValueKindExtensions.FromContractParameterType(ContractParameterType.Boolean));
-        Assert.AreEqual(IrValueKind.Integer, IrValueKindExtensions.FromContractParameterType(ContractParameterType.Integer));
-        Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromContractParameterType(ContractParameterType.ByteArray));
         Assert.AreEqual(IrValueKind.Unknown, IrValueKindExtensions.FromStackItemType(StackItemType.Any));
+        Assert.AreEqual(IrValueKind.Pointer, IrValueKindExtensions.FromStackItemType(StackItemType.Pointer));
         Assert.AreEqual(IrValueKind.InteropInterface, IrValueKindExtensions.FromStackItemType(StackItemType.InteropInterface));
 
         SyntaxTree tree = CSharpSyntaxTree.ParseText("""
+            using Neo.SmartContract.Framework.Services;
             using System;
             using System.Numerics;
             public enum SampleEnum : byte { A = 1 }
@@ -513,6 +612,7 @@ public partial class UnitTest_NeoIr
                 public BigInteger FBig;
                 public (int, int) FTuple;
                 public UserStruct FStruct;
+                public ContractManifest FManifest;
                 public int? FNullable;
                 public byte[] FBytes;
                 public string FStr;
@@ -523,10 +623,7 @@ public partial class UnitTest_NeoIr
         CSharpCompilation comp = CSharpCompilation.Create(
             "TypeMappingCheck",
             [tree],
-            [
-                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(BigInteger).Assembly.Location),
-            ]);
+            TestHelper.CompilerReferences.Value.All);
 
         INamedTypeSymbol holder = comp.GetTypeByMetadataName("Holder")!;
         IrValueKind KindOf(string member) =>
@@ -543,7 +640,8 @@ public partial class UnitTest_NeoIr
 
         Assert.AreEqual(IrValueKind.Struct, KindOf("FTuple"));
         Assert.AreEqual(IrValueKind.Struct, KindOf("FStruct"));
-        // Nullable<T>, reference types, byte[], and BCL ref structs like ReadOnlySpan<byte> MUST map to Unknown!
+        // Framework metadata structs, Nullable<T>, reference types, byte[], and BCL ref structs MUST map to Unknown!
+        Assert.AreEqual(IrValueKind.Unknown, KindOf("FManifest"));
         Assert.AreEqual(IrValueKind.Unknown, KindOf("FNullable"));
         Assert.AreEqual(IrValueKind.Unknown, KindOf("FBytes"));
         Assert.AreEqual(IrValueKind.Unknown, KindOf("FStr"));
@@ -634,6 +732,8 @@ public partial class UnitTest_NeoIr
             new VMArray([1, 2]),
             new Struct([1, 2]),
             map,
+            new Neo.VM.Types.Pointer(new Script(new byte[] { (byte)OpCode.RET }), 0),
+            new InteropInterface(new object()),
         ];
     }
 

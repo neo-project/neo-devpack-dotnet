@@ -141,14 +141,18 @@ public static partial class IrStackVerifier
     }
 
     public static IReadOnlyList<IrVerificationDiagnostic> Verify(IrModule module)
+        => VerifyCore(module, isStandaloneFunctionWrapper: false);
+
+    private static IReadOnlyList<IrVerificationDiagnostic> VerifyCore(IrModule module, bool isStandaloneFunctionWrapper)
     {
         ArgumentNullException.ThrowIfNull(module);
         List<IrVerificationDiagnostic> diagnostics = [];
 
         // Module-level INITSSLOT uniqueness and existence check (skip existence requirement for
         // standalone single-function verification wrappers that pass an explicit staticSlotCount).
-        bool isFullModule = module.Functions.Count > 1 ||
-            module.Functions.Any(static f => f.IsExported || f.Kind == IrFunctionKind.StaticInitializer);
+        bool isFullModule = !isStandaloneFunctionWrapper &&
+            (module.Functions.Count > 1 ||
+             module.Functions.Any(static f => f.IsExported || f.Kind == IrFunctionKind.StaticInitializer));
         int initSSlotCount = 0;
         foreach (IrFunction fn in module.Functions)
         {
@@ -196,7 +200,7 @@ public static partial class IrStackVerifier
     {
         ArgumentNullException.ThrowIfNull(function);
         IrModule singleModule = new("SingleFunctionModule", staticSlotCount, [function]);
-        return Verify(singleModule);
+        return VerifyCore(singleModule, isStandaloneFunctionWrapper: true);
     }
 
     private static void VerifyFunction(IrModule module, IrFunction function, List<IrVerificationDiagnostic> diagnostics)

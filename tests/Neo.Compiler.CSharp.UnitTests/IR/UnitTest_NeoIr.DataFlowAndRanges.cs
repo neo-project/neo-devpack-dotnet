@@ -377,16 +377,6 @@ public partial class UnitTest_NeoIr
     public void Test_CoreTypesAndEffects()
     {
         // 1. IrValueKindExtensions & IrStackValue helpers
-        foreach (ContractParameterType cpt in new[]
-        {
-            ContractParameterType.Boolean, ContractParameterType.Integer, ContractParameterType.ByteArray,
-            ContractParameterType.String, ContractParameterType.Hash160, ContractParameterType.Hash256,
-            ContractParameterType.PublicKey, ContractParameterType.Signature, ContractParameterType.Array,
-            ContractParameterType.Map, ContractParameterType.InteropInterface, ContractParameterType.Any
-        })
-        {
-            _ = IrValueKindExtensions.FromContractParameterType(cpt);
-        }
         foreach (StackItemType sit in new[]
         {
             StackItemType.Boolean, StackItemType.Integer, StackItemType.ByteString, StackItemType.Buffer,

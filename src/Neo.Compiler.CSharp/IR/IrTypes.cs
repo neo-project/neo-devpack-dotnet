@@ -92,13 +92,6 @@ public static class IrValueKindExtensions
         _ => IrValueKind.Unknown,
     };
 
-    public static IrValueKind FromContractParameterType(ContractParameterType type) => type switch
-    {
-        ContractParameterType.Boolean => IrValueKind.Boolean,
-        ContractParameterType.Integer => IrValueKind.Integer,
-        _ => IrValueKind.Unknown,
-    };
-
     /// <summary>
     /// Maps a Roslyn <see cref="ITypeSymbol"/> to a sound, non-null runtime NeoVM <see cref="IrValueKind"/>.
     /// Reference types, <see cref="System.Nullable{T}"/>, and <c>byte[]</c> return <see cref="IrValueKind.Unknown"/>

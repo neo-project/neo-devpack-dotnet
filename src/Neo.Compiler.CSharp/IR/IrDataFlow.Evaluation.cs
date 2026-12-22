@@ -57,7 +57,7 @@ public static partial class IrDataFlow
                 if (instruction.Operand.Length == 1 && inputs.Length == 1)
                 {
                     StackItemType targetType = (StackItemType)instruction.Operand.Span[0];
-                    if (targetType is StackItemType.Any or StackItemType.Pointer ||
+                    if (targetType == StackItemType.Any ||
                         !Enum.IsDefined(typeof(StackItemType), targetType))
                     {
                         return fresh(IrValueKind.Unknown, null, null, null);
@@ -92,6 +92,10 @@ public static partial class IrDataFlow
                         inputs[0].Kind == IrValueKind.ByteString && inputs[0].ByteStringConstant is { } bs)
                     {
                         return fresh(IrValueKind.ByteString, null, null, null) with { ByteStringConstant = bs };
+                    }
+                    if (kind == IrValueKind.Pointer && inputs[0].Kind == IrValueKind.Pointer)
+                    {
+                        return fresh(IrValueKind.Pointer, null, null, null) with { PointerTarget = inputs[0].PointerTarget };
                     }
                     return fresh(kind, null, null, null);
                 }

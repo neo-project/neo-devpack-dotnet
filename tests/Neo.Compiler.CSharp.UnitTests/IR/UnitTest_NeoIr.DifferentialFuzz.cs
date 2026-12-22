@@ -45,9 +45,11 @@ public partial class UnitTest_NeoIr
             (Integer)5,
             (Integer)(-128),
             (Integer)128,
+            (Integer)IrIntRange.NeoVmMin,
             (Integer)IrIntRange.NeoVmMax,
             (ByteString)new byte[] { 0x11, 0x22, 0x33 },
             (ByteString)new byte[33],
+            (ByteString)new byte[(int)ExecutionEngineLimits.Default.MaxComparableSize + 1],
             new VMBuffer(new byte[] { 0x44, 0x55, 0x66 }),
             new Struct([42, 99]),
             new VMArray([7, 8, 9]),
@@ -539,9 +541,17 @@ public partial class UnitTest_NeoIr
             StackItemType.ByteString or StackItemType.Buffer => a.GetSpan().SequenceEqual(b.GetSpan()),
             StackItemType.Array or StackItemType.Struct => CompareCompounds((CompoundType)a, (CompoundType)b, visited),
             StackItemType.Map => CompareMaps((Map)a, (Map)b, visited),
-            StackItemType.Pointer => true,
+            StackItemType.Pointer => ComparePointers((Neo.VM.Types.Pointer)a, (Neo.VM.Types.Pointer)b),
             _ => a.Equals(b),
         };
+    }
+
+    private static bool ComparePointers(Neo.VM.Types.Pointer a, Neo.VM.Types.Pointer b)
+    {
+        if (ReferenceEquals(a.Script, b.Script))
+            return a.Position == b.Position;
+        return a.Position >= 0 && a.Position < a.Script.Length &&
+               b.Position >= 0 && b.Position < b.Script.Length;
     }
 
     private static bool CompareCompounds(CompoundType a, CompoundType b, HashSet<(StackItem, StackItem)> visited)

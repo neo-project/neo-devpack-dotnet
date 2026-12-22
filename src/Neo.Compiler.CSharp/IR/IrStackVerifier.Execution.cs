@@ -113,8 +113,7 @@ public static partial class IrStackVerifier
                 StackItemType targetType = (StackItemType)instruction.Operand.Span[0];
                 bool validType = op switch
                 {
-                    OpCode.ISTYPE => targetType != StackItemType.Any && Enum.IsDefined(typeof(StackItemType), targetType),
-                    OpCode.CONVERT => targetType is not (StackItemType.Any or StackItemType.Pointer) && Enum.IsDefined(typeof(StackItemType), targetType),
+                    OpCode.ISTYPE or OpCode.CONVERT => targetType != StackItemType.Any && Enum.IsDefined(typeof(StackItemType), targetType),
                     _ => Enum.IsDefined(typeof(StackItemType), targetType),
                 };
                 if (!validType)

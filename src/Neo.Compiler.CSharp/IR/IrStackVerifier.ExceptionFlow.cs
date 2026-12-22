@@ -182,7 +182,12 @@ public static partial class IrStackVerifier
                             block,
                             term,
                             edge.TargetBlockId,
-                            StackState.AtLeast(state.Depth + 1, nestedFinallyIds, state.SavedDepths, state.SlotsInitialized, state.IsAbsoluteRestoredDepth),
+                            StackState.AtLeast(
+                                1,
+                                nestedFinallyIds,
+                                FilterCatchSavedDepths(function, block, state.SavedDepths),
+                                state.SlotsInitialized,
+                                state.IsAbsoluteRestoredDepth),
                             entryStates,
                             worklist,
                             diagnostics);
@@ -287,6 +292,73 @@ public static partial class IrStackVerifier
 
             PropagateEdge(function, block, term, edge.TargetBlockId, state, entryStates, worklist, diagnostics);
         }
+    }
+
+    private static ImmutableDictionary<int, int> FilterCatchSavedDepths(
+        IrFunction function,
+        IrBasicBlock tryBlock,
+        ImmutableDictionary<int, int> savedDepths)
+    {
+        if (savedDepths.IsEmpty)
+            return savedDepths;
+
+        Queue<(int BlockId, int Nesting)> queue = new();
+        HashSet<(int BlockId, int Nesting)> visited = [];
+        foreach (IrControlFlowEdge edge in tryBlock.OutgoingEdges)
+        {
+            if (edge.Kind == IrEdgeKind.FallThrough && visited.Add((edge.TargetBlockId, 1)))
+                queue.Enqueue((edge.TargetBlockId, 1));
+        }
+
+        ImmutableDictionary<int, int>.Builder? builder = null;
+        while (queue.TryDequeue(out var item))
+        {
+            if (!function.BlocksById.TryGetValue(item.BlockId, out IrBasicBlock? b))
+                continue;
+
+            foreach (IrInstruction ins in b.Instructions)
+            {
+                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var k, out bool isSt, out int slot) &&
+                    k == IrSlotKind.Local && isSt && savedDepths.ContainsKey(slot))
+                {
+                    builder ??= savedDepths.ToBuilder();
+                    builder.Remove(slot);
+                }
+            }
+
+            OpCode termOp = b.Terminator.OpCode;
+            if (IrOpStackEffect.IsTry(termOp))
+            {
+                foreach (IrControlFlowEdge e in b.OutgoingEdges)
+                {
+                    int nextNesting = e.Kind == IrEdgeKind.TryFinally ? item.Nesting : item.Nesting + 1;
+                    if (visited.Add((e.TargetBlockId, nextNesting)))
+                        queue.Enqueue((e.TargetBlockId, nextNesting));
+                }
+                continue;
+            }
+
+            if (IrOpStackEffect.IsEndTry(termOp))
+            {
+                if (item.Nesting > 1)
+                {
+                    foreach (IrControlFlowEdge e in b.OutgoingEdges)
+                    {
+                        if (e.Kind == IrEdgeKind.EndTryResume && visited.Add((e.TargetBlockId, item.Nesting - 1)))
+                            queue.Enqueue((e.TargetBlockId, item.Nesting - 1));
+                    }
+                }
+                continue;
+            }
+
+            foreach (IrControlFlowEdge e in b.OutgoingEdges)
+            {
+                if (visited.Add((e.TargetBlockId, item.Nesting)))
+                    queue.Enqueue((e.TargetBlockId, item.Nesting));
+            }
+        }
+
+        return builder is null ? savedDepths : builder.ToImmutable();
     }
 
     private static ImmutableDictionary<int, int> IntersectSavedDepths(

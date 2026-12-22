@@ -390,7 +390,7 @@ internal static class IrBuilder
                 if (b + 1 < blocks.Count)
                     block.AddEdge(new IrControlFlowEdge(blocks[b + 1].Id, IrEdgeKind.ConditionalFalse));
             }
-            else if (IrOpStackEffect.IsUnconditionalBranch(op))
+            else if (IrOpStackEffect.IsUnconditionalBranch(op) && term.TargetFunction is null)
             {
                 if (term.BranchTargetOffset is int jumpOffset && blockByOffset.TryGetValue(jumpOffset, out IrBasicBlock? jumpBlock))
                     block.AddEdge(new IrControlFlowEdge(jumpBlock.Id, IrEdgeKind.UnconditionalBranch));

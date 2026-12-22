@@ -76,7 +76,7 @@ public readonly record struct IrSequenceCost(
 /// </summary>
 public static class IrOpCodeCostModel
 {
-    private const long HuyaoConvertByteStringOrBufferWeight = 3417;
+    private const long HuyaoConvertBufferWeight = 3417;
     private const long HuyaoInitSlotPerSlotWeight = 160;
 
     private static readonly long[] HuyaoBaseWeights = BuildHuyaoBaseWeights();
@@ -91,7 +91,7 @@ public static class IrOpCodeCostModel
             operand.Length == 1 &&
             (StackItemType)operand[0] == StackItemType.Buffer)
         {
-            return HuyaoConvertByteStringOrBufferWeight;
+            return HuyaoConvertBufferWeight;
         }
         if (opCode == OpCode.INITSLOT && operand.Length >= 2)
             return baseWeight + HuyaoInitSlotPerSlotWeight * (operand[0] + operand[1]);
@@ -101,7 +101,7 @@ public static class IrOpCodeCostModel
     }
 
     public static IrSequenceCost GetInstructionCost(OpCode opCode, int operandLength = 0)
-        => new(GetOpCodePrice(opCode), HuyaoBaseWeights[(byte)opCode], 1 + operandLength, 1);
+        => new(GetOpCodePrice(opCode), GetHuyaoBaseWeight(opCode), 1 + operandLength, 1);
 
     public static IrSequenceCost GetInstructionCost(OpCode opCode, ReadOnlySpan<byte> operand)
         => new(GetOpCodePrice(opCode), GetHuyaoBaseWeight(opCode, operand), 1 + operand.Length, 1);

@@ -902,7 +902,7 @@ public partial class UnitTest_NeoIr
         IrBasicBlock badConvB = new(0, 0, 2,
         [
             new(0, 0, OpCode.PUSH1),
-            new(1, 1, OpCode.CONVERT, new byte[] { (byte)StackItemType.Pointer }),
+            new(1, 1, OpCode.CONVERT, new byte[] { (byte)StackItemType.Any }),
             new(2, 2, OpCode.RET),
         ], isEntryBlock: true);
         Assert.IsTrue(IrStackVerifier.Verify(new IrFunction("BadConvert", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true, ContractParameterType.Any, [badConvB]))

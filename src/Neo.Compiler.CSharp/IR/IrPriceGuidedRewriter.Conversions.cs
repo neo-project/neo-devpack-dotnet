@@ -43,7 +43,7 @@ internal static partial class IrPriceGuidedRewriter
 
         StackItemType targetType = (StackItemType)ins.Operand.Span[0];
         if (!Enum.IsDefined(typeof(StackItemType), targetType) ||
-            targetType is StackItemType.Any or StackItemType.Pointer)
+            targetType == StackItemType.Any)
         {
             return false;
         }

@@ -569,7 +569,12 @@ public static class IrOptimizer
                 bool clearPrimary = false;
                 bool clearSecondary = false;
 
-                if (isTerminator && src.TargetFunction is null && !IrOpStackEffect.IsDirectCall(src.OpCode) && src.OpCode != OpCode.PUSHA)
+                if (isTerminator && src.TargetFunction is { } targetFn && IrOpStackEffect.IsUnconditionalBranch(src.OpCode))
+                {
+                    primaryOffset = targetFn.EntryOffset;
+                    clearSecondary = true;
+                }
+                else if (isTerminator && src.TargetFunction is null && !IrOpStackEffect.IsDirectCall(src.OpCode) && src.OpCode != OpCode.PUSHA)
                 {
                     if (mb.PrimaryTargetBlockId is int pOld && oldIdToNewId.TryGetValue(pOld, out int pNew))
                         primaryOffset = blockStartOffsets[pNew];
