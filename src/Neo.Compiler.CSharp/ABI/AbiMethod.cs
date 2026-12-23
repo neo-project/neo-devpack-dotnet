@@ -28,6 +28,13 @@ namespace Neo.Compiler.ABI
             : base(symbol, symbol.GetDisplayName(true), symbol.Parameters.Select(p => p.ToAbiParameter()).ToArray())
         {
             Symbol = symbol;
+            if (symbol.ReturnType.IsReadOnlySpanOfByte())
+                throw new CompilationException(symbol, DiagnosticId.SyntaxNotSupported, "ReadOnlySpan<byte> cannot be used as an exported contract ABI return type. Use byte[] or ByteString instead.");
+            foreach (var parameter in symbol.Parameters)
+            {
+                if (parameter.Type.IsReadOnlySpanOfByte())
+                    throw new CompilationException(parameter, DiagnosticId.SyntaxNotSupported, "ReadOnlySpan<byte> cannot be used as an exported contract ABI parameter type. Use byte[] or ByteString instead.");
+            }
             Safe = GetSafeAttribute(symbol, frameworkSafeAttribute) != null;
             if (Safe && symbol.MethodKind == MethodKind.PropertySet)
                 throw new CompilationException(symbol, DiagnosticId.SafeSetter, "Safe setters are not allowed.");

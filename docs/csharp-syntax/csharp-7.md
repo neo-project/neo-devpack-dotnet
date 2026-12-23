@@ -29,9 +29,9 @@ if (value is int number)
 
 ### local_function - Local functions
 
-Status: unsupported
+Status: supported
 Scope: method
-Notes: Local functions are not recognized; the compiler reports unsupported syntax. Roslyn rewrites local functions into generated helper methods, yet the Neo compiler still rejects the syntax.
+Notes: Non-capturing local functions (including `static`, expression-bodied, block-bodied, `void`, and recursive local functions) are compiled on demand as helper methods. Local functions that capture enclosing locals, parameters, or `this`, or that are `async`, `extern`, generic, declared inside a generic type or method, or return by reference, remain rejected (NC4042).
 ```csharp
 int Multiply(int left, int right)
 {

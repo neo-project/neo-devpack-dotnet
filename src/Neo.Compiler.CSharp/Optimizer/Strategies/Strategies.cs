@@ -46,6 +46,7 @@ namespace Neo.Optimizer
             graph.CollapseAdjacentReturns();
             graph.ReuseStoredExpressions();
             graph.RemoveUnusedMethodTokens();
+            graph.ReorderStackIndependentProducers();
             return graph.Emit();
         }
 

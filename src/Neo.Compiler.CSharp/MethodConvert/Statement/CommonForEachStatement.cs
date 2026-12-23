@@ -103,6 +103,10 @@ namespace Neo.Compiler
             {
                 startTarget.Instruction = AccessSlot(OpCode.LDLOC, iteratorIndex);
                 CallInteropMethod(ApplicationEngine.System_Iterator_Value);
+                // An object-valued iterator requires the same conversion as an explicit cast.
+                if (model.GetForEachStatementInfo(syntax).ElementType is { } elementType &&
+                    ResolveTypeParameters(model, elementType).SpecialType == SpecialType.System_Object)
+                    GuardObjectCast(ResolveTypeParameters(model, elementSymbol.Type));
                 if (elementSymbol.Type.IsStructArray())
                     CopyStructValue(elementSymbol.Type);
                 StLocSlot(elementSymbol);

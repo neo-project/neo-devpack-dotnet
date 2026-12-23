@@ -557,7 +557,7 @@ namespace Neo.Compiler
                     ["id"] = m.TypeOfContext is null ? m.Symbol.ToString() : $"{m.Symbol} in {m.TypeOfContext}",
                     ["name"] = $"{m.Symbol.ContainingType},{m.Symbol.Name}",
                     ["range"] = $"{m.Instructions[0].Offset}-{m.Instructions[^1].Offset}",
-                    ["params"] = (m.Symbol.IsStatic ? Array.Empty<string>() : ["this,Any"])
+                    ["params"] = (m.Symbol.IsStatic || m.Symbol.MethodKind == MethodKind.LocalFunction ? Array.Empty<string>() : ["this,Any"])
                         .Concat(m.Symbol.Parameters.Select(p => $"{p.Name},{p.Type.GetContractParameterType()}"))
                         .Select((p, i) => ((JString)$"{p},{i}")!)
                         .ToArray(),
@@ -903,7 +903,7 @@ namespace Neo.Compiler
 
             static bool NeedInstanceConstructorCore(IMethodSymbol symbol)
             {
-                if (symbol.IsStatic || symbol.MethodKind == MethodKind.AnonymousFunction)
+                if (symbol.IsStatic || symbol.MethodKind is MethodKind.AnonymousFunction or MethodKind.LocalFunction)
                     return false;
                 INamedTypeSymbol? containingClass = symbol.ContainingType;
                 if (containingClass == null)
@@ -1091,8 +1091,13 @@ namespace Neo.Compiler
 
         private static ISymbol CanonicalizeCapturedSymbol(ISymbol symbol)
         {
-            if (symbol is not IParameterSymbol { RefKind: RefKind.Ref or RefKind.Out } parameter)
+            if (symbol is not IParameterSymbol parameter)
                 return symbol;
+
+            // Lambdas reference parameters from the source definition, even when
+            // their enclosing method is converted for a constructed generic type.
+            if (parameter.RefKind is not (RefKind.Ref or RefKind.Out))
+                return parameter.OriginalDefinition;
 
             while (parameter.ContainingSymbol is IMethodSymbol { OverriddenMethod: not null } method)
                 parameter = method.OverriddenMethod.Parameters[parameter.Ordinal];

@@ -224,6 +224,7 @@ internal partial class MethodConvert
         if (current?.Parent?.Parent is not ElementAccessExpressionSyntax elementAccess ||
             model.GetSymbolInfo(elementAccess).Symbol is not IPropertySymbol property ||
             property.ContainingType.SpecialType == SpecialType.System_String ||
+            property.ContainingType.IsReadOnlySpanOfByte() ||
             (property.GetMethod is not null && HasDeclarativeLowering(property.GetMethod)) ||
             (property.SetMethod is not null && HasDeclarativeLowering(property.SetMethod)))
             return null;

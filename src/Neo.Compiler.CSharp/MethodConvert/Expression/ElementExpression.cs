@@ -54,6 +54,7 @@ internal partial class MethodConvert
         {
             if (property.GetMethod is not null &&
                 property.ContainingType.SpecialType != SpecialType.System_String &&
+                !property.ContainingType.IsReadOnlySpanOfByte() &&
                 !HasDeclarativeLowering(property.GetMethod) &&
                 expression.ArgumentList.Arguments.Count == 1 &&
                 model.GetOperation(expression) is IImplicitIndexerReferenceOperation)
