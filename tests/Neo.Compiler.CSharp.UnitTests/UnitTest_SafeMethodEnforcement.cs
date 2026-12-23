@@ -12,8 +12,11 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.SmartContract.Testing;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Numerics;
 
 namespace Neo.Compiler.CSharp.UnitTests
 {
@@ -1149,8 +1152,36 @@ public static class SameFullyQualifiedNameSafeExternalContract
         return child.Get();
     }"));
 
-            Assert.IsFalse(baseReceiverContext.Success);
-            Assert.IsTrue(baseReceiverContext.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
+            Assert.IsTrue(
+                baseReceiverContext.Success,
+                string.Join('\n', baseReceiverContext.Diagnostics.Select(d => d.ToString())));
+
+            var externalReceiverContext = TestHelper.CompileSingleContract(Compile(@"
+    public class Base
+    {
+        public virtual int Get() => 1;
+    }
+
+    public class ReadOnlyChild : Base
+    {
+    }
+
+    public class MutatingChild : Base
+    {
+        public override int Get()
+        {
+            Storage.Put(Storage.CurrentContext, ""k"", 1);
+            return 2;
+        }
+    }
+
+    public static int TouchMutating() => new MutatingChild().Get();
+
+    [Safe]
+    public static int Read(Base child) => child.Get();"));
+
+            Assert.IsFalse(externalReceiverContext.Success);
+            Assert.IsTrue(externalReceiverContext.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId));
         }
 
         [TestMethod]
@@ -3130,6 +3161,796 @@ public class InstanceMixedDelegatesWrite : SmartContract
             Assert.IsTrue(
                 instanceWriteField.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
                 string.Join('\n', instanceWriteField.Diagnostics.Select(d => d.ToString())));
+        }
+
+        public abstract class ConcreteVirtualGetContract(SmartContractInitialize initialize)
+            : SmartContract.Testing.SmartContract(initialize)
+        {
+            [DisplayName("get")]
+            public abstract BigInteger? Get();
+        }
+
+        public abstract class AbstractTemplateContract(SmartContractInitialize initialize)
+            : SmartContract.Testing.SmartContract(initialize)
+        {
+            [DisplayName("getViaRun")]
+            public abstract BigInteger? GetViaRun();
+
+            [DisplayName("getViaBaseLocal")]
+            public abstract BigInteger? GetViaBaseLocal();
+
+            [DisplayName("getViaHelper")]
+            public abstract BigInteger? GetViaHelper();
+        }
+
+        public abstract class ConcreteVirtualMatrixContract(SmartContractInitialize initialize)
+            : SmartContract.Testing.SmartContract(initialize)
+        {
+            [DisplayName("unusedWriter")]
+            public abstract BigInteger? UnusedWriter();
+
+            [DisplayName("viaFactory")]
+            public abstract BigInteger? ViaFactory();
+
+            [DisplayName("viaArraySlot0")]
+            public abstract BigInteger? ViaArraySlot0();
+
+            [DisplayName("viaRecordWith")]
+            public abstract BigInteger? ViaRecordWith();
+
+            [DisplayName("viaGrandChild")]
+            public abstract BigInteger? ViaGrandChild();
+
+            [DisplayName("viaGeneric")]
+            public abstract BigInteger? ViaGeneric();
+        }
+
+        [TestMethod]
+        public void SafeMethod_ConcreteVirtualReceiver_NarrowsTargetsAndExecutes()
+        {
+            const string shargonRepro = @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class Base
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+public sealed class Reader : Base
+{
+    public override int Value() => 42;
+}
+
+public class Contract : SmartContract
+{
+    public static int Set() => new Base().Value();
+
+    [Safe]
+    public static int Get()
+    {
+        Base item = new Reader();
+        return item.Value();
+    }
+}";
+
+            const string apeirsRepro = @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class Base
+{
+    public int Run() => Step();
+    public abstract int Step();
+}
+
+public class Reader : Base
+{
+    public override int Step() => 1;
+}
+
+public class Writer : Base
+{
+    public override int Step()
+    {
+        Storage.Put(new byte[] { 1 }, 1);
+        return 2;
+    }
+}
+
+public class Contract : SmartContract
+{
+    private static int Do(Base b) => b.Step();
+
+    [Safe]
+    public static int GetViaRun() => new Reader().Run();
+
+    [Safe]
+    public static int GetViaBaseLocal()
+    {
+        Base b = new Reader();
+        return b.Step();
+    }
+
+    [Safe]
+    public static int GetViaHelper() => Do(new Reader());
+
+    public static int Set() => new Writer().Run();
+}";
+
+            const string apeirsProtectedRepro = @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class Base
+{
+    public int Run() => Step();
+    protected abstract int Step();
+}
+
+public class Reader : Base
+{
+    protected override int Step() => 1;
+}
+
+public class Writer : Base
+{
+    protected override int Step()
+    {
+        Storage.Put(new byte[] { 1 }, 1);
+        return 2;
+    }
+}
+
+public class Contract : SmartContract
+{
+    [Safe]
+    public static int Get() => new Reader().Run();
+
+    public static int Set() => new Writer().Run();
+}";
+
+            const string matrixSource = @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class Base
+{
+    public int Tag;
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+public class Reader : Base
+{
+    public object? Payload;
+    public Base? Other;
+    public override int Value() => 42;
+}
+
+public sealed class GrandReader : Reader
+{
+}
+
+public sealed class ReaderWide : Base
+{
+    public int A;
+    public int B;
+    public int C;
+    public override int Value() => 42;
+}
+
+public sealed class Writer : Base
+{
+    public override int Value()
+    {
+        Storage.Put(Storage.CurrentContext, ""k"", 2);
+        return 99;
+    }
+}
+
+public abstract class Factory
+{
+    public abstract Base Create();
+}
+
+public sealed class ReaderFactory : Factory
+{
+    public override Base Create() => new Reader();
+}
+
+public sealed class WriterFactory : Factory
+{
+    public override Base Create() => new Writer();
+}
+
+public record Holder(Base Item, Base Other, int X);
+public record struct StructHolder(Base Item, Base Other, int X);
+
+public class GenericBase<T>
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 3); return 0; }
+}
+
+public sealed class GenericReader<T> : GenericBase<T>
+{
+    public override int Value() => 42;
+}
+
+public sealed class GenericWriter<T> : GenericBase<T>
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 4); return 99; }
+}
+
+public class CtorBase
+{
+    public CtorBase() { Init(); }
+    protected virtual void Init() { Storage.Put(Storage.CurrentContext, ""k"", 5); }
+}
+
+public sealed class CtorReader : CtorBase
+{
+    protected override void Init() { }
+}
+
+public class Contract : SmartContract
+{
+    private static readonly Base s_reader = new Reader();
+
+    public static int TouchMutators()
+        => new Base().Value()
+           + new Writer().Value()
+           + new WriterFactory().Create().Value()
+           + new GenericBase<int>().Value()
+           + new GenericWriter<int>().Value()
+           + (new CtorBase() is null ? 0 : 1);
+
+    private static Base MakeReader() => new Reader();
+
+    [Safe]
+    public static int UnusedWriter()
+    {
+        Base unused = new Writer();
+        Base item = new Reader();
+        if (unused is null) return 0;
+        return item.Value();
+    }
+
+    [Safe]
+    public static int ViaFactory() => MakeReader().Value();
+
+    [Safe]
+    public static int ViaVirtualFactory()
+    {
+        Factory f = new ReaderFactory();
+        return f.Create().Value();
+    }
+
+    [Safe]
+    public static int ViaArraySlot0()
+    {
+        Base[] items = { new Reader(), new Writer() };
+        return items[0].Value();
+    }
+
+    [Safe]
+    public static int ViaRecordWith()
+    {
+        Holder h1 = new Holder(new Reader(), new Writer(), 0);
+        Holder h2 = h1 with { X = 1 };
+        StructHolder s1 = new StructHolder(new Reader(), new Writer(), 0);
+        StructHolder s2 = s1 with { X = 1 };
+        return s2.X == 1 ? h2.Item.Value() : 0;
+    }
+
+    [Safe]
+    public static int ViaGrandChild()
+    {
+        Base item = new GrandReader();
+        return item.Value();
+    }
+
+    [Safe]
+    public static int ViaGeneric()
+    {
+        GenericBase<int> item = new GenericReader<int>();
+        return item.Value();
+    }
+
+    [Safe]
+    public static int ViaPayloadFieldMutationAndMixedArity(object payload, bool flag)
+    {
+        Reader r = new Reader { Payload = payload, Other = new Writer() };
+        r.Tag = 7;
+        Base mixed = flag ? r : new ReaderWide { A = 1, B = 2, C = 3 };
+        return mixed.Value() + s_reader.Value();
+    }
+
+    [Safe]
+    public static int ViaCtorVirtualAndNull()
+    {
+        CtorBase c = new CtorReader();
+        Base? absent = null;
+        return c is not null ? (absent is null ? 1 : absent.Value()) : 0;
+    }
+}";
+
+            CompilationOptions.OptimizationType[] levels =
+            [
+                CompilationOptions.OptimizationType.None,
+                CompilationOptions.OptimizationType.Basic,
+                CompilationOptions.OptimizationType.All,
+            ];
+
+            foreach (var level in levels)
+            {
+                CompilationOptions options = TestHelper.CreateDefaultOptions();
+                options.Optimize = level;
+
+                var shargonCtx = TestHelper.CompileSingleContract(shargonRepro, options);
+                Assert.IsTrue(
+                    shargonCtx.Success,
+                    $"Expected shargon repro to compile at Optimize={level}:\n" +
+                    string.Join('\n', shargonCtx.Diagnostics.Select(d => d.ToString())));
+
+                var apeirsCtx = TestHelper.CompileSingleContract(apeirsRepro, options);
+                Assert.IsTrue(
+                    apeirsCtx.Success,
+                    $"Expected apeirs repro to compile at Optimize={level}:\n" +
+                    string.Join('\n', apeirsCtx.Diagnostics.Select(d => d.ToString())));
+
+                var apeirsProtectedCtx = TestHelper.CompileSingleContract(apeirsProtectedRepro, options);
+                Assert.IsTrue(
+                    apeirsProtectedCtx.Success,
+                    $"Expected apeirs protected repro to compile at Optimize={level}:\n" +
+                    string.Join('\n', apeirsProtectedCtx.Diagnostics.Select(d => d.ToString())));
+
+                var matrixCtx = TestHelper.CompileSingleContract(matrixSource, options);
+                Assert.IsTrue(
+                    matrixCtx.Success,
+                    $"Expected concrete virtual matrix to compile at Optimize={level}:\n" +
+                    string.Join('\n', matrixCtx.Diagnostics.Select(d => d.ToString())));
+
+                if (level == CompilationOptions.OptimizationType.All)
+                {
+                    var shargonContract = new TestEngine(true).Deploy<ConcreteVirtualGetContract>(
+                        shargonCtx.CreateExecutable(), shargonCtx.CreateManifest());
+                    Assert.AreEqual(new BigInteger(42), shargonContract.Get());
+
+                    var apeirsContract = new TestEngine(true).Deploy<AbstractTemplateContract>(
+                        apeirsCtx.CreateExecutable(), apeirsCtx.CreateManifest());
+                    Assert.AreEqual(BigInteger.One, apeirsContract.GetViaRun());
+                    Assert.AreEqual(BigInteger.One, apeirsContract.GetViaBaseLocal());
+                    Assert.AreEqual(BigInteger.One, apeirsContract.GetViaHelper());
+
+                    var apeirsProtectedContract = new TestEngine(true).Deploy<ConcreteVirtualGetContract>(
+                        apeirsProtectedCtx.CreateExecutable(), apeirsProtectedCtx.CreateManifest());
+                    Assert.AreEqual(BigInteger.One, apeirsProtectedContract.Get());
+
+                    var matrixContract = new TestEngine(true).Deploy<ConcreteVirtualMatrixContract>(
+                        matrixCtx.CreateExecutable(), matrixCtx.CreateManifest());
+                    Assert.AreEqual(new BigInteger(42), matrixContract.UnusedWriter());
+                    Assert.AreEqual(new BigInteger(42), matrixContract.ViaFactory());
+                    Assert.AreEqual(new BigInteger(42), matrixContract.ViaArraySlot0());
+                    Assert.AreEqual(new BigInteger(42), matrixContract.ViaRecordWith());
+                    Assert.AreEqual(new BigInteger(42), matrixContract.ViaGrandChild());
+                    Assert.AreEqual(new BigInteger(42), matrixContract.ViaGeneric());
+                }
+            }
+
+            var instanceFieldSafe = TestHelper.CompileSingleContract(@"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class Base
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+public sealed class Reader : Base
+{
+    public override int Value() => 42;
+}
+
+public sealed class Writer : Base
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+}
+
+public class InstanceVirtualContract : SmartContract
+{
+    private readonly Base _reader = new Reader();
+    private readonly Base _writer = new Writer();
+
+    public int Set() => _writer.Value();
+
+    [Safe]
+    public int Get() => _reader.Value();
+}");
+            Assert.IsTrue(
+                instanceFieldSafe.Success,
+                string.Join('\n', instanceFieldSafe.Diagnostics.Select(d => d.ToString())));
+
+            var noThisVirtualSafe = TestHelper.CompileSingleContract(@"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class BaseContract : SmartContract
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+internal class MutatingSub : BaseContract
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+}
+
+public class Contract : BaseContract
+{
+    public override int Value() => 42;
+
+    public static int Set() => new MutatingSub().Value();
+
+    [Safe]
+    public static int Get()
+    {
+        BaseContract item = new Contract();
+        return item.Value();
+    }
+
+    [Safe]
+    public static int GetNull()
+    {
+        BaseContract? item = null;
+        return item is null ? 0 : item.Value();
+    }
+}");
+            Assert.IsTrue(
+                noThisVirtualSafe.Success,
+                string.Join('\n', noThisVirtualSafe.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ConcreteVirtualReceiver_RejectsExternalMergedStaticAndTamperedReceivers()
+        {
+            const string shared = @"
+    public class Base
+    {
+        public int Run() => Value();
+        public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+    }
+
+    public sealed class Reader : Base
+    {
+        public override int Value() => 42;
+    }
+
+    public sealed class Writer : Base
+    {
+        public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+    }
+
+    public struct Holder { public Base Item; }
+    public record RecordHolder(Base Item, Base Other, int X);
+    public class PlainBase { }
+    public class DerivedVirtual : PlainBase
+    {
+        public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 3); return 1; }
+    }
+
+    public static int TouchMutators() => new Base().Value() + new Writer().Value() + new DerivedVirtual().Value();
+
+    private static int Do(Base b) => b.Value();
+";
+
+            string[] rejectedSnippets =
+            [
+                @"
+    [Safe]
+    public static int Get(Base item) => item.Value();",
+                @"
+    [Safe]
+    public static int Get(Base[] items) => items[0].Value();",
+                @"
+    [Safe]
+    public static int Get(Holder h) => h.Item.Value();",
+                @"
+    [Safe]
+    public static int Get(bool flag)
+    {
+        Base item = flag ? new Reader() : new Writer();
+        return item.Value();
+    }",
+                @"
+    private static Base Shared = new Reader();
+    public static void Flip() => Shared = new Writer();
+
+    [Safe]
+    public static int Get() => Shared.Value();",
+                @"
+    private static readonly Base SharedWriter = new Writer();
+
+    [Safe]
+    public static int Get() => SharedWriter.Value();",
+                @"
+    [Safe]
+    public static int Get(int idx)
+    {
+        Base[] items = { new Reader(), new Writer() };
+        return items[idx].Value();
+    }",
+                @"
+    [Safe]
+    public static int Get() => new Writer().Run();",
+                @"
+    [Safe]
+    public static int Get()
+    {
+        Base item = new Base();
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get() => Do(new Writer());",
+                @"
+    [Safe]
+    public static int Get(UInt160 helper)
+    {
+        Base item = new Reader();
+        Neo.SmartContract.Framework.Services.Contract.Call(helper, ""tamper"", CallFlags.ReadOnly, new object[] { item });
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get()
+    {
+        Base item = (Base)ExternalContract.Read();
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get()
+    {
+        Base item = (Base)(object)Runtime.CurrentSigners;
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get(int idx)
+    {
+        Base item = new Reader();
+        object[] raw = (object[])(object)item;
+        raw[idx] = 0;
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get()
+    {
+        Base item = new Reader();
+        System.Array.Reverse((object[])(object)item);
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get()
+    {
+        Base item = new Reader();
+        object[] raw = (object[])(object)item;
+        raw[0] = 0;
+        return item.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get()
+    {
+        RecordHolder h1 = new RecordHolder(new Reader(), new Writer(), 0);
+        RecordHolder h2 = h1 with { X = 1 };
+        return h2.Other.Value();
+    }",
+                @"
+    [Safe]
+    public static int Get(PlainBase b) => ((DerivedVirtual)b).Value();",
+                @"
+    public class CtorBase
+    {
+        public CtorBase() { Init(); }
+        protected virtual void Init() { Storage.Put(Storage.CurrentContext, ""k"", 5); }
+    }
+    public sealed class CtorReader : CtorBase
+    {
+        protected override void Init() { }
+    }
+
+    [Safe]
+    public static int Get()
+    {
+        CtorBase c = new CtorBase();
+        return c is null ? 0 : 1;
+    }",
+            ];
+
+            CompilationOptions.OptimizationType[] levels =
+            [
+                CompilationOptions.OptimizationType.None,
+                CompilationOptions.OptimizationType.All,
+            ];
+
+            foreach (var level in levels)
+            {
+                CompilationOptions options = TestHelper.CreateDefaultOptions();
+                options.Optimize = level;
+                foreach (string snippet in rejectedSnippets)
+                {
+                    var result = TestHelper.CompileSingleContract(
+                        Compile(shared + snippet, ExternalContractDeclaration), options);
+                    Assert.IsFalse(result.Success, $"Expected NC3011 failure at Optimize={level} for:\n{snippet}");
+                    Assert.IsTrue(
+                        result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                        $"Expected NC3011 at Optimize={level} for:\n{snippet}\n" +
+                        string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+                }
+            }
+
+            string[] noThisRejectedContracts =
+            [
+                @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class Base
+{
+    public int Run() => Step();
+    protected abstract int Step();
+}
+
+public class Reader : Base
+{
+    protected override int Step() => 1;
+}
+
+public class Writer : Base
+{
+    protected override int Step()
+    {
+        Storage.Put(new byte[] { 1 }, 1);
+        return 2;
+    }
+}
+
+public class Contract : SmartContract
+{
+    public static int Set() => new Writer().Run();
+
+    [Safe]
+    public static int Get(Base b) => b.Run();
+}",
+                @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class BaseContract : SmartContract
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+internal class MutatingSub : BaseContract
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+}
+
+public class Contract : BaseContract
+{
+    public override int Value() => 42;
+
+    public static int Set() => new MutatingSub().Value();
+
+    [Safe]
+    public static int Get(BaseContract item) => item.Value();
+}",
+                @"
+using Neo;
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class BaseContract : SmartContract
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+internal class MutatingSub : BaseContract
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+}
+
+public class Contract : BaseContract
+{
+    public override int Value() => 42;
+
+    public static int Set() => new MutatingSub().Value();
+
+    [Safe]
+    public static int Get(UInt160 helper)
+    {
+        BaseContract item = new Contract();
+        Neo.SmartContract.Framework.Services.Contract.Call(helper, ""tamper"", CallFlags.ReadOnly, new object[] { item });
+        return item.Value();
+    }
+}",
+                @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public abstract class BaseContract : SmartContract
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+internal class MutatingSub : BaseContract
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+}
+
+public class Contract : BaseContract
+{
+    public override int Value() => 42;
+
+    public static int Set() => new MutatingSub().Value();
+
+    [Safe]
+    public static int Get()
+    {
+        BaseContract item = (BaseContract)(object)Runtime.CurrentSigners;
+        return item.Value();
+    }
+}",
+                @"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class Base
+{
+    public virtual int Value() { Storage.Put(Storage.CurrentContext, ""k"", 1); return 0; }
+}
+
+public sealed class Reader : Base
+{
+    public override int Value() => 42;
+}
+
+public sealed class Writer : Base
+{
+    public override int Value() { Storage.Put(Storage.CurrentContext, ""k"", 2); return 99; }
+}
+
+public class InstanceVirtualContract : SmartContract
+{
+    private readonly Base _reader = new Reader();
+    private readonly Base _writer = new Writer();
+
+    [Safe]
+    public int Get() => _writer.Value();
+}",
+            ];
+
+            foreach (string contract in noThisRejectedContracts)
+            {
+                var result = TestHelper.CompileSingleContract(contract);
+                Assert.IsFalse(result.Success, $"Expected NC3011 failure for:\n{contract}");
+                Assert.IsTrue(
+                    result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                    string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+            }
         }
     }
 }

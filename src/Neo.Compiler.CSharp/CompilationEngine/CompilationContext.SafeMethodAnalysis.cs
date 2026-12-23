@@ -79,6 +79,11 @@ namespace Neo.Compiler
                 ? initConvert
                 : null;
 
+            Dictionary<int, ITypeSymbol> vtableTypesBySlot = new(_vtables.Count);
+            foreach (var (vtableType, slot) in _vtables)
+                vtableTypesBySlot[slot] = vtableType;
+            HashSet<int> mutableCarrierStaticSlots = CollectMutableCarrierStaticSlots(initializeEntry);
+
             foreach (AbiMethod method in _methodsExported)
             {
                 if (!method.Safe) continue;
@@ -92,7 +97,7 @@ namespace Neo.Compiler
                     roots.Add(initializeEntry);
 
                 (List<MethodConvert> visitOrder, HashSet<MethodConvert> invokedViaCallA) =
-                    CollectReachableMethods(roots, entryByFirstIns);
+                    CollectReachableMethods(roots, entryByFirstIns, vtableTypesBySlot, mutableCarrierStaticSlots);
 
                 MethodConvert? writer = null;
                 foreach (MethodConvert candidate in visitOrder)
@@ -143,67 +148,100 @@ namespace Neo.Compiler
         }
 
         /// <summary>
-        /// Tracks abstract delegate pointer targets (and optional small integer constants for
-        /// stack/pack indexing) for per-<c>CALLA</c> interprocedural <c>[Safe]</c> analysis.
+        /// Tracks abstract delegate pointer targets, concrete vtable types, and optional small
+        /// integer constants for stack/pack indexing during per-<c>CALLA</c> interprocedural
+        /// <c>[Safe]</c> analysis.
         /// </summary>
         private readonly struct DelegateValue
         {
-            public static readonly DelegateValue Empty = new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, null);
-            public static readonly DelegateValue Any = new(true, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, null);
+            private static readonly ImmutableHashSet<ITypeSymbol> EmptyVtableTypes =
+                ImmutableHashSet.Create<ITypeSymbol>(SymbolEqualityComparer.Default);
+
+            public static readonly DelegateValue Empty = new(false, false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, EmptyVtableTypes, null);
+            public static readonly DelegateValue Any = new(true, true, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, EmptyVtableTypes, null);
 
             public bool IsAny { get; }
+            public bool UnknownVtable { get; }
             public ImmutableHashSet<MethodConvert> Targets { get; }
             public ImmutableHashSet<int> ContainerIds { get; }
+            public ImmutableHashSet<ITypeSymbol> VtableTypes { get; }
             public int? IntConst { get; }
 
-            private DelegateValue(bool isAny, ImmutableHashSet<MethodConvert> targets, ImmutableHashSet<int> containerIds, int? intConst)
+            private DelegateValue(
+                bool isAny,
+                bool unknownVtable,
+                ImmutableHashSet<MethodConvert> targets,
+                ImmutableHashSet<int> containerIds,
+                ImmutableHashSet<ITypeSymbol> vtableTypes,
+                int? intConst)
             {
                 IsAny = isAny;
+                UnknownVtable = isAny || unknownVtable;
                 Targets = targets;
                 ContainerIds = containerIds;
+                VtableTypes = vtableTypes;
                 IntConst = intConst;
             }
 
             public static DelegateValue Singleton(MethodConvert target)
-                => new(false, ImmutableHashSet.Create(target), ImmutableHashSet<int>.Empty, null);
+                => new(false, false, ImmutableHashSet.Create(target), ImmutableHashSet<int>.Empty, EmptyVtableTypes, null);
 
             public static DelegateValue FromContainer(int containerId)
-                => new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet.Create(containerId), null);
+                => new(false, false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet.Create(containerId), EmptyVtableTypes, null);
+
+            public static DelegateValue FromVtableType(ITypeSymbol vtableType)
+                => new(false, false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, EmptyVtableTypes.Add(vtableType), null);
 
             public static DelegateValue FromInt(int value)
-                => new(false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, value);
+                => new(false, false, ImmutableHashSet<MethodConvert>.Empty, ImmutableHashSet<int>.Empty, EmptyVtableTypes, value);
 
             public DelegateValue WithoutInt()
-                => IntConst.HasValue ? new(IsAny, Targets, ContainerIds, null) : this;
+                => IntConst.HasValue ? new(IsAny, UnknownVtable, Targets, ContainerIds, VtableTypes, null) : this;
 
-            public bool HasPayload => IsAny || !Targets.IsEmpty || !ContainerIds.IsEmpty;
+            public DelegateValue WithUnknownVtable()
+                => UnknownVtable ? this : new(IsAny, true, Targets, ContainerIds, EmptyVtableTypes, IntConst);
+
+            public DelegateValue WithVtablePayload(ImmutableHashSet<ITypeSymbol> vtableTypes, bool unknownVtable)
+            {
+                bool mergedUnknown = IsAny || UnknownVtable || unknownVtable;
+                ImmutableHashSet<ITypeSymbol> mergedVtables = mergedUnknown ? EmptyVtableTypes : vtableTypes;
+                return new(IsAny, mergedUnknown, Targets, ContainerIds, mergedVtables, IntConst);
+            }
+
+            public bool HasPayload => IsAny || UnknownVtable || !Targets.IsEmpty || !ContainerIds.IsEmpty || !VtableTypes.IsEmpty;
 
             public DelegateValue UnionPayload(DelegateValue other)
             {
                 bool any = IsAny || other.IsAny;
+                bool unknownVtable = any || UnknownVtable || other.UnknownVtable;
                 ImmutableHashSet<MethodConvert> targets = any ? ImmutableHashSet<MethodConvert>.Empty : Targets.Union(other.Targets);
                 ImmutableHashSet<int> containers = ContainerIds.Union(other.ContainerIds);
-                return !any && targets.IsEmpty && containers.IsEmpty
+                ImmutableHashSet<ITypeSymbol> vtables = unknownVtable ? EmptyVtableTypes : VtableTypes.Union(other.VtableTypes);
+                return !any && !unknownVtable && targets.IsEmpty && containers.IsEmpty && vtables.IsEmpty
                     ? Empty
-                    : new(any, targets, containers, null);
+                    : new(any, unknownVtable, targets, containers, vtables, null);
             }
 
             public DelegateValue Join(DelegateValue other)
             {
                 bool any = IsAny || other.IsAny;
+                bool unknownVtable = any || UnknownVtable || other.UnknownVtable;
                 ImmutableHashSet<MethodConvert> targets = any ? ImmutableHashSet<MethodConvert>.Empty : Targets.Union(other.Targets);
                 ImmutableHashSet<int> containers = ContainerIds.Union(other.ContainerIds);
+                ImmutableHashSet<ITypeSymbol> vtables = unknownVtable ? EmptyVtableTypes : VtableTypes.Union(other.VtableTypes);
                 int? intConst = IntConst.HasValue && other.IntConst.HasValue && IntConst.Value == other.IntConst.Value
                     ? IntConst
                     : null;
-                return new(any, targets, containers, intConst);
+                return new(any, unknownVtable, targets, containers, vtables, intConst);
             }
 
             public bool ValueEquals(DelegateValue other)
                 => IsAny == other.IsAny
+                   && UnknownVtable == other.UnknownVtable
                    && IntConst == other.IntConst
                    && ContainerIds.SetEquals(other.ContainerIds)
-                   && (IsAny || Targets.SetEquals(other.Targets));
+                   && (IsAny || Targets.SetEquals(other.Targets))
+                   && (UnknownVtable || VtableTypes.SetEquals(other.VtableTypes));
         }
 
         private const int MaxTryNestingDepth = 16;
@@ -416,6 +454,12 @@ namespace Neo.Compiler
                             if (!SymbolEqualityComparer.Default.Equals(cur, named) &&
                                 HasDelegateTypeArgument(cur, visited, activeTypes, activeDefinitions))
                                 return true;
+                            if (!named.IsRecord && !named.IsValueType)
+                            {
+                                foreach (ISymbol member in cur.GetMembers())
+                                    if (member is IMethodSymbol { IsStatic: false } method && method.IsVirtualMethod())
+                                        return true;
+                            }
                             foreach (ISymbol member in cur.GetMembers())
                                 if (member is IFieldSymbol { IsStatic: false } field &&
                                     CanCarryExternalDelegate(field.Type, visited, activeTypes, activeDefinitions))
@@ -665,6 +709,9 @@ namespace Neo.Compiler
             private readonly Dictionary<int, DelegateValue> _allElements = new();
             private readonly HashSet<int> _invalidatedSlots = new();
             private readonly Dictionary<int, int> _fixedArities = new();
+            private readonly Dictionary<int, HashSet<ITypeSymbol>> _vtableTypes = new();
+            private readonly HashSet<int> _unknownVtable = new();
+            private readonly HashSet<int> _hasNonVtableTail = new();
 
             public int GetId(MethodConvert method, int insIndex)
             {
@@ -691,6 +738,55 @@ namespace Neo.Compiler
                 return changed;
             }
 
+            public bool MarkVtableUnknown(int cid)
+                => _unknownVtable.Add(cid);
+
+            public bool MergeVtableFromValue(int cid, DelegateValue value)
+            {
+                if (value.IsAny || value.UnknownVtable)
+                    return _unknownVtable.Add(cid);
+                if (value.VtableTypes.IsEmpty)
+                {
+                    _hasNonVtableTail.Add(cid);
+                    return _vtableTypes.ContainsKey(cid) && _unknownVtable.Add(cid);
+                }
+                if (_hasNonVtableTail.Contains(cid))
+                    return _unknownVtable.Add(cid);
+                if (!_vtableTypes.TryGetValue(cid, out var set))
+                {
+                    set = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+                    _vtableTypes[cid] = set;
+                }
+                bool changed = false;
+                foreach (ITypeSymbol type in value.VtableTypes)
+                    changed |= set.Add(type);
+                return changed;
+            }
+
+            public bool MergeVtableAtSlot(int cid, int index, DelegateValue incoming)
+            {
+                if (!_fixedArities.TryGetValue(cid, out int arity) || arity <= 0 || index >= arity - 1)
+                    return MergeVtableFromValue(cid, incoming);
+                return false;
+            }
+
+            public bool TryGetVtableTypes(ImmutableHashSet<int> containerIds, out List<ITypeSymbol> types)
+            {
+                types = new List<ITypeSymbol>();
+                foreach (int cid in containerIds)
+                {
+                    if (_unknownVtable.Contains(cid) ||
+                        !_vtableTypes.TryGetValue(cid, out var cidTypes) ||
+                        cidTypes.Count == 0)
+                    {
+                        return false;
+                    }
+                    foreach (ITypeSymbol t in cidTypes)
+                        types.Add(t);
+                }
+                return types.Count > 0;
+            }
+
             public bool InvalidateSlots(int cid)
                 => _invalidatedSlots.Add(cid);
 
@@ -711,6 +807,7 @@ namespace Neo.Compiler
                     int cid = queue.Dequeue();
                     changed |= RecordArity(cid, null);
                     changed |= InvalidateSlots(cid);
+                    changed |= MarkVtableUnknown(cid);
                     if (_allElements.TryGetValue(cid, out var elem))
                     {
                         foreach (int nested in elem.ContainerIds)
@@ -730,6 +827,8 @@ namespace Neo.Compiler
                 {
                     if (_allElements.TryGetValue(cid, out var elem))
                         acc = acc.UnionPayload(elem);
+                    if (_unknownVtable.Contains(cid) && _vtableTypes.ContainsKey(cid))
+                        acc = acc.WithUnknownVtable();
                 }
                 return acc;
             }
@@ -751,13 +850,15 @@ namespace Neo.Compiler
                         if (_slotElements.TryGetValue((cid, index), out var slotElem))
                             acc = acc.UnionPayload(slotElem);
                     }
+                    if (_unknownVtable.Contains(cid) && _vtableTypes.ContainsKey(cid))
+                        acc = acc.WithUnknownVtable();
                 }
                 return acc;
             }
 
             public bool RecordArity(int cid, int? exactArity)
             {
-                int target = exactArity is int arity && arity is >= 0 and <= 64 ? arity : -1;
+                int target = exactArity is int arity && arity >= 0 ? arity : -1;
                 if (!_fixedArities.TryGetValue(cid, out int prev))
                 {
                     _fixedArities[cid] = target;
@@ -766,6 +867,7 @@ namespace Neo.Compiler
                 if (prev == target || prev == -1)
                     return false;
                 _fixedArities[cid] = -1;
+                _unknownVtable.Add(cid);
                 return true;
             }
 
@@ -786,14 +888,55 @@ namespace Neo.Compiler
             }
         }
 
+        private HashSet<int> CollectMutableCarrierStaticSlots(MethodConvert? initializeEntry)
+        {
+            HashSet<int> candidateSlots = new();
+            foreach (var (field, slot) in _staticFields)
+            {
+                if (!field.IsReadOnly && CanCarryExternalDelegate(field.Type))
+                    candidateSlots.Add(slot);
+            }
+
+            HashSet<int> writtenSlots = new();
+            if (candidateSlots.Count == 0)
+                return writtenSlots;
+
+            void Scan(IEnumerable<MethodConvert> methods)
+            {
+                foreach (MethodConvert m in methods)
+                {
+                    if (ReferenceEquals(m, initializeEntry))
+                        continue;
+                    foreach (Instruction ins in m.Instructions)
+                    {
+                        if (TryDecodeSlotAccess(ins, out int kind, out bool isStore, out int slotIndex) &&
+                            kind == 2 && isStore && candidateSlots.Contains(slotIndex))
+                        {
+                            writtenSlots.Add(slotIndex);
+                        }
+                    }
+                }
+            }
+
+            Scan(_methodsConverted);
+            Scan(_contextualLambdas);
+            Scan(_methodsByRefAliases);
+            Scan(_methodsForward);
+            return writtenSlots;
+        }
+
         private (List<MethodConvert> VisitOrder, HashSet<MethodConvert> InvokedViaCallA) CollectReachableMethods(
             IReadOnlyList<MethodConvert> roots,
-            IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns)
+            IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns,
+            IReadOnlyDictionary<int, ITypeSymbol> vtableTypesBySlot,
+            IReadOnlySet<int> mutableCarrierStaticSlots)
         {
             List<MethodConvert> visitOrder = new();
             HashSet<MethodConvert> reachable = new();
             HashSet<MethodConvert> invokedViaCallA = new();
             Dictionary<int, DelegateValue> staticSlots = new();
+            foreach (int slot in mutableCarrierStaticSlots)
+                staticSlots[slot] = DelegateValue.Any;
             ContainerStore containers = new();
             Dictionary<MethodConvert, Dictionary<int, DelegateValue>> argSummaries = new();
             Dictionary<MethodConvert, DelegateValue> returnSummaries = new();
@@ -846,6 +989,7 @@ namespace Neo.Compiler
                     changed |= AnalyzeMethodDelegateFlow(
                         method,
                         entryByFirstIns,
+                        vtableTypesBySlot,
                         staticSlots,
                         containers,
                         argSummaries.TryGetValue(method, out var seedArgs) ? seedArgs : null,
@@ -875,6 +1019,7 @@ namespace Neo.Compiler
         private bool AnalyzeMethodDelegateFlow(
             MethodConvert method,
             IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns,
+            IReadOnlyDictionary<int, ITypeSymbol> vtableTypesBySlot,
             IReadOnlyDictionary<int, DelegateValue> staticSlots,
             ContainerStore containers,
             IReadOnlyDictionary<int, DelegateValue>? seedArgs,
@@ -1050,7 +1195,7 @@ namespace Neo.Compiler
                                 args = args.SetItem(slotIndex, val);
                                 break;
                             case 2:
-                                if (mergeStaticSlot(slotIndex, val))
+                                if (!vtableTypesBySlot.ContainsKey(slotIndex) && mergeStaticSlot(slotIndex, val))
                                     globalChanged = true;
                                 break;
                         }
@@ -1061,7 +1206,9 @@ namespace Neo.Compiler
                         {
                             0 => locals.TryGetValue(slotIndex, out var lv) ? lv : DelegateValue.Empty,
                             1 => args.TryGetValue(slotIndex, out var av) ? av : DelegateValue.Empty,
-                            2 => staticSlots.TryGetValue(slotIndex, out var sv) ? sv : DelegateValue.Empty,
+                            2 => vtableTypesBySlot.TryGetValue(slotIndex, out var vtableType)
+                                ? DelegateValue.FromVtableType(vtableType)
+                                : staticSlots.TryGetValue(slotIndex, out var sv) ? sv : DelegateValue.Empty,
                             _ => DelegateValue.Empty,
                         });
                     }
@@ -1092,17 +1239,22 @@ namespace Neo.Compiler
                     {
                         globalChanged |= containers.RecordArity(cid, isMap ? null : count);
                         int itemCount = isMap ? 2 * count : count;
+                        DelegateValue lastItem = DelegateValue.Empty;
                         for (int k = 0; k < itemCount; k++)
                         {
                             DelegateValue item = Pop(stack);
+                            lastItem = item;
                             globalChanged |= isMap
                                 ? containers.MergeDynamic(cid, item)
                                 : containers.MergeSlot(cid, k, item);
                         }
+                        if (!isMap && count > 0)
+                            globalChanged |= containers.MergeVtableFromValue(cid, lastItem);
                     }
                     else
                     {
                         globalChanged |= containers.RecordArity(cid, null);
+                        globalChanged |= containers.MarkVtableUnknown(cid);
                         globalChanged |= containers.MergeDynamic(cid, UnionAndClear(stack));
                     }
                     stack.Add(DelegateValue.FromContainer(cid));
@@ -1128,9 +1280,16 @@ namespace Neo.Compiler
                     DelegateValue elem = constIndex.HasValue ? val : val.UnionPayload(itemKey);
                     foreach (int cid in col.ContainerIds)
                     {
-                        globalChanged |= constIndex.HasValue
-                            ? containers.MergeSlot(cid, constIndex.Value, elem)
-                            : containers.MergeDynamic(cid, elem);
+                        if (constIndex.HasValue)
+                        {
+                            globalChanged |= containers.MergeSlot(cid, constIndex.Value, elem);
+                            globalChanged |= containers.MergeVtableAtSlot(cid, constIndex.Value, elem);
+                        }
+                        else
+                        {
+                            globalChanged |= containers.MergeDynamic(cid, elem);
+                            globalChanged |= containers.MarkVtableUnknown(cid);
+                        }
                     }
                 }
                 else if (op == OpCode.APPEND)
@@ -1141,6 +1300,7 @@ namespace Neo.Compiler
                     {
                         globalChanged |= containers.RecordArity(cid, null);
                         globalChanged |= containers.MergeDynamic(cid, val);
+                        globalChanged |= containers.MarkVtableUnknown(cid);
                     }
                 }
                 else if (op is OpCode.REVERSEITEMS or OpCode.REMOVE or OpCode.CLEARITEMS)
@@ -1154,21 +1314,28 @@ namespace Neo.Compiler
                             globalChanged |= containers.RecordArity(cid, null);
                         if (op != OpCode.CLEARITEMS)
                             globalChanged |= containers.InvalidateSlots(cid);
+                        globalChanged |= containers.MarkVtableUnknown(cid);
                     }
                 }
                 else if (op == OpCode.PICKITEM)
                 {
                     DelegateValue itemKey = Pop(stack);
                     DelegateValue col = Pop(stack);
-                    stack.Add(itemKey.IntConst is int k && k >= 0
+                    DelegateValue picked = itemKey.IntConst is int k && k >= 0
                         ? containers.ReadAt(col, k)
-                        : containers.ReadAll(col));
+                        : containers.ReadAll(col);
+                    if (!col.VtableTypes.IsEmpty || col.UnknownVtable)
+                        picked = picked.WithVtablePayload(col.VtableTypes, col.UnknownVtable);
+                    stack.Add(picked);
                 }
                 else if (op == OpCode.POPITEM)
                 {
                     DelegateValue col = Pop(stack);
                     foreach (int cid in col.ContainerIds)
+                    {
                         globalChanged |= containers.RecordArity(cid, null);
+                        globalChanged |= containers.MarkVtableUnknown(cid);
+                    }
                     stack.Add(containers.ReadAll(col));
                 }
                 else if (op is OpCode.VALUES or OpCode.KEYS)
@@ -1180,6 +1347,20 @@ namespace Neo.Compiler
                         globalChanged |= containers.MergeDynamic(cid, containers.ReadAll(src));
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
+                else if (op == OpCode.SIZE)
+                {
+                    DelegateValue col = Pop(stack);
+                    stack.Add(containers.TryGetArity(col) is int arity
+                        ? DelegateValue.FromInt(arity)
+                        : DelegateValue.Empty);
+                }
+                else if (op == OpCode.DEC)
+                {
+                    DelegateValue val = Pop(stack);
+                    stack.Add(val.IntConst is int n && n > int.MinValue
+                        ? DelegateValue.FromInt(n - 1)
+                        : DelegateValue.Empty);
+                }
                 else if (op == OpCode.CONVERT)
                 {
                     stack.Add(Pop(stack).WithoutInt());
@@ -1187,7 +1368,7 @@ namespace Neo.Compiler
                 else if (op == OpCode.UNPACK)
                 {
                     DelegateValue col = Pop(stack);
-                    if (containers.TryGetArity(col) is int arity)
+                    if (containers.TryGetArity(col) is int arity && arity <= 64)
                     {
                         for (int k = arity - 1; k >= 0; k--)
                             stack.Add(containers.ReadAt(col, k));
@@ -1217,13 +1398,69 @@ namespace Neo.Compiler
                 {
                     if (method.VirtualCallInstructions.TryGetValue(ins, out var vcall))
                     {
-                        int paramCount = vcall.TargetSymbol.Parameters.Length + (NeedInstanceConstructor(vcall.TargetSymbol) ? 1 : 0);
-                        Pop(stack);
+                        bool hasThisArg = NeedInstanceConstructor(vcall.TargetSymbol);
+                        int paramCount = vcall.TargetSymbol.Parameters.Length + (hasThisArg ? 1 : 0);
+                        DelegateValue fnPtr = Pop(stack);
                         DelegateValue[] popped = new DelegateValue[paramCount];
                         for (int p = 0; p < paramCount; p++)
                             popped[p] = Pop(stack);
-                        var vTargets = ResolveVirtualCallTargets(vcall.ReceiverType, vcall.SlotIndex, vcall.TargetSymbol);
-                        ApplyTargetCall(vTargets, popped, !vcall.TargetSymbol.ReturnsVoid, stack, cdeclOrder: true);
+
+                        bool externalReceiver;
+                        IReadOnlyCollection<ITypeSymbol>? concreteTypes = null;
+                        bool hasReceiver = true;
+
+                        if (hasThisArg)
+                        {
+                            DelegateValue receiverVal = popped[0];
+                            if (receiverVal.IsAny)
+                            {
+                                externalReceiver = true;
+                            }
+                            else if (receiverVal.ContainerIds.IsEmpty)
+                            {
+                                hasReceiver = false;
+                                externalReceiver = false;
+                            }
+                            else if (containers.TryGetVtableTypes(receiverVal.ContainerIds, out List<ITypeSymbol> resolvedTypes))
+                            {
+                                externalReceiver = false;
+                                concreteTypes = resolvedTypes;
+                            }
+                            else
+                            {
+                                externalReceiver = true;
+                            }
+                        }
+                        else if (fnPtr.IsAny || fnPtr.UnknownVtable)
+                        {
+                            externalReceiver = true;
+                        }
+                        else if (!fnPtr.VtableTypes.IsEmpty)
+                        {
+                            externalReceiver = false;
+                            concreteTypes = fnPtr.VtableTypes;
+                        }
+                        else
+                        {
+                            hasReceiver = false;
+                            externalReceiver = false;
+                        }
+
+                        bool returnsValue = !vcall.TargetSymbol.ReturnsVoid;
+                        if (hasReceiver)
+                        {
+                            var vTargets = ResolveVirtualCallTargets(
+                                vcall.ReceiverType,
+                                vcall.SlotIndex,
+                                vcall.TargetSymbol,
+                                concreteTypes,
+                                externalReceiver);
+                            ApplyTargetCall(vTargets, popped, returnsValue, stack, cdeclOrder: true);
+                        }
+                        else if (returnsValue)
+                        {
+                            stack.Add(DelegateValue.Empty);
+                        }
                     }
                     else
                     {
@@ -1281,6 +1518,7 @@ namespace Neo.Compiler
                         {
                             int cid = containers.GetId(method, idx);
                             containers.RecordArity(cid, null);
+                            globalChanged |= containers.MarkVtableUnknown(cid);
                             DelegateValue selfContainer = DelegateValue.FromContainer(cid);
                             bool canCarryPointer = hash == ApplicationEngine.System_Contract_Call.Hash
                                 || hash == ApplicationEngine.System_Runtime_LoadScript.Hash
@@ -1288,7 +1526,7 @@ namespace Neo.Compiler
                             DelegateValue result = canCarryPointer
                                 ? DelegateValue.Any.UnionPayload(selfContainer)
                                 : selfContainer;
-                            globalChanged |= containers.MergeDynamic(cid, result);
+                            globalChanged |= containers.MergeDynamic(cid, result.WithUnknownVtable());
                             stack.Add(result);
                         }
                     }
@@ -1305,6 +1543,7 @@ namespace Neo.Compiler
                         {
                             int cid = containers.GetId(method, idx);
                             containers.RecordArity(cid, null);
+                            globalChanged |= containers.MarkVtableUnknown(cid);
                             DelegateValue result = DelegateValue.Any.UnionPayload(DelegateValue.FromContainer(cid));
                             globalChanged |= containers.MergeDynamic(cid, result);
                             stack.Add(result);
@@ -1519,7 +1758,7 @@ namespace Neo.Compiler
                 OpCode.ASSERT => (1, 0),
                 OpCode.ASSERTMSG => (2, 0),
                 OpCode.MEMCPY => (5, 0),
-                OpCode.SIZE or OpCode.ISNULL or OpCode.ISTYPE or OpCode.NOT or OpCode.NZ or OpCode.INC or OpCode.DEC
+                OpCode.ISNULL or OpCode.ISTYPE or OpCode.NOT or OpCode.NZ or OpCode.INC
                     or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT
                     or OpCode.NEWBUFFER => (1, 1),
                 OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.MOD or OpCode.POW
@@ -1575,32 +1814,48 @@ namespace Neo.Compiler
         private IEnumerable<MethodConvert> ResolveVirtualCallTargets(
             INamedTypeSymbol receiverType,
             int slotIndex,
-            IMethodSymbol targetSymbol)
+            IMethodSymbol targetSymbol,
+            IReadOnlyCollection<ITypeSymbol>? concreteReceiverTypes,
+            bool externalReceiver)
         {
             HashSet<MethodConvert> targets = new();
             HashSet<INamedTypeSymbol> candidateTypes = new(SymbolEqualityComparer.Default);
 
-            if (!receiverType.IsAbstract)
-                candidateTypes.Add(receiverType);
-
-            foreach (ITypeSymbol vtableType in _vtables.Keys)
+            if (!externalReceiver)
             {
-                if (vtableType is INamedTypeSymbol namedType &&
-                    (SymbolEqualityComparer.Default.Equals(namedType, receiverType) ||
-                     Helper.InheritsFrom(namedType, receiverType)))
+                if (concreteReceiverTypes is not null)
                 {
-                    candidateTypes.Add(namedType);
+                    foreach (ITypeSymbol concreteType in concreteReceiverTypes)
+                    {
+                        if (concreteType is INamedTypeSymbol namedType)
+                            candidateTypes.Add(namedType);
+                    }
                 }
             }
-
-            foreach (MethodConvert converted in _methodsConverted)
+            else
             {
-                if (converted.Symbol.ContainingType is INamedTypeSymbol containingType &&
-                    !containingType.IsAbstract &&
-                    (SymbolEqualityComparer.Default.Equals(containingType, receiverType) ||
-                     Helper.InheritsFrom(containingType, receiverType)))
+                if (!receiverType.IsAbstract)
+                    candidateTypes.Add(receiverType);
+
+                foreach (ITypeSymbol vtableType in _vtables.Keys)
                 {
-                    candidateTypes.Add(containingType);
+                    if (vtableType is INamedTypeSymbol namedType &&
+                        (SymbolEqualityComparer.Default.Equals(namedType, receiverType) ||
+                         Helper.InheritsFrom(namedType, receiverType)))
+                    {
+                        candidateTypes.Add(namedType);
+                    }
+                }
+
+                foreach (MethodConvert converted in _methodsConverted)
+                {
+                    if (converted.Symbol.ContainingType is INamedTypeSymbol containingType &&
+                        !containingType.IsAbstract &&
+                        (SymbolEqualityComparer.Default.Equals(containingType, receiverType) ||
+                         Helper.InheritsFrom(containingType, receiverType)))
+                    {
+                        candidateTypes.Add(containingType);
+                    }
                 }
             }
 
@@ -1619,14 +1874,17 @@ namespace Neo.Compiler
                     AddWithByRefAliases(resolvedConvert, targets);
             }
 
-            foreach (MethodConvert converted in _methodsConverted)
+            if (externalReceiver)
             {
-                if (converted.Symbol.ContainingType is INamedTypeSymbol containingType &&
-                    (SymbolEqualityComparer.Default.Equals(containingType, receiverType) ||
-                     Helper.InheritsFrom(containingType, receiverType)) &&
-                    OverridesOrEquals(converted.Symbol, targetSymbol))
+                foreach (MethodConvert converted in _methodsConverted)
                 {
-                    AddWithByRefAliases(converted, targets);
+                    if (converted.Symbol.ContainingType is INamedTypeSymbol containingType &&
+                        (SymbolEqualityComparer.Default.Equals(containingType, receiverType) ||
+                         Helper.InheritsFrom(containingType, receiverType)) &&
+                        OverridesOrEquals(converted.Symbol, targetSymbol))
+                    {
+                        AddWithByRefAliases(converted, targets);
+                    }
                 }
             }
 
