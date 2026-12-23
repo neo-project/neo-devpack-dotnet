@@ -82,6 +82,66 @@ public class UnitTest_TryHandlerReachability
         }
         """;
 
+    private const string AbortInCalledMethod = """
+        using Neo.SmartContract.Framework;
+
+        public class Cases : SmartContract
+        {
+            public static int Run(int i)
+            {
+                return Read(i) + 100;
+            }
+
+            private static int Read(int i)
+            {
+                int[] a = new int[] { 1, 2 };
+                int v = 0;
+                try { v = a[i]; ExecutionEngine.Abort(); }
+                catch { v = 7; }
+                return v;
+            }
+        }
+        """;
+
+    private const string AbortInCalledMethodInsideTry = """
+        using Neo.SmartContract.Framework;
+
+        public class Cases : SmartContract
+        {
+            public static int Run(int i)
+            {
+                int r = 0;
+                try { r = Read(i); }
+                finally { r += 100; }
+                return r;
+            }
+
+            private static int Read(int i)
+            {
+                try { Fail(i); }
+                catch { return 7; }
+                return 8;
+            }
+
+            private static void Fail(int i)
+            {
+                int[] a = new int[] { 1, 2 };
+                int v = a[i];
+                ExecutionEngine.Abort();
+            }
+        }
+        """;
+
+    [TestMethod]
+    [DataRow(AbortInCalledMethod, CompilationOptions.OptimizationType.None)]
+    [DataRow(AbortInCalledMethod, CompilationOptions.OptimizationType.All)]
+    [DataRow(AbortInCalledMethodInsideTry, CompilationOptions.OptimizationType.None)]
+    [DataRow(AbortInCalledMethodInsideTry, CompilationOptions.OptimizationType.All)]
+    public void CallerContinuesAfterCalledMethodCatchesFault(string source, CompilationOptions.OptimizationType optimization)
+    {
+        Assert.AreEqual(new BigInteger(107), Deploy(source, optimization).Run(5));
+    }
+
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.All)]

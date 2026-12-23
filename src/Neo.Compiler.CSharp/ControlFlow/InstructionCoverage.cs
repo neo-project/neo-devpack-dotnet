@@ -179,6 +179,11 @@ namespace Neo.Compiler.ControlFlow
             return false;
         }
 
+        private bool AbortsWithoutFault(int blockAddr)
+            => basicBlocksInDict.TryGetValue(blockAddr, out Dictionary<int, VmInstruction>? instructions)
+                && instructions.Values.Any(i => i.OpCode is OpCode.ABORT or OpCode.ABORTMSG)
+                && !HasCatchableThrowInBlock(instructions);
+
         private FinallySummary GetFinallySummary(int finallyEntryAddr)
         {
             if (_finallySummariesVersion != _cfgVersion)
@@ -478,6 +483,8 @@ namespace Neo.Compiler.ControlFlow
             public bool PendingFinallyCanReturn;
             public bool PendingFinallyCanFault;
             public int? IsolatedFinallyAddr;
+            // Best result of the TRY's catch block, UNCOVERED if it has none
+            public BranchType PendingCatchResult;
         }
 
         private enum PendingKind
@@ -490,6 +497,8 @@ namespace Neo.Compiler.ControlFlow
             Exception,
             EndTryFinally,
             EndTryFinallyContinuation,
+            TryHandlers,
+            TryBody,
         }
 
         private enum ExceptionResult
@@ -964,6 +973,34 @@ namespace Neo.Compiler.ControlFlow
                         return null;
                     return ReturnWithAssign(frame, frame.EntranceAddr, result);
                 }
+                else if (pending == PendingKind.TryHandlers)
+                {
+                    // The catch block runs last, so its result is the one received here
+                    (int catchTarget, _) = ComputeTryTarget(frame.PendingInstrAddr, script.GetInstruction(frame.PendingInstrAddr));
+                    if (catchTarget != -1)
+                        frame.PendingCatchResult = result;
+                    frame.Pending = PendingKind.TryBody;
+                    frames.Push(new Frame
+                    {
+                        Addr = frame.PendingInstrAddr + frame.PendingInstrSize,
+                        TryStackParam = frame.TryStack,
+                        ContinueFrom = frame.EntranceAddr,
+                        AnalysisDepth = frame.AnalysisDepth + 1,
+                    });
+                    return null;
+                }
+                else if (pending == PendingKind.TryBody)
+                {
+                    // A try block that may fault before it aborts can still return through its handlers
+                    if (!AbortsWithoutFault(frame.PendingInstrAddr + frame.PendingInstrSize))
+                    {
+                        if (frame.PendingCatchResult < result)
+                            result = frame.PendingCatchResult;
+                        if (frame.PendingFinallyAddr != -1 && GetFinallySummary(frame.PendingFinallyAddr).CanReturn)
+                            result = BranchType.OK;
+                    }
+                    return ReturnWithAssign(frame, frame.EntranceAddr, result);
+                }
                 else if (pending == PendingKind.ConditionalNoJump)
                 {
                     frame.PendingBranchResult = result;
@@ -1195,15 +1232,14 @@ namespace Neo.Compiler.ControlFlow
                             (int catchTarget, int finallyTarget) = ComputeTryTarget(addr, instruction);
                             Stack<TryState> outerTryStack = CopyStack(tryStack);
                             tryStack.Push(new(catchTarget, finallyTarget, TryType.TRY, true));
-                            frame.TailChainEntrances.Add(entranceAddr);
-                            frame.Addr = addr + instruction.Size;
-                            frame.TryStackParam = tryStack;
-                            frame.ContinueFrom = entranceAddr;
-                            frame.JumpFrom = null;
-                            frame.AnalysisDepth += 1;
+                            frame.PendingInstrAddr = addr;
+                            frame.PendingInstrSize = instruction.Size;
+                            frame.PendingFinallyAddr = finallyTarget;
+                            frame.PendingCatchResult = BranchType.UNCOVERED;
+                            frame.Pending = PendingKind.TryHandlers;
                             // Any instruction in the try block may fault, so its handlers are reachable
                             // even if the block never leaves normally (endless loop, ABORT in an inner try).
-                            // This frame continues with the try block after the handlers are covered.
+                            // This frame covers the try block after the handlers are covered.
                             if (catchTarget != -1)
                             {
                                 outerTryStack.Push(new(-1, finallyTarget, TryType.CATCH, true));
@@ -1212,13 +1248,13 @@ namespace Neo.Compiler.ControlFlow
                                     Addr = catchTarget,
                                     TryStackParam = outerTryStack,
                                     JumpFrom = entranceAddr,
-                                    AnalysisDepth = frame.AnalysisDepth,
+                                    AnalysisDepth = frame.AnalysisDepth + 1,
                                 });
                             }
                             // Pushed last so that it runs first: a pushed finally counts as active, and the
                             // catch block must not see it as active before it has started.
                             if (finallyTarget != -1)
-                                PushIsolatedFinallyFrame(frames, finallyTarget, entranceAddr, frame.AnalysisDepth);
+                                PushIsolatedFinallyFrame(frames, finallyTarget, entranceAddr, frame.AnalysisDepth + 1);
                             return null;
                         }
                         if (instruction.OpCode == OpCode.THROW)
