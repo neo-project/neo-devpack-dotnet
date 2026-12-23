@@ -86,48 +86,46 @@ internal partial class MethodConvert
 
     private void ValidateCapturedLambda(SemanticModel model, LambdaExpressionSyntax expression)
     {
-        if (!model.AnalyzeDataFlow(expression.Body).Captured.Any(symbol =>
-            symbol is ILocalSymbol or IParameterSymbol &&
-            SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol.OriginalDefinition, Symbol.OriginalDefinition)))
+        var capturedOwners = model.AnalyzeDataFlow(expression)!.CapturedInside
+            .Where(symbol => symbol is ILocalSymbol or IParameterSymbol &&
+                             IsEnclosingSymbol(symbol.ContainingSymbol, Symbol))
+            .Select(symbol => symbol.ContainingSymbol)
+            .OfType<IMethodSymbol>()
+            .Distinct<IMethodSymbol>(SymbolEqualityComparer.Default)
+            .ToList();
+        if (capturedOwners.Count == 0)
             return;
 
-        if (CanCallMethod(model, Symbol, Symbol, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)) ||
-            CanReenterThroughDelegateParameter(model, Symbol))
+        if (capturedOwners.Any(owner =>
+                CanCallMethod(model, owner, owner, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default)) ||
+                CanReenterThroughDelegateParameter(model, owner)))
             throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
                 "A lambda capturing local variables is not supported in a recursive method. Pass the values explicitly instead.");
 
         // A delegate is currently just a code pointer. It cannot carry the values
         // from the activation that created it when it leaves that activation.
-        SyntaxNode value = expression;
-        while (value.Parent is ParenthesizedExpressionSyntax or CastExpressionSyntax)
-            value = value.Parent;
+        SyntaxNode value = FollowForwardedCapture(model, expression, out bool consumed);
+        if (consumed)
+            return;
 
         ISymbol? local = value.Parent switch
         {
             EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax variable } => model.GetDeclaredSymbol(variable),
-            AssignmentExpressionSyntax assignment when assignment.Right == value => model.GetSymbolInfo(assignment.Left).Symbol,
+            AssignmentExpressionSyntax assignment when assignment.Right == value &&
+                (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) ||
+                 assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)) => model.GetSymbolInfo(assignment.Left).Symbol,
             _ => null
         };
-        if (local is ILocalSymbol && SyntaxNode is not null)
+        if (local is ILocalSymbol { IsRef: false } localSymbol &&
+            capturedOwners.All(owner => IsEnclosingSymbol(owner, localSymbol.ContainingSymbol)))
         {
-            foreach (IdentifierNameSyntax use in SyntaxNode.DescendantNodes().OfType<IdentifierNameSyntax>())
-            {
-                if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(use).Symbol, local))
-                    continue;
-                SyntaxNode current = use;
-                while (current.Parent is ParenthesizedExpressionSyntax or PostfixUnaryExpressionSyntax)
-                    current = current.Parent;
-                if (current.Parent is InvocationExpressionSyntax invocation && invocation.Expression == current)
-                    continue;
-                if (current.Parent is AssignmentExpressionSyntax assignment && assignment.Left == current)
-                    continue;
-                throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
-                    "A captured lambda can only be invoked locally. Pass captured values as explicit parameters before returning or storing the delegate.");
-            }
-            return;
+            if (AreLocalDelegateUsesSafe(model, localSymbol, capturedOwners, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default)))
+                return;
+            throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
+                "A captured lambda can only be invoked locally. Pass captured values as explicit parameters before returning or storing the delegate.");
         }
 
-        if (value.Parent is InvocationExpressionSyntax invocationExpression && invocationExpression.Expression == value)
+        if (IsLocalDelegateUse(model, value, capturedOwners))
             return;
 
         // Tuple elements and factory arguments store the delegate rather than
@@ -138,89 +136,303 @@ internal partial class MethodConvert
             throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
                 "A captured lambda cannot be stored in a tuple. Pass captured values as explicit parameters.");
 
-        // List.Add stores the delegate in its receiver. Only permit a list
-        // created and consumed within the capturing method.
-        if (value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } &&
-            call.Expression is MemberAccessExpressionSyntax member &&
-            model.GetSymbolInfo(call).Symbol is IMethodSymbol { Name: "Add" } add &&
-            SymbolEqualityComparer.Default.Equals(add.ContainingType.OriginalDefinition,
-                model.Compilation.GetTypeByMetadataName("Neo.SmartContract.Framework.List`1")) &&
-            !IsLocalCaptureList(model, member.Expression))
-            throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
-                "A collection containing a captured lambda cannot leave its creating method. Pass captured values explicitly.");
-
-        // A local collection can retain the delegate. Reject it when the
-        // collection itself is returned, while preserving local loop uses.
-        if (value.Parent is ArgumentSyntax
+        if (value.Parent is InitializerExpressionSyntax
             {
-                Parent: ArgumentListSyntax
+                RawKind: (int)SyntaxKind.CollectionInitializerExpression,
+                Parent: BaseObjectCreationExpressionSyntax
                 {
-                    Parent: InvocationExpressionSyntax
-                    {
-                        Expression: MemberAccessExpressionSyntax
-                        { Expression: IdentifierNameSyntax receiver }
-                    }
+                    Parent: EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax listDeclarator }
                 }
             } &&
-            model.GetSymbolInfo(receiver).Symbol is ILocalSymbol collection && SyntaxNode is not null &&
-            SyntaxNode.DescendantNodes().OfType<ReturnStatementSyntax>().Any(ret =>
-                ret.Expression is IdentifierNameSyntax returned &&
-                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(returned).Symbol, collection)))
-            throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
-                "A collection containing a captured lambda cannot leave its creating method. Pass captured values explicitly.");
-
-        // Calls such as Any(values, x => x > threshold) consume the callback
-        // within the current activation and are already part of the supported
-        // contract surface. A recursive call path is rejected above.
-        if (value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax })
+            model.GetDeclaredSymbol(listDeclarator) is ILocalSymbol { IsRef: false } initCollection &&
+            IsLocalCaptureList(model, initCollection, capturedOwners))
             return;
+
+        if (value.Parent is ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } &&
+            (model.GetSymbolInfo(call).Symbol as IMethodSymbol ??
+             (model.GetOperation(call) as IInvocationOperation)?.TargetMethod) is { } targetMethod)
+        {
+            // Collection mutators store the delegate in their receiver. Only permit
+            // a list created and consumed within the capturing method.
+            if (IsCollectionMutator(model.Compilation, targetMethod))
+            {
+                ExpressionSyntax? receiver = GetCollectionReceiver(call);
+                if (receiver is null || !IsLocalCaptureList(model, receiver, capturedOwners))
+                    throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
+                        "A collection containing a captured lambda cannot leave its creating method. Pass captured values explicitly.");
+            }
+
+            // Calls such as Any(values, x => x > threshold) consume the callback
+            // within the current activation and are already part of the supported
+            // contract surface. A recursive call path is rejected above.
+            return;
+        }
 
         throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
             "A captured lambda cannot escape its creating method. Pass captured values as explicit parameters.");
     }
+
+    private List<SyntaxNode> GetScopeSyntaxNodes(ISymbol scopeSymbol)
+    {
+        if (SymbolEqualityComparer.Default.Equals(scopeSymbol, Symbol))
+            return SyntaxNode is not null ? new List<SyntaxNode> { SyntaxNode } : new List<SyntaxNode>();
+        return scopeSymbol.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).ToList();
+    }
+
+    private bool AreLocalDelegateUsesSafe(
+        SemanticModel model,
+        ILocalSymbol local,
+        List<IMethodSymbol> capturedOwners,
+        HashSet<ILocalSymbol> visited)
+    {
+        if (!visited.Add(local))
+            return true;
+        if (!capturedOwners.All(owner => IsEnclosingSymbol(owner, local.ContainingSymbol)))
+            return false;
+        var scopeNodes = GetScopeSyntaxNodes(local.ContainingSymbol);
+        if (scopeNodes.Count == 0)
+            return false;
+        foreach (SyntaxNode scopeNode in scopeNodes)
+        {
+            SemanticModel scopeModel = scopeNode.SyntaxTree == model.SyntaxTree
+                ? model
+                : model.Compilation.GetSemanticModel(scopeNode.SyntaxTree);
+            foreach (IdentifierNameSyntax use in scopeNode.DescendantNodes().OfType<IdentifierNameSyntax>())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(scopeModel.GetSymbolInfo(use).Symbol, local))
+                    continue;
+                SyntaxNode current = use;
+                while (current.Parent is ParenthesizedExpressionSyntax ||
+                       current.Parent is PostfixUnaryExpressionSyntax postfix &&
+                       postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression))
+                    current = current.Parent;
+                if (IsDirectDelegateConsumption(scopeModel, current,
+                        loc => AreLocalDelegateUsesSafe(scopeModel, loc, capturedOwners, visited)))
+                    continue;
+                if (current.Parent is AssignmentExpressionSyntax assignment &&
+                    assignment.Left == current &&
+                    (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) ||
+                     assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)) &&
+                    assignment.Parent is ExpressionStatementSyntax)
+                    continue;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsEnclosingSymbol(ISymbol owner, ISymbol current)
+    {
+        ISymbol ownerDef = owner.OriginalDefinition;
+        for (ISymbol? symbol = current; symbol is not null; symbol = symbol.ContainingSymbol)
+            if (SymbolEqualityComparer.Default.Equals(symbol.OriginalDefinition, ownerDef))
+                return true;
+        return false;
+    }
+
+    private static ExpressionSyntax? GetCollectionReceiver(InvocationExpressionSyntax call) => call.Expression switch
+    {
+        MemberAccessExpressionSyntax member => member.Expression,
+        MemberBindingExpressionSyntax when call.Parent is ConditionalAccessExpressionSyntax conditional &&
+            conditional.WhenNotNull == call => conditional.Expression,
+        _ => null
+    };
+
+    private bool IsLocalDelegateUse(SemanticModel model, SyntaxNode value, List<IMethodSymbol> capturedOwners)
+    {
+        if (value.Parent is InvocationExpressionSyntax invocationExpression && invocationExpression.Expression == value)
+            return true;
+
+        if (GetReceiverInvocationOperation(model, value) is { } receiverCall &&
+            SymbolEqualityComparer.Default.Equals(receiverCall.TargetMethod.ContainingAssembly, model.Compilation.Assembly))
+            return true;
+
+        if (GetArgumentOperation(model, value) is { Parent: var argParent } &&
+            (argParent is IInvocationOperation extCall &&
+             SymbolEqualityComparer.Default.Equals(extCall.TargetMethod.ContainingAssembly, model.Compilation.Assembly) &&
+             !IsValueTupleFactory(model, extCall.TargetMethod) &&
+             !IsCollectionMutator(model.Compilation, extCall.TargetMethod) ||
+             argParent is IObjectCreationOperation { Constructor: { } ctor } &&
+             SymbolEqualityComparer.Default.Equals(ctor.ContainingAssembly, model.Compilation.Assembly) ||
+             argParent is IPropertyReferenceOperation propRef &&
+             SymbolEqualityComparer.Default.Equals(propRef.Property.ContainingAssembly, model.Compilation.Assembly)))
+            return true;
+
+        return value is InvocationExpressionSyntax or ConditionalAccessExpressionSyntax or
+            BaseObjectCreationExpressionSyntax { Initializer: null } or LambdaExpressionSyntax or
+            ParenthesizedExpressionSyntax or CastExpressionSyntax or PostfixUnaryExpressionSyntax &&
+            IsDirectDelegateConsumption(model, value,
+                loc => AreLocalDelegateUsesSafe(model, loc, capturedOwners, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default)));
+    }
+
+    private static bool IsDirectDelegateConsumption(
+        SemanticModel model,
+        SyntaxNode value,
+        System.Func<ILocalSymbol, bool>? isSafePatternLocal = null)
+    {
+        SyntaxNode current = value;
+        while (true)
+        {
+            if (current.Parent is ParenthesizedExpressionSyntax ||
+                current.Parent is PostfixUnaryExpressionSyntax postfix &&
+                postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression))
+            {
+                current = current.Parent;
+                continue;
+            }
+            if (current.Parent is ConditionalExpressionSyntax cond &&
+                (cond.WhenTrue == current || cond.WhenFalse == current))
+            {
+                current = cond;
+                continue;
+            }
+            if (current.Parent is BinaryExpressionSyntax coalesce &&
+                coalesce.IsKind(SyntaxKind.CoalesceExpression))
+            {
+                current = coalesce;
+                continue;
+            }
+            break;
+        }
+
+        if (current.Parent is InvocationExpressionSyntax invocation && invocation.Expression == current)
+            return true;
+
+        if (current.Parent is MemberAccessExpressionSyntax
+            {
+                Expression: var receiver,
+                Parent: InvocationExpressionSyntax invoke
+            } member &&
+            receiver == current &&
+            invoke.Expression == member &&
+            model.GetSymbolInfo(member).Symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
+            return true;
+
+        if (current.Parent is ConditionalAccessExpressionSyntax
+            {
+                Expression: var condReceiver,
+                WhenNotNull: InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } condInvoke
+            } &&
+            condReceiver == current &&
+            model.GetSymbolInfo(condInvoke).Symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
+            return true;
+
+        if (current.Parent is IsPatternExpressionSyntax isPattern &&
+            isPattern.Expression == current &&
+            IsSafeDelegatePattern(model, isPattern.Pattern, isSafePatternLocal))
+            return true;
+
+        if (current.Parent is SwitchExpressionSyntax switchExpr &&
+            switchExpr.GoverningExpression == current &&
+            switchExpr.Arms.All(arm => IsSafeDelegatePattern(model, arm.Pattern, isSafePatternLocal)))
+            return true;
+
+        if (current.Parent is BinaryExpressionSyntax binary &&
+            (binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression)) &&
+            ((binary.Left == current && binary.Right.IsKind(SyntaxKind.NullLiteralExpression)) ||
+             (binary.Right == current && binary.Left.IsKind(SyntaxKind.NullLiteralExpression))) &&
+            model.GetOperation(binary) is IBinaryOperation
+            {
+                OperatorMethod: null or { ContainingType.SpecialType: SpecialType.System_Delegate }
+            })
+            return true;
+
+        return false;
+    }
+
+    private static bool IsSafeDelegatePattern(
+        SemanticModel model,
+        PatternSyntax pattern,
+        System.Func<ILocalSymbol, bool>? isSafePatternLocal) => pattern switch
+        {
+            ConstantPatternSyntax { Expression: var expr } => expr.IsKind(SyntaxKind.NullLiteralExpression),
+            DiscardPatternSyntax => true,
+            UnaryPatternSyntax { Pattern: var inner } unary when unary.OperatorToken.IsKind(SyntaxKind.NotKeyword) =>
+                IsSafeDelegatePattern(model, inner, isSafePatternLocal),
+            ParenthesizedPatternSyntax paren => IsSafeDelegatePattern(model, paren.Pattern, isSafePatternLocal),
+            BinaryPatternSyntax bin when bin.IsKind(SyntaxKind.AndPattern) || bin.IsKind(SyntaxKind.OrPattern) =>
+                IsSafeDelegatePattern(model, bin.Left, isSafePatternLocal) &&
+                IsSafeDelegatePattern(model, bin.Right, isSafePatternLocal),
+            DeclarationPatternSyntax decl => IsSafeDesignation(model, decl.Designation, isSafePatternLocal),
+            VarPatternSyntax varPat => IsSafeDesignation(model, varPat.Designation, isSafePatternLocal),
+            RecursivePatternSyntax { PositionalPatternClause: null, PropertyPatternClause: null or { Subpatterns.Count: 0 } } rec =>
+                rec.Designation is null || IsSafeDesignation(model, rec.Designation, isSafePatternLocal),
+            _ => false
+        };
+
+    private static bool IsSafeDesignation(
+        SemanticModel model,
+        VariableDesignationSyntax designation,
+        System.Func<ILocalSymbol, bool>? isSafePatternLocal) => designation switch
+        {
+            DiscardDesignationSyntax => true,
+            SingleVariableDesignationSyntax single when isSafePatternLocal is not null =>
+                model.GetDeclaredSymbol(single) is ILocalSymbol local && isSafePatternLocal(local),
+            _ => false
+        };
 
     private static bool IsValueTupleFactory(SemanticModel model, IMethodSymbol method) =>
         method is { Name: "Create", IsStatic: true } &&
         SymbolEqualityComparer.Default.Equals(method.ContainingType,
             model.Compilation.GetTypeByMetadataName("System.ValueTuple"));
 
-    private bool IsLocalCaptureList(SemanticModel model, ExpressionSyntax receiver)
+    private bool IsLocalCaptureList(SemanticModel model, ExpressionSyntax receiver, List<IMethodSymbol> capturedOwners) =>
+        model.GetSymbolInfo(receiver).Symbol is ILocalSymbol { IsRef: false } collection &&
+        IsLocalCaptureList(model, collection, capturedOwners);
+
+    private bool IsLocalCaptureList(SemanticModel model, ILocalSymbol collection, List<IMethodSymbol> capturedOwners)
     {
-        if (SyntaxNode is null || model.GetSymbolInfo(receiver).Symbol is not ILocalSymbol collection ||
+        if (!capturedOwners.All(owner => IsEnclosingSymbol(owner, collection.ContainingSymbol)) ||
             collection.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax() is not VariableDeclaratorSyntax
             { Initializer.Value: BaseObjectCreationExpressionSyntax })
+            return false;
+
+        var scopeNodes = GetScopeSyntaxNodes(collection.ContainingSymbol);
+        if (scopeNodes.Count == 0)
             return false;
 
         var listType = model.Compilation.GetTypeByMetadataName("Neo.SmartContract.Framework.List`1");
 
         // Reject aliases, reassignment, forwarding and extraction of a delegate
         // that is not invoked locally. Preserve local index and foreach calls.
-        foreach (var use in SyntaxNode.DescendantNodes().OfType<IdentifierNameSyntax>())
+        foreach (SyntaxNode scopeNode in scopeNodes)
         {
-            if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(use).Symbol, collection))
-                continue;
-
-            if (use.Parent is MemberAccessExpressionSyntax member && member.Expression == use)
+            SemanticModel scopeModel = scopeNode.SyntaxTree == model.SyntaxTree
+                ? model
+                : model.Compilation.GetSemanticModel(scopeNode.SyntaxTree);
+            foreach (var use in scopeNode.DescendantNodes().OfType<IdentifierNameSyntax>())
             {
-                var memberSymbol = model.GetSymbolInfo(member).Symbol;
-                if (memberSymbol is not null &&
-                    SymbolEqualityComparer.Default.Equals(memberSymbol.ContainingType.OriginalDefinition, listType) &&
-                    (memberSymbol is IPropertySymbol { Name: "Count" } ||
-                     memberSymbol is IMethodSymbol { Name: "Add" or "Clear" or "RemoveAt" } &&
-                     member.Parent is InvocationExpressionSyntax invocation && invocation.Expression == member))
+                if (!SymbolEqualityComparer.Default.Equals(scopeModel.GetSymbolInfo(use).Symbol, collection))
                     continue;
-            }
-            if (use.Parent is ElementAccessExpressionSyntax element && element.Expression == use &&
-                IsInvokedDirectly(element))
-                continue;
-            if (use.Parent is ForEachStatementSyntax loop && loop.Expression == use &&
-                model.GetDeclaredSymbol(loop) is ILocalSymbol item &&
-                loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>()
-                    .Where(identifier => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(identifier).Symbol, item))
-                    .All(IsInvokedDirectly))
-                continue;
 
-            return false;
+                if (use.Parent is MemberAccessExpressionSyntax member && member.Expression == use)
+                {
+                    var memberSymbol = scopeModel.GetSymbolInfo(member).Symbol;
+                    if (memberSymbol is not null &&
+                        SymbolEqualityComparer.Default.Equals(memberSymbol.ContainingType.OriginalDefinition, listType) &&
+                        (memberSymbol is IPropertySymbol { Name: "Count" } ||
+                         memberSymbol is IMethodSymbol { Name: "Add" or "Clear" or "RemoveAt" } &&
+                         member.Parent is InvocationExpressionSyntax invocation && invocation.Expression == member))
+                        continue;
+                }
+                if (use.Parent is ConditionalAccessExpressionSyntax conditional &&
+                    conditional.Expression == use &&
+                    conditional.WhenNotNull is InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax } condCall &&
+                    scopeModel.GetSymbolInfo(condCall).Symbol is IMethodSymbol { Name: "Add" or "Clear" or "RemoveAt" } condMethod &&
+                    SymbolEqualityComparer.Default.Equals(condMethod.ContainingType.OriginalDefinition, listType))
+                    continue;
+                if (use.Parent is ElementAccessExpressionSyntax element && element.Expression == use &&
+                    IsInvokedDirectly(element))
+                    continue;
+                if (use.Parent is ForEachStatementSyntax loop && loop.Expression == use &&
+                    scopeModel.GetDeclaredSymbol(loop) is ILocalSymbol item &&
+                    loop.Statement.DescendantNodes().OfType<IdentifierNameSyntax>()
+                        .Where(identifier => SymbolEqualityComparer.Default.Equals(scopeModel.GetSymbolInfo(identifier).Symbol, item))
+                        .All(IsInvokedDirectly))
+                    continue;
+
+                return false;
+            }
         }
         return true;
 
@@ -231,7 +443,6 @@ internal partial class MethodConvert
             return value.Parent is InvocationExpressionSyntax invocation && invocation.Expression == value;
         }
     }
-
     private static bool CanCallMethod(SemanticModel model, IMethodSymbol current, IMethodSymbol target,
         HashSet<IMethodSymbol> visited)
     {
@@ -324,6 +535,9 @@ internal partial class MethodConvert
 
         if (expression is LambdaExpressionSyntax lambda)
             return lambda;
+        foreach (LambdaExpressionSyntax nested in expression.DescendantNodes().OfType<LambdaExpressionSyntax>())
+            if (FollowForwardedCapture(model, nested) == expression)
+                return nested;
         if (model.GetSymbolInfo(expression).Symbol is not ILocalSymbol local)
             return null;
         foreach (SyntaxReference reference in local.DeclaringSyntaxReferences)
