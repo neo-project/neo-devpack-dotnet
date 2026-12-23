@@ -2674,5 +2674,462 @@ namespace SafePayloads
                     string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
             }
         }
+
+        [TestMethod]
+        public void SafeMethod_ConstantIndexContainers_IsolateReadAndWriteSlots()
+        {
+            const string safeContract = @"
+    public struct StructHooks { public System.Action OnRead; public System.Action OnWrite; }
+    public class ClassHooks { public System.Action OnRead = Read; public System.Action OnWrite = Write; }
+    public record struct RecordHooks(System.Action OnRead, System.Action OnWrite);
+
+    private static readonly System.Action[] s_handlers = { Read, Write };
+
+    private static void Read() { }
+    private static void ReadAlt() { }
+    private static void Write() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void CallPackedArraySlot0()
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        handlers[0]();
+    }
+
+    [Safe]
+    public static void CallCollectionExpressionAndLargerArrays()
+    {
+        System.Action[] two = [Read, Write];
+        System.Action[] three = new System.Action[] { Read, Write, ReadAlt };
+        System.Action[] four = new System.Action[] { Read, Write, ReadAlt, Write };
+        System.Action[] five = new System.Action[] { Read, Write, ReadAlt, Write, Read };
+        two[0]();
+        three[0]();
+        three[2]();
+        four[0]();
+        four[2]();
+        five[0]();
+        five[4]();
+    }
+
+    [Safe]
+    public static void CallNewArraySetItemSlot0()
+    {
+        System.Action[] handlers = new System.Action[2];
+        handlers[0] = Read;
+        handlers[1] = Write;
+        handlers[0]();
+    }
+
+    [Safe]
+    public static void CallStructClassRecordAndTupleReadSlots(bool flag)
+    {
+        StructHooks sh = new StructHooks { OnRead = Read, OnWrite = Write };
+        sh.OnRead();
+
+        ClassHooks ch = new ClassHooks();
+        ch.OnRead();
+
+        ClassHooks ch2 = new ClassHooks { OnRead = Read, OnWrite = Write };
+        ch2.OnRead();
+
+        RecordHooks r1 = new RecordHooks(Read, ReadAlt);
+        RecordHooks r2 = r1 with { OnWrite = Write };
+        r2.OnRead();
+
+        var pair = flag
+            ? (new System.Action(Read), new System.Action(Write))
+            : (new System.Action(ReadAlt), new System.Action(Write));
+        pair.Item1();
+        var (r, _) = pair;
+        r();
+    }
+
+    [Safe]
+    public static void CallStaticMapJaggedAndClearedListReadSlots()
+    {
+        s_handlers[0]();
+
+        Map<int, System.Action> map = new();
+        map[0] = Read;
+        map[1] = Write;
+        map[0]();
+
+        System.Action[][] grid = { new System.Action[] { Read, Write }, new System.Action[] { Write, ReadAlt } };
+        grid[0][0]();
+        grid[1][1]();
+
+        Neo.SmartContract.Framework.List<System.Action> list = new() { Read, Write };
+        list[0]();
+        list.Clear();
+
+        System.Action[] large = new System.Action[65];
+        large[0] = Read;
+        large[64] = Write;
+        large[0]();
+    }";
+
+            CompilationOptions.OptimizationType[] levels =
+            [
+                CompilationOptions.OptimizationType.None,
+                CompilationOptions.OptimizationType.Basic,
+                CompilationOptions.OptimizationType.All,
+            ];
+
+            foreach (var level in levels)
+            {
+                CompilationOptions options = TestHelper.CreateDefaultOptions();
+                options.Optimize = level;
+                var context = TestHelper.CompileSingleContract(Compile(safeContract), options);
+                Assert.IsTrue(
+                    context.Success,
+                    $"Expected safe constant-index container contract to compile at Optimize={level}:\n" +
+                    string.Join('\n', context.Diagnostics.Select(d => d.ToString())));
+            }
+
+            var instanceMixed = TestHelper.CompileSingleContract(@"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class InstanceMixedDelegates : SmartContract
+{
+    private readonly System.Action _onRead = Read;
+    private readonly System.Action _onWrite = Write;
+
+    private static void Read() { }
+    private static void Write() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public void CallRead() => _onRead();
+}");
+            Assert.IsTrue(
+                instanceMixed.Success,
+                string.Join('\n', instanceMixed.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ConstantIndexContainers_RejectsMutatingSlotsAndMutations()
+        {
+            const string shared = @"
+    public struct StructHooks { public System.Action OnRead; public System.Action OnWrite; }
+    public class ClassHooks { public System.Action OnRead = Read; public System.Action OnWrite = Write; }
+    public record struct RecordHooks(System.Action OnRead, System.Action OnWrite);
+
+    private static readonly System.Action[] s_handlers = { Read, Write };
+
+    private static void Read() { }
+    private static void Write() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    private static void ReverseHelper(System.Action[] arr) => System.Array.Reverse(arr);
+
+    [OpCode(OpCode.PACKMAP)]
+    private static extern object VmPackMap(object val, object key, int count);
+
+    [OpCode(OpCode.PACK)]
+    private static extern object[] VmPackDynamic(object a, object b, int count);
+
+    [OpCode(OpCode.UNPACK)]
+    private static extern int VmUnpack(object col);
+";
+
+            string[] rejectedSnippets =
+            [
+                @"
+    [Safe]
+    public static void CallPackedWriteSlot()
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        handlers[1]();
+    }",
+                @"
+    [Safe]
+    public static void CallNewArraySetItemWriteSlot()
+    {
+        System.Action[] handlers = new System.Action[2];
+        handlers[0] = Read;
+        handlers[1] = Write;
+        handlers[1]();
+    }",
+                @"
+    [Safe]
+    public static void CallStaticWriteSlot() => s_handlers[1]();",
+                @"
+    [Safe]
+    public static void CallStructWriteField()
+    {
+        StructHooks sh = new StructHooks { OnRead = Read, OnWrite = Write };
+        sh.OnWrite();
+    }",
+                @"
+    [Safe]
+    public static void CallClassWriteField()
+    {
+        ClassHooks ch = new ClassHooks();
+        ch.OnWrite();
+    }",
+                @"
+    [Safe]
+    public static void CallRecordWithWriteField()
+    {
+        RecordHooks r1 = new RecordHooks(Read, Read);
+        RecordHooks r2 = r1 with { OnWrite = Write };
+        r2.OnWrite();
+    }",
+                @"
+    [Safe]
+    public static void CallTupleDeconstructWriteSlot()
+    {
+        var (_, w) = (new System.Action(Read), new System.Action(Write));
+        w();
+    }",
+                @"
+    [Safe]
+    public static void CallDynamicIndexRead(int idx)
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        handlers[idx]();
+    }",
+                @"
+    [Safe]
+    public static void CallIndexFromEndRead()
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        handlers[^1]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterDynamicIndexOverwrite(int idx)
+    {
+        System.Action[] handlers = new System.Action[] { Read, Read };
+        handlers[idx] = Write;
+        handlers[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterConditionalConstantOverwrite(bool cond)
+    {
+        System.Action[] handlers = new System.Action[2];
+        handlers[0] = Read;
+        handlers[1] = Read;
+        if (cond) handlers[0] = Write;
+        handlers[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterArrayReverse()
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        System.Array.Reverse(handlers);
+        handlers[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterInterproceduralArrayReverse()
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        ReverseHelper(handlers);
+        handlers[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterListRemoveAt()
+    {
+        Neo.SmartContract.Framework.List<System.Action> list = new() { Read, Write };
+        list.RemoveAt(0);
+        list[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterListAdd()
+    {
+        Neo.SmartContract.Framework.List<System.Action> list = new();
+        list.Add(Write);
+        list[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterListClearAndAdd()
+    {
+        Neo.SmartContract.Framework.List<System.Action> list = new() { Read, Read };
+        list.Clear();
+        list.Add(Write);
+        list[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallListPopItem()
+    {
+        Neo.SmartContract.Framework.List<System.Action> list = new() { Read, Write };
+        System.Action fn = list.PopItem();
+        fn();
+    }",
+                @"
+    [Safe]
+    public static void CallExternalArrayParam(System.Action[] handlers)
+    {
+        System.Action writer = Write;
+        handlers[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallMapNegativeKeyWrite()
+    {
+        Map<int, System.Action> map = new();
+        map[0] = Read;
+        map[-1] = Write;
+        map[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallMapNegativeKeyRead()
+    {
+        Map<int, System.Action> map = new();
+        map[0] = Read;
+        map[1] = Write;
+        map[-1]();
+    }",
+                @"
+    [Safe]
+    public static void CallLargeArrayWriteSlot()
+    {
+        System.Action[] large = new System.Action[65];
+        large[0] = Read;
+        large[64] = Write;
+        large[64]();
+    }",
+                @"
+    [Safe]
+    public static void CallUnpackDynamicAndExternalContainers(System.Action[] externalArr)
+    {
+        Neo.SmartContract.Framework.List<System.Action> list = new();
+        list.Add(Write);
+        if (VmUnpack(list) > 0 && VmUnpack(externalArr) > 0)
+            list[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallMapValues()
+    {
+        Map<int, System.Action> map = new();
+        map[0] = Read;
+        map[1] = Write;
+        map.Values[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallAfterEscapingToContractCall(UInt160 helper)
+    {
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        Neo.SmartContract.Framework.Services.Contract.Call(helper, ""swap"", CallFlags.ReadOnly, new object[] { handlers });
+        handlers[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallPackMapSlot0()
+    {
+        var map = (Map<int, System.Action>)VmPackMap((System.Action)Write, 0, 1);
+        map[0]();
+    }",
+                @"
+    [Safe]
+    public static void CallDynamicCountPackSlot0(int count)
+    {
+        object[] arr = VmPackDynamic((System.Action)Read, (System.Action)Write, count);
+        ((System.Action)arr[0])();
+    }",
+                @"
+    [Safe]
+    public static void CallMixedArityUnpack(bool flag)
+    {
+        object col = flag
+            ? (object)new System.Action[] { Read, Write }
+            : new System.Action[] { Read, Read, Read };
+        if (VmUnpack(col) > 0)
+            ((System.Action)((System.Action[])col)[1])();
+    }",
+                @"
+    [Safe]
+    public static void CallDifferentAritySameAllocation(bool flag)
+    {
+        System.Action[]? arr = null;
+        for (int i = 0; i < 2; i++)
+            arr = new System.Action[i == 0 ? 2 : 3];
+        arr![0] = Read;
+        arr[1] = Write;
+        if (flag)
+            ((System.Action)arr[1])();
+    }",
+            ];
+
+            CompilationOptions.OptimizationType[] levels =
+            [
+                CompilationOptions.OptimizationType.None,
+                CompilationOptions.OptimizationType.All,
+            ];
+
+            foreach (var level in levels)
+            {
+                CompilationOptions options = TestHelper.CreateDefaultOptions();
+                options.Optimize = level;
+                foreach (string snippet in rejectedSnippets)
+                {
+                    var result = TestHelper.CompileSingleContract(Compile(shared + snippet), options);
+                    Assert.IsFalse(result.Success, $"Expected NC3011 failure at Optimize={level} for:\n{snippet}");
+                    Assert.IsTrue(
+                        result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                        $"Expected NC3011 at Optimize={level} for:\n{snippet}\n" +
+                        string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+                }
+            }
+
+            var escapedCallToken = TestHelper.CompileSingleContract(Compile(@"
+    private static void Read() { }
+    private static void Write() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public static void CallAfterEscapingToCallT()
+    {
+        object[] cycle = new object[2];
+        System.Action[] handlers = new System.Action[] { Read, Write };
+        cycle[0] = cycle;
+        cycle[1] = handlers;
+        ExternalContractWithArg.Read(cycle);
+        handlers[0]();
+    }", @"
+
+[Contract(""0xe7a98ee2c70b3024d5091d72c0a52bb71df4e322"")]
+public static class ExternalContractWithArg
+{
+#pragma warning disable CS0626
+    [Safe]
+    public static extern object Read(object arg);
+#pragma warning restore CS0626
+}"));
+            Assert.IsFalse(escapedCallToken.Success);
+            Assert.IsTrue(
+                escapedCallToken.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', escapedCallToken.Diagnostics.Select(d => d.ToString())));
+
+            var instanceWriteField = TestHelper.CompileSingleContract(@"
+using Neo.SmartContract.Framework;
+using Neo.SmartContract.Framework.Attributes;
+using Neo.SmartContract.Framework.Services;
+
+public class InstanceMixedDelegatesWrite : SmartContract
+{
+    private readonly System.Action _onRead = Read;
+    private readonly System.Action _onWrite = Write;
+
+    private static void Read() { }
+    private static void Write() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+
+    [Safe]
+    public void CallWrite() => _onWrite();
+}");
+            Assert.IsFalse(instanceWriteField.Success);
+            Assert.IsTrue(
+                instanceWriteField.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', instanceWriteField.Diagnostics.Select(d => d.ToString())));
+        }
     }
 }

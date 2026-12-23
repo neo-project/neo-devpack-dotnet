@@ -636,6 +636,156 @@ namespace Neo.Compiler
             return SymbolEqualityComparer.Default.Equals(pattern, concrete);
         }
 
+        private static bool MergeDelegateValue<TKey>(
+            Dictionary<TKey, DelegateValue> map,
+            TKey key,
+            DelegateValue incoming)
+            where TKey : notnull
+        {
+            incoming = incoming.WithoutInt();
+            if (!incoming.HasPayload)
+                return false;
+            if (map.TryGetValue(key, out var existing))
+            {
+                DelegateValue merged = existing.UnionPayload(incoming);
+                if (merged.ValueEquals(existing))
+                    return false;
+                map[key] = merged;
+                return true;
+            }
+            map[key] = incoming;
+            return true;
+        }
+
+        private sealed class ContainerStore
+        {
+            private readonly Dictionary<(MethodConvert Method, int InsIndex), int> _siteIds = new();
+            private readonly Dictionary<(int Cid, int Index), DelegateValue> _slotElements = new();
+            private readonly Dictionary<int, DelegateValue> _dynamicElements = new();
+            private readonly Dictionary<int, DelegateValue> _allElements = new();
+            private readonly HashSet<int> _invalidatedSlots = new();
+            private readonly Dictionary<int, int> _fixedArities = new();
+
+            public int GetId(MethodConvert method, int insIndex)
+            {
+                if (!_siteIds.TryGetValue((method, insIndex), out int cid))
+                {
+                    cid = _siteIds.Count;
+                    _siteIds[(method, insIndex)] = cid;
+                }
+                return cid;
+            }
+
+            public bool MergeSlot(int cid, int index, DelegateValue incoming)
+            {
+                bool changed = MergeDelegateValue(_allElements, cid, incoming);
+                if (!_invalidatedSlots.Contains(cid))
+                    changed |= MergeDelegateValue(_slotElements, (cid, index), incoming);
+                return changed;
+            }
+
+            public bool MergeDynamic(int cid, DelegateValue incoming)
+            {
+                bool changed = MergeDelegateValue(_allElements, cid, incoming);
+                changed |= MergeDelegateValue(_dynamicElements, cid, incoming);
+                return changed;
+            }
+
+            public bool InvalidateSlots(int cid)
+                => _invalidatedSlots.Add(cid);
+
+            public bool InvalidateReachable(DelegateValue root)
+            {
+                if (root.ContainerIds.IsEmpty)
+                    return false;
+                bool changed = false;
+                Queue<int> queue = new();
+                HashSet<int> seen = new();
+                foreach (int cid in root.ContainerIds)
+                {
+                    seen.Add(cid);
+                    queue.Enqueue(cid);
+                }
+                while (queue.Count > 0)
+                {
+                    int cid = queue.Dequeue();
+                    changed |= RecordArity(cid, null);
+                    changed |= InvalidateSlots(cid);
+                    if (_allElements.TryGetValue(cid, out var elem))
+                    {
+                        foreach (int nested in elem.ContainerIds)
+                        {
+                            if (seen.Add(nested))
+                                queue.Enqueue(nested);
+                        }
+                    }
+                }
+                return changed;
+            }
+
+            public DelegateValue ReadAll(DelegateValue container)
+            {
+                DelegateValue acc = container.IsAny ? DelegateValue.Any : DelegateValue.Empty;
+                foreach (int cid in container.ContainerIds)
+                {
+                    if (_allElements.TryGetValue(cid, out var elem))
+                        acc = acc.UnionPayload(elem);
+                }
+                return acc;
+            }
+
+            public DelegateValue ReadAt(DelegateValue container, int index)
+            {
+                DelegateValue acc = container.IsAny ? DelegateValue.Any : DelegateValue.Empty;
+                foreach (int cid in container.ContainerIds)
+                {
+                    if (_invalidatedSlots.Contains(cid))
+                    {
+                        if (_allElements.TryGetValue(cid, out var allElem))
+                            acc = acc.UnionPayload(allElem);
+                    }
+                    else
+                    {
+                        if (_dynamicElements.TryGetValue(cid, out var dynElem))
+                            acc = acc.UnionPayload(dynElem);
+                        if (_slotElements.TryGetValue((cid, index), out var slotElem))
+                            acc = acc.UnionPayload(slotElem);
+                    }
+                }
+                return acc;
+            }
+
+            public bool RecordArity(int cid, int? exactArity)
+            {
+                int target = exactArity is int arity && arity is >= 0 and <= 64 ? arity : -1;
+                if (!_fixedArities.TryGetValue(cid, out int prev))
+                {
+                    _fixedArities[cid] = target;
+                    return target >= 0;
+                }
+                if (prev == target || prev == -1)
+                    return false;
+                _fixedArities[cid] = -1;
+                return true;
+            }
+
+            public int? TryGetArity(DelegateValue container)
+            {
+                if (container.IsAny || container.ContainerIds.IsEmpty)
+                    return null;
+                int? commonArity = null;
+                foreach (int cid in container.ContainerIds)
+                {
+                    if (!_fixedArities.TryGetValue(cid, out int arity) || arity < 0)
+                        return null;
+                    if (commonArity.HasValue && commonArity.Value != arity)
+                        return null;
+                    commonArity = arity;
+                }
+                return commonArity;
+            }
+        }
+
         private (List<MethodConvert> VisitOrder, HashSet<MethodConvert> InvokedViaCallA) CollectReachableMethods(
             IReadOnlyList<MethodConvert> roots,
             IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns)
@@ -644,44 +794,15 @@ namespace Neo.Compiler
             HashSet<MethodConvert> reachable = new();
             HashSet<MethodConvert> invokedViaCallA = new();
             Dictionary<int, DelegateValue> staticSlots = new();
-            Dictionary<(MethodConvert Method, int InsIndex), int> containerSiteIds = new();
-            Dictionary<int, DelegateValue> containerElements = new();
-            Dictionary<int, int> containerFixedArities = new();
+            ContainerStore containers = new();
             Dictionary<MethodConvert, Dictionary<int, DelegateValue>> argSummaries = new();
             Dictionary<MethodConvert, DelegateValue> returnSummaries = new();
-
-            int GetContainerId(MethodConvert m, int insIdx)
-            {
-                if (!containerSiteIds.TryGetValue((m, insIdx), out int cid))
-                {
-                    cid = containerSiteIds.Count;
-                    containerSiteIds[(m, insIdx)] = cid;
-                }
-                return cid;
-            }
 
             bool AddReachable(MethodConvert method)
             {
                 if (!reachable.Add(method))
                     return false;
                 visitOrder.Add(method);
-                return true;
-            }
-
-            bool MergeSlot(Dictionary<int, DelegateValue> map, int slot, DelegateValue incoming)
-            {
-                incoming = incoming.WithoutInt();
-                if (!incoming.HasPayload)
-                    return false;
-                if (map.TryGetValue(slot, out var existing))
-                {
-                    DelegateValue merged = existing.UnionPayload(incoming);
-                    if (merged.ValueEquals(existing))
-                        return false;
-                    map[slot] = merged;
-                    return true;
-                }
-                map[slot] = incoming;
                 return true;
             }
 
@@ -695,62 +816,7 @@ namespace Neo.Compiler
                     map = new Dictionary<int, DelegateValue>();
                     argSummaries[callee] = map;
                 }
-                return MergeSlot(map, paramIndex, incoming);
-            }
-
-            bool MergeReturn(MethodConvert method, DelegateValue incoming)
-            {
-                incoming = incoming.WithoutInt();
-                if (!incoming.HasPayload)
-                    return false;
-                if (returnSummaries.TryGetValue(method, out var existing))
-                {
-                    DelegateValue merged = existing.UnionPayload(incoming);
-                    if (merged.ValueEquals(existing))
-                        return false;
-                    returnSummaries[method] = merged;
-                    return true;
-                }
-                returnSummaries[method] = incoming;
-                return true;
-            }
-
-            bool MergeContainerElement(int cid, DelegateValue incoming)
-                => MergeSlot(containerElements, cid, incoming);
-
-            DelegateValue ReadContainerElements(DelegateValue container)
-            {
-                DelegateValue acc = container.IsAny ? DelegateValue.Any : DelegateValue.Empty;
-                foreach (int cid in container.ContainerIds)
-                {
-                    if (containerElements.TryGetValue(cid, out var elem))
-                        acc = acc.UnionPayload(elem);
-                }
-                return acc;
-            }
-
-            void RecordContainerArity(int cid, int? exactArity)
-            {
-                if (exactArity is int arity && arity is >= 0 and <= 64)
-                {
-                    if (!containerFixedArities.TryGetValue(cid, out int prev))
-                        containerFixedArities[cid] = arity;
-                    else if (prev != arity)
-                        containerFixedArities[cid] = -1;
-                }
-                else
-                {
-                    containerFixedArities[cid] = -1;
-                }
-            }
-
-            int? TryGetContainerArity(DelegateValue container)
-            {
-                if (container.IsAny || container.ContainerIds.Count != 1)
-                    return null;
-                foreach (int cid in container.ContainerIds)
-                    return containerFixedArities.TryGetValue(cid, out int arity) && arity >= 0 ? arity : null;
-                return null;
+                return MergeDelegateValue(map, paramIndex, incoming);
             }
 
             foreach (MethodConvert root in roots)
@@ -781,18 +847,14 @@ namespace Neo.Compiler
                         method,
                         entryByFirstIns,
                         staticSlots,
-                        idx => GetContainerId(method, idx),
-                        RecordContainerArity,
-                        TryGetContainerArity,
-                        ReadContainerElements,
+                        containers,
                         argSummaries.TryGetValue(method, out var seedArgs) ? seedArgs : null,
                         returnSummaries,
                         AddReachable,
                         target => invokedViaCallA.Add(target),
-                        (slot, val) => MergeSlot(staticSlots, slot, val),
-                        MergeContainerElement,
+                        (slot, val) => MergeDelegateValue(staticSlots, slot, val),
                         MergeArg,
-                        val => MergeReturn(method, val));
+                        val => MergeDelegateValue(returnSummaries, method, val));
                 }
             }
             while (changed);
@@ -814,16 +876,12 @@ namespace Neo.Compiler
             MethodConvert method,
             IReadOnlyDictionary<Instruction, MethodConvert> entryByFirstIns,
             IReadOnlyDictionary<int, DelegateValue> staticSlots,
-            Func<int, int> getContainerId,
-            Action<int, int?> recordContainerArity,
-            Func<DelegateValue, int?> tryGetContainerArity,
-            Func<DelegateValue, DelegateValue> readContainerElements,
+            ContainerStore containers,
             IReadOnlyDictionary<int, DelegateValue>? seedArgs,
             IReadOnlyDictionary<MethodConvert, DelegateValue> returnSummaries,
             Func<MethodConvert, bool> addReachable,
             Action<MethodConvert> recordCallATarget,
             Func<int, DelegateValue, bool> mergeStaticSlot,
-            Func<int, DelegateValue, bool> mergeContainerElement,
             Func<MethodConvert, int, DelegateValue, bool> mergeArg,
             Func<DelegateValue, bool> mergeReturn)
         {
@@ -1027,69 +1085,99 @@ namespace Neo.Compiler
                 }
                 else if (op is OpCode.PACK or OpCode.PACKSTRUCT or OpCode.PACKMAP)
                 {
-                    int cid = getContainerId(idx);
+                    int cid = containers.GetId(method, idx);
                     DelegateValue countVal = Pop(stack);
-                    if (countVal.IntConst is int count && count >= 0)
+                    bool isMap = op == OpCode.PACKMAP;
+                    if (countVal.IntConst is int count && count >= 0 && (isMap ? 2L * count : count) <= stack.Count)
                     {
-                        recordContainerArity(cid, op == OpCode.PACKMAP ? null : count);
-                        int itemCount = op == OpCode.PACKMAP ? 2 * count : count;
+                        globalChanged |= containers.RecordArity(cid, isMap ? null : count);
+                        int itemCount = isMap ? 2 * count : count;
                         for (int k = 0; k < itemCount; k++)
-                            if (mergeContainerElement(cid, Pop(stack)))
-                                globalChanged = true;
+                        {
+                            DelegateValue item = Pop(stack);
+                            globalChanged |= isMap
+                                ? containers.MergeDynamic(cid, item)
+                                : containers.MergeSlot(cid, k, item);
+                        }
                     }
                     else
                     {
-                        recordContainerArity(cid, null);
-                        if (mergeContainerElement(cid, UnionAndClear(stack)))
-                            globalChanged = true;
+                        globalChanged |= containers.RecordArity(cid, null);
+                        globalChanged |= containers.MergeDynamic(cid, UnionAndClear(stack));
                     }
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
                 else if (op is OpCode.NEWARRAY or OpCode.NEWSTRUCT or OpCode.NEWARRAY_T)
                 {
-                    int cid = getContainerId(idx);
-                    recordContainerArity(cid, Pop(stack).IntConst);
+                    int cid = containers.GetId(method, idx);
+                    globalChanged |= containers.RecordArity(cid, Pop(stack).IntConst);
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
                 else if (op is OpCode.NEWARRAY0 or OpCode.NEWSTRUCT0 or OpCode.NEWMAP)
                 {
-                    int cid = getContainerId(idx);
-                    recordContainerArity(cid, op == OpCode.NEWMAP ? null : 0);
+                    int cid = containers.GetId(method, idx);
+                    globalChanged |= containers.RecordArity(cid, op == OpCode.NEWMAP ? null : 0);
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
-                else if (op is OpCode.SETITEM or OpCode.APPEND)
+                else if (op == OpCode.SETITEM)
                 {
                     DelegateValue val = Pop(stack);
-                    DelegateValue keyOrCol = Pop(stack);
-                    DelegateValue col = op == OpCode.SETITEM ? Pop(stack) : keyOrCol;
-                    DelegateValue elem = op == OpCode.SETITEM ? val.UnionPayload(keyOrCol) : val;
+                    DelegateValue itemKey = Pop(stack);
+                    DelegateValue col = Pop(stack);
+                    int? constIndex = itemKey.IntConst is int k && k >= 0 ? k : null;
+                    DelegateValue elem = constIndex.HasValue ? val : val.UnionPayload(itemKey);
                     foreach (int cid in col.ContainerIds)
                     {
-                        if (op == OpCode.APPEND)
-                            recordContainerArity(cid, null);
-                        if (mergeContainerElement(cid, elem))
-                            globalChanged = true;
+                        globalChanged |= constIndex.HasValue
+                            ? containers.MergeSlot(cid, constIndex.Value, elem)
+                            : containers.MergeDynamic(cid, elem);
                     }
                 }
-                else if (op is OpCode.PICKITEM or OpCode.POPITEM)
+                else if (op == OpCode.APPEND)
                 {
-                    if (op == OpCode.PICKITEM)
+                    DelegateValue val = Pop(stack);
+                    DelegateValue col = Pop(stack);
+                    foreach (int cid in col.ContainerIds)
+                    {
+                        globalChanged |= containers.RecordArity(cid, null);
+                        globalChanged |= containers.MergeDynamic(cid, val);
+                    }
+                }
+                else if (op is OpCode.REVERSEITEMS or OpCode.REMOVE or OpCode.CLEARITEMS)
+                {
+                    if (op == OpCode.REMOVE)
                         Pop(stack);
                     DelegateValue col = Pop(stack);
-                    if (op == OpCode.POPITEM)
+                    foreach (int cid in col.ContainerIds)
                     {
-                        foreach (int cid in col.ContainerIds)
-                            recordContainerArity(cid, null);
+                        if (op != OpCode.REVERSEITEMS)
+                            globalChanged |= containers.RecordArity(cid, null);
+                        if (op != OpCode.CLEARITEMS)
+                            globalChanged |= containers.InvalidateSlots(cid);
                     }
-                    stack.Add(readContainerElements(col));
+                }
+                else if (op == OpCode.PICKITEM)
+                {
+                    DelegateValue itemKey = Pop(stack);
+                    DelegateValue col = Pop(stack);
+                    stack.Add(itemKey.IntConst is int k && k >= 0
+                        ? containers.ReadAt(col, k)
+                        : containers.ReadAll(col));
+                }
+                else if (op == OpCode.POPITEM)
+                {
+                    DelegateValue col = Pop(stack);
+                    foreach (int cid in col.ContainerIds)
+                        globalChanged |= containers.RecordArity(cid, null);
+                    stack.Add(containers.ReadAll(col));
                 }
                 else if (op is OpCode.VALUES or OpCode.KEYS)
                 {
-                    int cid = getContainerId(idx);
-                    recordContainerArity(cid, null);
+                    int cid = containers.GetId(method, idx);
+                    containers.RecordArity(cid, null);
                     DelegateValue src = Pop(stack);
-                    if (op == OpCode.VALUES && mergeContainerElement(cid, readContainerElements(src)))
-                        globalChanged = true;
+                    if (op == OpCode.VALUES)
+                        globalChanged |= containers.MergeDynamic(cid, containers.ReadAll(src));
                     stack.Add(DelegateValue.FromContainer(cid));
                 }
                 else if (op == OpCode.CONVERT)
@@ -1099,15 +1187,15 @@ namespace Neo.Compiler
                 else if (op == OpCode.UNPACK)
                 {
                     DelegateValue col = Pop(stack);
-                    DelegateValue elem = readContainerElements(col);
-                    if (tryGetContainerArity(col) is int arity)
+                    if (containers.TryGetArity(col) is int arity)
                     {
-                        for (int k = 0; k < arity; k++)
-                            stack.Add(elem);
+                        for (int k = arity - 1; k >= 0; k--)
+                            stack.Add(containers.ReadAt(col, k));
                         stack.Add(DelegateValue.FromInt(arity));
                     }
                     else
                     {
+                        DelegateValue elem = containers.ReadAll(col);
                         for (int k = 0; k < 8; k++)
                             stack.Add(elem);
                         stack.Add(DelegateValue.Empty);
@@ -1176,8 +1264,14 @@ namespace Neo.Compiler
                     uint hash = BitConverter.ToUInt32(ins.Operand, 0);
                     if (ApplicationEngine.Services.TryGetValue(hash, out var desc))
                     {
+                        bool canMutateContainers = hash == ApplicationEngine.System_Contract_Call.Hash
+                            || hash == ApplicationEngine.System_Runtime_LoadScript.Hash;
                         for (int p = 0; p < desc.Parameters.Count; p++)
-                            Pop(stack);
+                        {
+                            DelegateValue arg = Pop(stack);
+                            if (canMutateContainers)
+                                globalChanged |= containers.InvalidateReachable(arg);
+                        }
                         bool returnsValue = desc.Handler.ReturnType != typeof(void)
                             || hash == ApplicationEngine.System_Contract_Call.Hash
                             || hash == ApplicationEngine.System_Runtime_LoadScript.Hash
@@ -1185,8 +1279,8 @@ namespace Neo.Compiler
                             || hash == ApplicationEngine.System_Runtime_CurrentSigners.Hash;
                         if (returnsValue)
                         {
-                            int cid = getContainerId(idx);
-                            recordContainerArity(cid, null);
+                            int cid = containers.GetId(method, idx);
+                            containers.RecordArity(cid, null);
                             DelegateValue selfContainer = DelegateValue.FromContainer(cid);
                             bool canCarryPointer = hash == ApplicationEngine.System_Contract_Call.Hash
                                 || hash == ApplicationEngine.System_Runtime_LoadScript.Hash
@@ -1194,8 +1288,7 @@ namespace Neo.Compiler
                             DelegateValue result = canCarryPointer
                                 ? DelegateValue.Any.UnionPayload(selfContainer)
                                 : selfContainer;
-                            if (mergeContainerElement(cid, result))
-                                globalChanged = true;
+                            globalChanged |= containers.MergeDynamic(cid, result);
                             stack.Add(result);
                         }
                     }
@@ -1207,14 +1300,13 @@ namespace Neo.Compiler
                     {
                         var token = _methodTokens[tokenIndex];
                         for (int p = 0; p < token.ParametersCount; p++)
-                            Pop(stack);
+                            globalChanged |= containers.InvalidateReachable(Pop(stack));
                         if (token.HasReturnValue)
                         {
-                            int cid = getContainerId(idx);
-                            recordContainerArity(cid, null);
+                            int cid = containers.GetId(method, idx);
+                            containers.RecordArity(cid, null);
                             DelegateValue result = DelegateValue.Any.UnionPayload(DelegateValue.FromContainer(cid));
-                            if (mergeContainerElement(cid, result))
-                                globalChanged = true;
+                            globalChanged |= containers.MergeDynamic(cid, result);
                             stack.Add(result);
                         }
                     }
@@ -1424,8 +1516,8 @@ namespace Neo.Compiler
             {
                 OpCode.PUSHDATA1 or OpCode.PUSHDATA2 or OpCode.PUSHDATA4 or OpCode.PUSHNULL or OpCode.PUSHT or OpCode.PUSHF
                     or OpCode.PUSHINT64 or OpCode.PUSHINT128 or OpCode.PUSHINT256 => (0, 1),
-                OpCode.ASSERT or OpCode.CLEARITEMS or OpCode.REVERSEITEMS => (1, 0),
-                OpCode.ASSERTMSG or OpCode.REMOVE => (2, 0),
+                OpCode.ASSERT => (1, 0),
+                OpCode.ASSERTMSG => (2, 0),
                 OpCode.MEMCPY => (5, 0),
                 OpCode.SIZE or OpCode.ISNULL or OpCode.ISTYPE or OpCode.NOT or OpCode.NZ or OpCode.INC or OpCode.DEC
                     or OpCode.NEGATE or OpCode.ABS or OpCode.SIGN or OpCode.INVERT or OpCode.SQRT
