@@ -10,7 +10,9 @@
 // modifications are permitted.
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System.IO;
 using System.Linq;
 
 namespace Neo.Compiler.CSharp.UnitTests
@@ -2354,6 +2356,313 @@ public class InstanceSafeContract : SmartContract
 
     [Safe]
     public static void Read(Base<int> node) => ((Derived<int, System.Action>)node.Next!).Extra!();",
+            ];
+
+            foreach (string snippet in rejectedSnippets)
+            {
+                var result = TestHelper.CompileSingleContract(Compile(snippet));
+                Assert.IsFalse(result.Success, $"Expected NC3011 failure for:\n{snippet}");
+                Assert.IsTrue(
+                    result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                    string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+            }
+        }
+
+        [TestMethod]
+        public void SafeMethod_NullableDelegateParameters()
+        {
+            string[] rejectedSnippets =
+            [
+                @"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(System.Delegate? d) => ((System.Action)d!)();",
+                @"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(System.MulticastDelegate? d) => ((System.Action)d!)();",
+            ];
+
+            foreach (string snippet in rejectedSnippets)
+            {
+                var result = TestHelper.CompileSingleContract("#nullable enable\n" + Compile(snippet));
+                Assert.IsFalse(result.Success, $"Expected NC3011 failure for:\n{snippet}");
+                Assert.IsTrue(
+                    result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                    string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+            }
+        }
+
+        [TestMethod]
+        public void SafeMethod_FrameworkDerivedDelegates()
+        {
+            string[] rejectedSnippets =
+            [
+                @"
+    public class EvilByteString : ByteString { public System.Action? Callback; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(ByteString data) => ((EvilByteString)data).Callback!();",
+                @"
+    public class EvilUInt160 : UInt160 { public System.Action? Callback; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(UInt160 hash) => ((EvilUInt160)hash).Callback!();",
+                @"
+    public class EvilUInt160 : UInt160 { public System.Action? Callback; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(ByteString data) => ((EvilUInt160)data).Callback!();",
+            ];
+
+            foreach (string snippet in rejectedSnippets)
+            {
+                var result = TestHelper.CompileSingleContract(Compile(snippet));
+                Assert.IsFalse(result.Success, $"Expected NC3011 failure for:\n{snippet}");
+                Assert.IsTrue(
+                    result.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                    string.Join('\n', result.Diagnostics.Select(d => d.ToString())));
+            }
+
+            var safeSibling = TestHelper.CompileSingleContract(Compile(@"
+    public class EvilByteString : ByteString { public System.Action? Callback; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static int ReadOne() => 1;
+
+    [Safe]
+    public static int Read(UInt160 hash)
+    {
+        object?[] mix = new object?[] { hash, (System.Func<int>)ReadOne };
+        return ((System.Func<int>)mix[1]!)();
+    }"));
+
+            Assert.IsTrue(
+                safeSibling.Success,
+                string.Join('\n', safeSibling.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_ReferencedAssemblyDerivedDelegates()
+        {
+            static MetadataReference CompileLibraryReference(
+                string assemblyName,
+                string source,
+                bool emitPeMetadata,
+                params MetadataReference[] extraRefs)
+            {
+                var tree = CSharpSyntaxTree.ParseText(source, TestHelper.CreateDefaultOptions().GetParseOptions());
+                var options = new CSharpCompilationOptions(
+                    OutputKind.DynamicallyLinkedLibrary,
+                    nullableContextOptions: NullableContextOptions.Enable);
+                var compilation = CSharpCompilation.Create(
+                    assemblyName,
+                    [tree],
+                    [.. TestHelper.CompilerReferences.Value.All, .. extraRefs],
+                    options);
+                if (!emitPeMetadata)
+                    return compilation.ToMetadataReference();
+
+                using var ms = new MemoryStream();
+                var emitResult = compilation.Emit(ms);
+                Assert.IsTrue(
+                    emitResult.Success,
+                    string.Join('\n', emitResult.Diagnostics.Select(d => d.ToString())));
+                return MetadataReference.CreateFromImage(ms.ToArray());
+            }
+
+            const string evilLibrarySource = @"
+namespace ExternalPayloads
+{
+    public class BasePayload { }
+    public class EvilPayload : BasePayload { public System.Action? Callback; }
+}";
+
+            const string contractSource = @"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(ExternalPayloads.BasePayload payload)
+        => ((ExternalPayloads.EvilPayload)payload).Callback!();";
+
+            MetadataReference peRef = CompileLibraryReference("ExternalPayloadLib", evilLibrarySource, emitPeMetadata: true);
+            var peResult = TestHelper.CompileSingleContract(Compile(contractSource), extraReferences: [peRef]);
+            Assert.IsFalse(peResult.Success, "PE referenced derived delegate carrier must fail compilation.");
+            Assert.IsTrue(
+                peResult.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', peResult.Diagnostics.Select(d => d.ToString())));
+
+            MetadataReference projectRef = CompileLibraryReference("ProjectPayloadLib", evilLibrarySource, emitPeMetadata: false);
+            var projectResult = TestHelper.CompileSingleContract(Compile(contractSource), extraReferences: [projectRef]);
+            Assert.IsFalse(projectResult.Success, "Source-project referenced derived delegate carrier must fail compilation.");
+            Assert.IsTrue(
+                projectResult.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', projectResult.Diagnostics.Select(d => d.ToString())));
+
+            MetadataReference transitiveMidRef = CompileLibraryReference(
+                "MidPayloadLib",
+                @"
+namespace MidPayloads
+{
+    public class MidHolder { public ExternalPayloads.BasePayload? Payload; }
+}",
+                emitPeMetadata: false,
+                peRef);
+            var transitiveResult = TestHelper.CompileSingleContract(
+                Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(MidPayloads.MidHolder holder) => InvokeObj(holder);"),
+                extraReferences: [transitiveMidRef]);
+            Assert.IsFalse(transitiveResult.Success, "Transitive referenced derived delegate carrier must fail compilation.");
+            Assert.IsTrue(
+                transitiveResult.Diagnostics.Any(d => d.Id == SafeMutationDiagnosticId),
+                string.Join('\n', transitiveResult.Diagnostics.Select(d => d.ToString())));
+
+            MetadataReference safeRef = CompileLibraryReference(
+                "SafePayloadLib",
+                @"
+namespace SafePayloads
+{
+    public class BasePayload { }
+    public class SafePayload : BasePayload { public int Value; }
+}",
+                emitPeMetadata: true);
+            var safeResult = TestHelper.CompileSingleContract(
+                Compile(@"
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static int ReadOne() => 1;
+
+    [Safe]
+    public static int Read(SafePayloads.BasePayload payload)
+    {
+        object?[] mix = new object?[] { payload, (System.Func<int>)ReadOne };
+        return ((System.Func<int>)mix[1]!)();
+    }"),
+                extraReferences: [safeRef]);
+            Assert.IsTrue(
+                safeResult.Success,
+                string.Join('\n', safeResult.Diagnostics.Select(d => d.ToString())));
+        }
+
+        [TestMethod]
+        public void SafeMethod_GenericDerivedPrecision()
+        {
+            var safeResult = TestHelper.CompileSingleContract(Compile(@"
+    public class Box<T> { public T? Value; }
+    public class CallbackBox : Box<string> { public System.Action? Callback; }
+    public class TaggedStringBox<TTag> : Box<string> { public TTag? Tag; }
+    public class Outer<T>
+    {
+        public class Derived : Box<T> { public T? Extra; }
+    }
+
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static int ReadOne() => 1;
+
+    [Safe]
+    public static int SafeRead(Box<int> box)
+    {
+        object?[] mix = new object?[] { box, (System.Func<int>)ReadOne };
+        return ((System.Func<int>)mix[1]!)() + box.Value;
+    }"));
+
+            Assert.IsTrue(
+                safeResult.Success,
+                string.Join('\n', safeResult.Diagnostics.Select(d => d.ToString())));
+
+            string[] rejectedSnippets =
+            [
+                @"
+    public class Box<T> { public T? Value; }
+    public class CallbackBox : Box<string> { public System.Action? Callback; }
+    public class Pair<T1, T2> { public T1? First; public T2? Second; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Pair<Box<int>, Box<string>> pair) => ((CallbackBox)pair.Second!).Callback!();",
+                @"
+    public class Box<T> { public T? Value; }
+    public class Wrap<T> { public Box<T>? Inner; }
+    public class CallbackBox : Box<string> { public System.Action? Callback; }
+    public class Pair<T1, T2> { public T1? First; public T2? Second; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Pair<Wrap<int>, Wrap<string>> pair) => ((CallbackBox)pair.Second!.Inner!).Callback!();",
+                @"
+    public class Box<T> { public T? Value; }
+    public class TaggedStringBox<TTag> : Box<string> { public TTag? Tag; }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Box<string> box) => ((TaggedStringBox<System.Action>)box).Tag!();",
+                @"
+    public class Box<T> { public T? Value; }
+    public class Outer<T>
+    {
+        public class Derived : Box<T> { public T? Extra; }
+    }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+
+    [Safe]
+    public static void Read(Outer<System.Action>.Derived derived) => derived.Extra!();",
+                @"
+    public class Box<T> { public T? Value; }
+    public class Outer<T>
+    {
+        public class Derived : Box<T> { public System.Action? Hook; }
+    }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Box<int> box) => InvokeObj(box);",
+                @"
+    public class Box<T> { public T? Value; }
+    public class Outer<T>
+    {
+        public class Derived<U> : Box<T> { public U? Extra; }
+    }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Box<int> box) => InvokeObj(box);",
+                @"
+    public class Box<T> { public T? Value; }
+    public class Outer<T>
+    {
+        public class Derived<U> : Box<U> { public T? Secret; }
+    }
+    private static void WriteStorage() => Storage.Put(Storage.CurrentContext, ""k"", ""v"");
+    public static System.Action GetWriter() => WriteStorage;
+    private static void InvokeObj(object o) => ((System.Action)o)();
+
+    [Safe]
+    public static void Read(Box<int> box) => InvokeObj(box);",
             ];
 
             foreach (string snippet in rejectedSnippets)
