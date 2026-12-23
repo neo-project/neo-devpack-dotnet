@@ -62,6 +62,7 @@ public class ScalarInliningTests
             Assert.IsTrue(output.Length < original.Length);
             Assert.AreSequenceEqual(new[] { swap ? "Integer:5" : "Integer:-5" }, Run(output).Stack);
             Assert.AreSequenceEqual(Run(original).Stack, Run(output).Stack);
+            Assert.IsFalse(new Script(output).EnumerateInstructions().Any(static item => item.instruction.OpCode == OpCode.SWAP));
             Assert.AreSequenceEqual(output, Optimize(output));
             var engine = new TestEngine(true);
             engine.Execute(new Script(original));

@@ -573,7 +573,7 @@ internal partial class MethodConvert
             else if (slots.TryGetValue(parameter, out byte slot))
                 AccessSlot(OpCode.LDLOC, slot);
             else
-                Push(parameter.ExplicitDefaultValue);
+                PushParameterDefaultValue(parameter);
         }
 
         foreach (byte slot in anonymousSlots)
@@ -657,7 +657,7 @@ internal partial class MethodConvert
                 else if (regularSlots.TryGetValue(parameter, out byte slot))
                     AccessSlot(OpCode.LDLOC, slot);
                 else
-                    Push(parameter.ExplicitDefaultValue);
+                    PushParameterDefaultValue(parameter);
                 continue;
             }
 
@@ -702,7 +702,7 @@ internal partial class MethodConvert
                 CopyStructValueBeforeStore(model, symbol.Parameters[i].Type, expression);
             }
             else
-                Push(symbol.Parameters[i].ExplicitDefaultValue);
+                PushParameterDefaultValue(symbol.Parameters[i]);
         }
 
         if (symbol.Parameters.Length > 1)
@@ -796,6 +796,13 @@ internal partial class MethodConvert
                 case ImplicitObjectCreationExpressionSyntax:
                 case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
                 case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
+                case ConditionalAccessExpressionSyntax:
+                    return true;
+                case ExpressionSyntax convertedExpression when model.GetConversion(convertedExpression) is { IsUserDefined: true, MethodSymbol: { } conversion } &&
+                    !IsNoOpConversion(conversion):
+                    return true;
+                case IdentifierNameSyntax identifier when model.GetSymbolInfo(identifier).Symbol is IPropertySymbol:
+                    return true;
                 case BinaryExpressionSyntax binary when model.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
                 case PrefixUnaryExpressionSyntax prefixOperator when model.GetSymbolInfo(prefixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
                 case PostfixUnaryExpressionSyntax postfixOperator when model.GetSymbolInfo(postfixOperator).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator }:
@@ -808,6 +815,21 @@ internal partial class MethodConvert
         return false;
     }
 
+    private static bool IsNoOpConversion(IMethodSymbol conversion)
+    {
+        // Integral values already use the VM Integer type. Widening to BigInteger
+        // emits no instructions, unlike explicit, range-checked narrowing conversions.
+        if (conversion.Name == "op_Implicit" &&
+            conversion.ContainingType.ToDisplayString() == "System.Numerics.BigInteger")
+            return true;
+
+        // The conversion itself emits no instructions. The operand is still checked
+        // for observable effects while traversing its syntax nodes.
+        return conversion.IsExtern && conversion.GetAttributes().Any(attribute =>
+            attribute.AttributeClass?.ToDisplayString() == "Neo.SmartContract.Framework.Attributes.OpCodeAttribute" &&
+            attribute.ConstructorArguments.Length > 0 &&
+            (OpCode)attribute.ConstructorArguments[0].Value! == OpCode.NOP);
+    }
     private bool TryProcessNamedArgument(SemanticModel model, Dictionary<IParameterSymbol, ExpressionSyntax> namedArguments, IParameterSymbol parameter)
     {
         if (!namedArguments.TryGetValue(parameter, out var expression)) return false;
@@ -861,6 +883,14 @@ internal partial class MethodConvert
             ConvertExpression(model, expression);
             CopyStructValueBeforeStore(model, parameter.Type, expression);
         }
+        else
+            PushParameterDefaultValue(parameter);
+    }
+
+    private void PushParameterDefaultValue(IParameterSymbol parameter)
+    {
+        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsReadOnlySpanOfByte())
+            PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);
     }

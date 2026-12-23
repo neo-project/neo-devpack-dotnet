@@ -77,6 +77,14 @@ namespace Neo.Compiler.ControlFlow
             return SlotIndex(o);
         }
 
+        public static bool IsStackIndependentProducer(OpCode opcode)
+        {
+            return (pushConst.Contains(opcode) && opcode != PUSHA)
+                || loadArguments.Contains(opcode)
+                || loadLocalVariables.Contains(opcode)
+                || loadStaticFields.Contains(opcode);
+        }
+
         public static byte SlotIndex(OpCode o)
         {
             if (slotNonConst.Contains(o))

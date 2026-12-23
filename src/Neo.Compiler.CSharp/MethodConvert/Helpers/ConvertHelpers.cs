@@ -201,7 +201,7 @@ internal partial class MethodConvert
 
     private void ValidateMethodName()
     {
-        if (Symbol.Name.StartsWith("_") && !Symbol.IsInternalCoreMethod())
+        if (Symbol.MethodKind != MethodKind.LocalFunction && Symbol.Name.StartsWith("_") && !Symbol.IsInternalCoreMethod())
             throw new CompilationException(Symbol, DiagnosticId.InvalidMethodName, $"The method name {Symbol.Name} is not valid.");
     }
 

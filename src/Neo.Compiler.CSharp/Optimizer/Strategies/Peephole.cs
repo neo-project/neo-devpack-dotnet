@@ -12,7 +12,6 @@
 using Neo.SmartContract;
 using Neo.SmartContract.Manifest;
 using Neo.VM;
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -33,7 +32,7 @@ namespace Neo.Optimizer
         {
             if (rules == PeepholeRule.None) return nef;
 
-            Script parsedScript = nef.Script;
+            var parsedScript = nef.Script;
             var instructions = parsedScript.EnumerateInstructions().ToList();
             var (_, _, incomingTargets) = FindAllJumpAndTrySourceToTargets(instructions);
             var methodEntries = manifest.Abi.Methods.Select(static method => method.Offset).ToHashSet();
@@ -81,7 +80,7 @@ namespace Neo.Optimizer
                 Instruction current = block[index];
                 void SetOpcode(int targetIndex, OpCode opcode)
                 {
-                    ReplaceOpcode(output, addresses[targetIndex], opcode);
+                    output[addresses[targetIndex]] = (byte)opcode;
                     opcodes[targetIndex] = opcode;
                 }
 
@@ -126,6 +125,38 @@ namespace Neo.Optimizer
                     SetOpcode(index + 1, OpCode.NOP);
                     index++;
                     continue;
+                }
+
+                // DUP, X, SWAP -> NOP, X, OVER
+                // SWAP, X, SWAP -> NOP, X, ROT
+                // X, OVER, SWAP -> DUP, X, NOP  (only when X is one byte)
+                // X, DUP, SWAP -> X, DUP, NOP is handled by DUP, SWAP -> DUP above.
+                if (index + 2 < block.Count && rules.HasFlag(PeepholeRule.StackOpFusion))
+                {
+                    if (opcodes[index] == OpCode.DUP && IsStackIndependentProducer(opcodes[index + 1]) && opcodes[index + 2] == OpCode.SWAP)
+                    {
+                        SetOpcode(index, OpCode.NOP);
+                        SetOpcode(index + 2, OpCode.OVER);
+                        index += 2;
+                        continue;
+                    }
+                    if (opcodes[index] == OpCode.SWAP && IsStackIndependentProducer(opcodes[index + 1]) && opcodes[index + 2] == OpCode.SWAP)
+                    {
+                        SetOpcode(index, OpCode.NOP);
+                        SetOpcode(index + 2, OpCode.ROT);
+                        index += 2;
+                        continue;
+                    }
+                    if (block[index].Size == 1 && IsStackIndependentProducer(opcodes[index]) &&
+                        opcodes[index + 1] == OpCode.OVER && opcodes[index + 2] == OpCode.SWAP)
+                    {
+                        OpCode producer = opcodes[index];
+                        SetOpcode(index, OpCode.DUP);
+                        SetOpcode(index + 1, producer);
+                        SetOpcode(index + 2, OpCode.NOP);
+                        index += 2;
+                        continue;
+                    }
                 }
 
                 // PUSH0|PUSHINT(0), NUMEQUAL, NOT -> NZ, NOP, NOP
@@ -282,11 +313,6 @@ namespace Neo.Optimizer
                     index++;
                 }
             }
-        }
-
-        private static void ReplaceOpcode(byte[] script, int address, OpCode opcode)
-        {
-            script[address] = (byte)opcode;
         }
 
         /// <summary>

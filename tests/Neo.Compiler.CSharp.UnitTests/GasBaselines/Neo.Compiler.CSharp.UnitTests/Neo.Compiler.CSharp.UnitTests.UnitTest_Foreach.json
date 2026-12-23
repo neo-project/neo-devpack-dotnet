@@ -2,7 +2,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.BigintegerForeachTest#1": 274274,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.ByteArrayForeachTest#1": 273264,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.ByteStringEmptyTest#1": 270652,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.BytestringForeachTest#1": 276782,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.BytestringForeachTest#1": 276663,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.EcpointForeachTest#1": 273560,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.IntForLoopTest#1": 276396,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.IntForLoopTest#10": 271664,
@@ -41,6 +41,6 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.TestForConditionFallbacks[\"KeepGoing(i, limit)\",403,100,100]#2": 279507,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.TestForConditionFallbacks[\"KeepGoing(i, limit)\",403,100,100]#3": 273205,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.TestForConditionFallbacks[\"KeepGoing(i, limit)\",403,100,100]#4": 273237,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint160ForeachTest#1": 272744,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint256ForeachTest#1": 272744
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint160ForeachTest#1": 272713,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.Uint256ForeachTest#1": 272713
 }
