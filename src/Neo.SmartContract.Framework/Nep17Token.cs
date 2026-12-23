@@ -37,9 +37,8 @@ namespace Neo.SmartContract.Framework
             if (!Runtime.CheckWitness(from)) return false;
             if (amount != 0)
             {
-                if (!UpdateBalance(from, -amount))
+                if (!MoveBalance(from, to, amount))
                     return false;
-                UpdateBalance(to, +amount);
             }
             PostTransfer(from, to, amount, data);
             return true;

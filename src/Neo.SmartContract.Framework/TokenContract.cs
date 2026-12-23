@@ -62,5 +62,22 @@ namespace Neo.SmartContract.Framework
                 Storage.Put(key, balance);
             return true;
         }
+
+        private protected static bool MoveBalance(UInt160 from, UInt160 to, BigInteger amount)
+        {
+            var key = BalanceKey(from);
+            BigInteger balance = (BigInteger)Storage.Get(key)! - amount;
+            if (balance < 0) return false;
+            if (from == to) return true;
+
+            if (balance.IsZero)
+                Storage.Delete(key);
+            else
+                Storage.Put(key, balance);
+
+            key = BalanceKey(to);
+            Storage.Put(key, (BigInteger)Storage.Get(key)! + amount);
+            return true;
+        }
     }
 }
