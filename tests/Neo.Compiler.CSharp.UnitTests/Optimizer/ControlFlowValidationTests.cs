@@ -1367,9 +1367,9 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
-        public void UncoveredOuterCatchHandledInTryCatchFinallyCoverage()
+        public void OuterCatchIsCoveredWhenInnerFinallyReturns()
         {
-            //   0: TRY +11, 0         (outer catch = 11, unreachable because inner finally returns)
+            //   0: TRY +11, 0         (outer catch = 11, covered because a try block may fault)
             //   3: TRY 0, +5          (inner finally = 8)
             //   6: ENDTRY +4          (to 10: unreachable ABORT)
             //   8: PUSH1
@@ -1396,13 +1396,12 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
 
             Assert.AreEqual(BranchType.OK, coverage.coveredMap[0]);
             Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[10]);
-            Assert.AreEqual(BranchType.UNCOVERED, coverage.coveredMap[11]);
+            Assert.AreEqual(BranchType.OK, coverage.coveredMap[11]);
 
             var handlers = new TryCatchFinallyCoverage(nef, manifest);
             var blocks = handlers.contractInBasicBlocks.basicBlocksByStartAddr;
             var outerTry = handlers.allTry[blocks[3]];
-            Assert.IsNull(outerTry.catchBlock);
-            Assert.AreEqual(0, outerTry.catchBlocks.Count);
+            Assert.AreSame(blocks[11], outerTry.catchBlock);
 
             var (optimizedNef, _, _) = Strategies.RemoveUnreachable(nef, manifest, null);
             foreach (Script candidate in new[] { new Script(script), optimizedNef.Script })
