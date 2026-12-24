@@ -28,9 +28,55 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
+    public void DifferentialChecksDistinguishFaults()
+    {
+        byte[] abort = [(byte)OpCode.ABORT];
+        byte[] divide = [(byte)OpCode.PUSH1, (byte)OpCode.PUSH0, (byte)OpCode.DIV, (byte)OpCode.RET];
+        Assert.ThrowsExactly<AssertFailedException>(() =>
+        {
+            using var result = AssertScriptsEquivalent(abort, divide, [], [], "different faults");
+        });
+    }
+
+    [TestMethod]
+    public void DifferentialChecksDistinguishPointerTargets()
+    {
+        byte[] first = [(byte)OpCode.PUSHA, 6, 0, 0, 0, (byte)OpCode.RET,
+            (byte)OpCode.PUSH1, (byte)OpCode.RET, (byte)OpCode.PUSH2, (byte)OpCode.RET];
+        byte[] second = [.. first];
+        second[1] = 8;
+        Assert.ThrowsExactly<AssertFailedException>(() =>
+        {
+            using var result = AssertScriptsEquivalent(first, second, [], [], "different targets");
+        });
+    }
+
+    [TestMethod]
+    public void DifferentialChecksPreserveSharingAndCycles()
+    {
+        var buffer = new VMBuffer(1);
+        VMArray shared = new([buffer, buffer]);
+        VMArray separate = new([new VMBuffer(1), new VMBuffer(1)]);
+        Assert.IsFalse(DeepStackItemsEqual(shared, separate));
+        Assert.IsFalse(DeepStackItemsEqual(separate, shared));
+        shared.Add(shared);
+        var clone = (VMArray)CloneTestItem(shared);
+        Assert.AreNotSame(shared, clone);
+        Assert.AreSame(clone[0], clone[1]);
+        Assert.AreSame(clone, clone[2]);
+        Assert.IsTrue(DeepStackItemsEqual(shared, clone));
+
+        Map first = new() { [(Integer)1] = 42, [(Integer)2] = 42 };
+        Map reversed = new() { [(Integer)2] = 42, [(Integer)1] = 42 };
+        Assert.IsFalse(DeepStackItemsEqual(first, reversed));
+    }
+
+    [TestMethod]
     public void Test_FuzzBytecodeModules()
     {
-        Random rng = new(0x2546_2026);
+        int randomSeed = ReadSetting("NEO_IR_FUZZ_SEED", 0x2546_2026);
+        int totalModules = ReadSetting("NEO_IR_FUZZ_CASES", 1500);
+        Random rng = new(randomSeed);
         Map sampleMap = new();
         sampleMap[(ByteString)"init"] = 1;
 
@@ -56,20 +102,23 @@ public partial class UnitTest_NeoIr
             sampleMap,
         ];
 
-        const int totalModules = 1500;
+        const int vectorsPerModule = 8;
         int totalChanges = 0;
 
         for (int seed = 0; seed < totalModules; seed++)
         {
             IrModule rawModule = BuildFuzzModule(rng, seed);
             var preDiags = rawModule.VerifyStack();
-            Assert.AreEqual(0, preDiags.Count, $"Seed {seed} invalid input IR:\n{string.Join(Environment.NewLine, preDiags)}\n{rawModule.Dump()}");
+            if (preDiags.Count != 0)
+                Assert.Fail($"Seed {randomSeed}, module {seed} invalid input IR:\n{string.Join(Environment.NewLine, preDiags)}\n{rawModule.Dump()}");
 
             (IrModule optModule, IrOptimizationReport report) = rawModule.Optimize();
-            Assert.IsFalse(report.RolledBackOnVerificationFailure, $"Seed {seed} unexpectedly rolled back!\n{rawModule.Dump()}");
+            if (report.RolledBackOnVerificationFailure)
+                Assert.Fail($"Seed {randomSeed}, module {seed} unexpectedly rolled back!\n{rawModule.Dump()}");
 
             var postDiags = optModule.VerifyStack();
-            Assert.AreEqual(0, postDiags.Count, $"Seed {seed} failed post-opt verify:\n{string.Join(Environment.NewLine, postDiags)}\n{optModule.Dump()}");
+            if (postDiags.Count != 0)
+                Assert.Fail($"Seed {randomSeed}, module {seed} failed post-opt verify:\n{string.Join(Environment.NewLine, postDiags)}\n{optModule.Dump()}");
 
             if (report.HasChanges)
                 totalChanges++;
@@ -77,22 +126,45 @@ public partial class UnitTest_NeoIr
             byte[] rawScript = AssembleIrModuleWithBootstrap(rawModule, "run", out int rawStart);
             byte[] optScript = AssembleIrModuleWithBootstrap(optModule, "run", out int optStart);
 
-            for (int vec = 0; vec < 6; vec++)
+            for (int vec = 0; vec < vectorsPerModule; vec++)
             {
-                StackItem a0 = argPool[(seed * 7 + vec * 3) % argPool.Length];
-                StackItem a1 = argPool[(seed * 11 + vec * 5 + 1) % argPool.Length];
-                AssertScriptsEquivalent(
+                StackItem a0 = argPool[(seed % argPool.Length * 7 + vec * 3) % argPool.Length];
+                StackItem a1 = argPool[(seed % argPool.Length * 11 + vec * 5 + 1) % argPool.Length];
+                // Supplement the original vectors with the full Cartesian product
+                // over successive modules, then pass a single mutable object twice.
+                if (vec == 6)
+                {
+                    a0 = argPool[seed % argPool.Length];
+                    a1 = argPool[seed / argPool.Length % argPool.Length];
+                }
+                else if (vec == 7)
+                {
+                    a0 = a1 = argPool[argPool.Length - 1 - seed % 4];
+                }
+                VMArray args = new([a0, a1]);
+                using var result = AssertScriptsEquivalent(
                     rawScript,
                     optScript,
-                    [CloneTestItem(a0), CloneTestItem(a1)],
-                    [CloneTestItem(a0), CloneTestItem(a1)],
-                    $"FuzzSeed={seed}, Vec={vec}",
+                    ((VMArray)CloneTestItem(args)).ToArray(),
+                    ((VMArray)CloneTestItem(args)).ToArray(),
+                    $"Seed={randomSeed}, Module={seed}, Vec={vec}",
                     rawStart,
                     optStart);
             }
         }
 
-        Assert.IsGreaterThan(totalModules / 2, totalChanges, "Expected structured fuzzer to trigger NeoIR optimizations across majority of modules.");
+        Console.WriteLine($"Seed={randomSeed}, modules={totalModules}, changed={totalChanges}, pairs={(long)vectorsPerModule * totalModules}");
+        if (totalModules >= 1500)
+            Assert.IsGreaterThan(totalModules / 2, totalChanges, "Expected structured fuzzer to trigger NeoIR optimizations across majority of modules.");
+
+        static int ReadSetting(string name, int fallback)
+        {
+            if (Environment.GetEnvironmentVariable(name) is not string setting)
+                return fallback;
+            if (int.TryParse(setting, out int value) && value > 0)
+                return value;
+            throw new ArgumentException($"{name} must be a positive integer.");
+        }
     }
 
     [TestMethod]
@@ -225,7 +297,7 @@ public partial class UnitTest_NeoIr
         {
             foreach (StackItem b in new[] { items[0], items[3], items[13], items[15], items[16], items[17] })
             {
-                AssertScriptsEquivalent(rawPriceScript, optPriceScript, [CloneTestItem(a), CloneTestItem(b)], [CloneTestItem(a), CloneTestItem(b)], "PriceEdges");
+                using var result = AssertScriptsEquivalent(rawPriceScript, optPriceScript, [CloneTestItem(a), CloneTestItem(b)], [CloneTestItem(a), CloneTestItem(b)], "PriceEdges");
             }
         }
 
@@ -240,7 +312,7 @@ public partial class UnitTest_NeoIr
         byte[] optColdScript = AssembleIrModuleWithBootstrap(optColdMod, "run", out int optColdStart);
         foreach (BigInteger v in new BigInteger[] { 0, 1, -1, int.MaxValue, (BigInteger)int.MaxValue + 5, (BigInteger)int.MinValue - 9, long.MaxValue })
         {
-            AssertScriptsEquivalent(rawColdScript, optColdScript, [(Integer)v, (Integer)(v * 3)], [(Integer)v, (Integer)(v * 3)], $"TwoBlockOutliner({v})", rawColdStart, optColdStart);
+            using var result = AssertScriptsEquivalent(rawColdScript, optColdScript, [(Integer)v, (Integer)(v * 3)], [(Integer)v, (Integer)(v * 3)], $"TwoBlockOutliner({v})", rawColdStart, optColdStart);
         }
     }
 
@@ -478,6 +550,15 @@ public partial class UnitTest_NeoIr
             Assert.AreEqual(rawEngine.State, optEngine.State,
                 $"{label}: VMState mismatch (raw={rawEngine.State} [{rawEngine.LastFault?.Message}], opt={optEngine.State} [{optEngine.LastFault?.Message}])");
 
+            Assert.AreEqual(rawEngine.LastFault?.GetType(), optEngine.LastFault?.GetType(),
+                $"{label}: fault category mismatch ({rawEngine.LastFault?.Message} vs {optEngine.LastFault?.Message})");
+
+            // Compare the entire graph together. A result can alias a mutable argument
+            // or another result, even when the two objects have identical contents.
+            StackGraphComparison comparison = new();
+            Assert.AreEqual(rawArgs.Count, optArgs.Count);
+            for (int i = 0; i < rawArgs.Count; i++)
+                Assert.IsTrue(comparison.Matches(rawArgs[i], optArgs[i]), $"{label}: argument {i} changed differently");
             if (rawEngine.State == VMState.HALT)
             {
                 Assert.AreEqual(rawEngine.ResultStack.Count, optEngine.ResultStack.Count, $"{label}: ResultStack count mismatch");
@@ -486,7 +567,7 @@ public partial class UnitTest_NeoIr
                     StackItem rItem = rawEngine.ResultStack.Peek(i);
                     StackItem oItem = optEngine.ResultStack.Peek(i);
                     Assert.IsTrue(
-                        DeepStackItemsEqual(rItem, oItem),
+                        comparison.Matches(rItem, oItem),
                         $"{label}: ResultStack[{i}] mismatch: raw={DescribeItem(rItem)}, opt={DescribeItem(oItem)}");
                 }
             }
@@ -511,77 +592,68 @@ public partial class UnitTest_NeoIr
         return engine;
     }
 
-    private sealed class ReferencePairComparer : IEqualityComparer<(StackItem A, StackItem B)>
-    {
-        public static readonly ReferencePairComparer Instance = new();
-
-        public bool Equals((StackItem A, StackItem B) x, (StackItem A, StackItem B) y)
-            => ReferenceEquals(x.A, y.A) && ReferenceEquals(x.B, y.B);
-
-        public int GetHashCode((StackItem A, StackItem B) obj)
-            => HashCode.Combine(
-                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.A),
-                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj.B));
-    }
-
     internal static bool DeepStackItemsEqual(StackItem a, StackItem b)
-        => DeepStackItemsEqualCore(a, b, new HashSet<(StackItem, StackItem)>(ReferencePairComparer.Instance));
+        => new StackGraphComparison().Matches(a, b);
 
-    private static bool DeepStackItemsEqualCore(StackItem a, StackItem b, HashSet<(StackItem, StackItem)> visited)
+    private sealed class StackGraphComparison
     {
-        if (a.IsNull || b.IsNull)
-            return a.IsNull && b.IsNull;
-        if (a.Type != b.Type)
-            return false;
+        private readonly Dictionary<StackItem, StackItem> _forward = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<StackItem> _matched = new(ReferenceEqualityComparer.Instance);
 
-        return a.Type switch
+        public bool Matches(StackItem a, StackItem b)
         {
-            StackItemType.Boolean => a.GetBoolean() == b.GetBoolean(),
-            StackItemType.Integer => a.GetInteger() == b.GetInteger(),
-            StackItemType.ByteString or StackItemType.Buffer => a.GetSpan().SequenceEqual(b.GetSpan()),
-            StackItemType.Array or StackItemType.Struct => CompareCompounds((CompoundType)a, (CompoundType)b, visited),
-            StackItemType.Map => CompareMaps((Map)a, (Map)b, visited),
-            StackItemType.Pointer => ComparePointers((Neo.VM.Types.Pointer)a, (Neo.VM.Types.Pointer)b),
-            _ => a.Equals(b),
-        };
-    }
-
-    private static bool ComparePointers(Neo.VM.Types.Pointer a, Neo.VM.Types.Pointer b)
-    {
-        if (ReferenceEquals(a.Script, b.Script))
-            return a.Position == b.Position;
-        return a.Position >= 0 && a.Position < a.Script.Length &&
-               b.Position >= 0 && b.Position < b.Script.Length;
-    }
-
-    private static bool CompareCompounds(CompoundType a, CompoundType b, HashSet<(StackItem, StackItem)> visited)
-    {
-        if (!visited.Add((a, b)))
-            return true;
-        var aArr = (VMArray)a;
-        var bArr = (VMArray)b;
-        if (aArr.Count != bArr.Count)
-            return false;
-        for (int i = 0; i < aArr.Count; i++)
-        {
-            if (!DeepStackItemsEqualCore(aArr[i], bArr[i], visited))
+            if (a.Type != b.Type)
                 return false;
-        }
-        return true;
-    }
+            if (a is CompoundType or VMBuffer)
+            {
+                if (_forward.TryGetValue(a, out var mapped))
+                    return ReferenceEquals(mapped, b);
+                if (!_matched.Add(b))
+                    return false;
+                _forward.Add(a, b);
+            }
 
-    private static bool CompareMaps(Map a, Map b, HashSet<(StackItem, StackItem)> visited)
-    {
-        if (!visited.Add((a, b)))
-            return true;
-        if (a.Count != b.Count)
-            return false;
-        foreach (var kv in a)
-        {
-            if (!b.TryGetValue(kv.Key, out StackItem? bVal) || !DeepStackItemsEqualCore(kv.Value, bVal, visited))
-                return false;
+            return a.Type switch
+            {
+                StackItemType.Any => a.IsNull && b.IsNull,
+                StackItemType.Boolean => a.GetBoolean() == b.GetBoolean(),
+                StackItemType.Integer => a.GetInteger() == b.GetInteger(),
+                StackItemType.ByteString or StackItemType.Buffer => a.GetSpan().SequenceEqual(b.GetSpan()),
+                StackItemType.Array or StackItemType.Struct => CompareArrays((VMArray)a, (VMArray)b),
+                StackItemType.Map => CompareMaps((Map)a, (Map)b),
+                StackItemType.Pointer => ComparePointers((Neo.VM.Types.Pointer)a, (Neo.VM.Types.Pointer)b),
+                _ => a.Equals(b),
+            };
         }
-        return true;
+
+        private static bool ComparePointers(Neo.VM.Types.Pointer a, Neo.VM.Types.Pointer b)
+            => a.Position == b.Position && (ReferenceEquals(a.Script, b.Script) ||
+                a.Script.AsMemory().Span.SequenceEqual(b.Script.AsMemory().Span));
+
+        private bool CompareArrays(VMArray a, VMArray b)
+        {
+            if (a.Count != b.Count)
+                return false;
+            for (int i = 0; i < a.Count; i++)
+                if (!Matches(a[i], b[i]))
+                    return false;
+            return true;
+        }
+
+        private bool CompareMaps(Map a, Map b)
+        {
+            if (a.Count != b.Count)
+                return false;
+            // KEYS and VALUES expose the map's iteration order.
+            using var other = b.AsEnumerable().GetEnumerator();
+            foreach (var pair in a)
+            {
+                if (!other.MoveNext() || !Matches(pair.Key, other.Current.Key) ||
+                    !Matches(pair.Value, other.Current.Value))
+                    return false;
+            }
+            return true;
+        }
     }
 
     internal static string DescribeItem(StackItem item)

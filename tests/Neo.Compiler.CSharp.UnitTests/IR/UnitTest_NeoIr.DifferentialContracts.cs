@@ -429,15 +429,15 @@ public partial class UnitTest_NeoIr
         List<(string EventName, StackItem State)> baseNotifs = [];
         baseEngine.OnRuntimeNotify += (_, eventName, state) => baseNotifs.Add((eventName, CloneTestItem(state)));
         byte[] baseCall = BuildContractCallScript(baseDeployed.Hash, methodName, args);
-        bool baseFaulted = false;
+        Type? baseFault = null;
         StackItem baseRes = StackItem.Null;
         try
         {
             baseRes = baseEngine.Execute((Script)baseCall);
         }
-        catch (TestException)
+        catch (TestException ex)
         {
-            baseFaulted = true;
+            baseFault = ex.GetBaseException().GetType();
         }
 
         TestEngine irEngine = new(true);
@@ -448,44 +448,44 @@ public partial class UnitTest_NeoIr
         List<(string EventName, StackItem State)> irNotifs = [];
         irEngine.OnRuntimeNotify += (_, eventName, state) => irNotifs.Add((eventName, CloneTestItem(state)));
         byte[] irCall = BuildContractCallScript(irDeployed.Hash, methodName, args);
-        bool irFaulted = false;
+        Type? irFault = null;
         StackItem irRes = StackItem.Null;
         try
         {
             irRes = irEngine.Execute((Script)irCall);
         }
-        catch (TestException)
+        catch (TestException ex)
         {
-            irFaulted = true;
+            irFault = ex.GetBaseException().GetType();
         }
 
-        Assert.AreEqual(baseFaulted, irFaulted, $"VMState fault mismatch on {baseManifest.Name}.{methodName}");
-        if (!baseFaulted)
-        {
+        Assert.AreEqual(baseFault, irFault, $"Fault category mismatch on {baseManifest.Name}.{methodName}");
+        if (baseFault is null)
             Assert.IsTrue(
                 DeepStackItemsEqual(baseRes, irRes),
                 $"Result mismatch on {baseManifest.Name}.{methodName}: base={DescribeItem(baseRes)}, ir={DescribeItem(irRes)}");
-            Assert.AreEqual(baseNotifs.Count, irNotifs.Count, $"Notification count mismatch on {baseManifest.Name}.{methodName}");
-            for (int n = 0; n < baseNotifs.Count; n++)
-            {
-                Assert.AreEqual(baseNotifs[n].EventName, irNotifs[n].EventName);
-                Assert.IsTrue(DeepStackItemsEqual(baseNotifs[n].State, irNotifs[n].State));
-            }
 
-            var baseStorage = baseEngine.Storage.Snapshot
-                .Find(StorageKey.CreateSearchPrefix(baseDeployed.Id, ReadOnlySpan<byte>.Empty))
-                .OrderBy(static kv => Convert.ToHexString(kv.Key.Key.Span), StringComparer.Ordinal)
-                .ToArray();
-            var irStorage = irEngine.Storage.Snapshot
-                .Find(StorageKey.CreateSearchPrefix(irDeployed.Id, ReadOnlySpan<byte>.Empty))
-                .OrderBy(static kv => Convert.ToHexString(kv.Key.Key.Span), StringComparer.Ordinal)
-                .ToArray();
-            Assert.AreEqual(baseStorage.Length, irStorage.Length, $"Storage entry count mismatch on {baseManifest.Name}.{methodName}");
-            for (int s = 0; s < baseStorage.Length; s++)
-            {
-                Assert.IsTrue(baseStorage[s].Key.Key.Span.SequenceEqual(irStorage[s].Key.Key.Span));
-                Assert.IsTrue(baseStorage[s].Value.Value.Span.SequenceEqual(irStorage[s].Value.Value.Span));
-            }
+        // Failed calls can also differ in notifications or committed storage.
+        Assert.AreEqual(baseNotifs.Count, irNotifs.Count, $"Notification count mismatch on {baseManifest.Name}.{methodName}");
+        for (int n = 0; n < baseNotifs.Count; n++)
+        {
+            Assert.AreEqual(baseNotifs[n].EventName, irNotifs[n].EventName);
+            Assert.IsTrue(DeepStackItemsEqual(baseNotifs[n].State, irNotifs[n].State));
+        }
+
+        var baseStorage = baseEngine.Storage.Snapshot
+            .Find(StorageKey.CreateSearchPrefix(baseDeployed.Id, ReadOnlySpan<byte>.Empty))
+            .OrderBy(static kv => Convert.ToHexString(kv.Key.Key.Span), StringComparer.Ordinal)
+            .ToArray();
+        var irStorage = irEngine.Storage.Snapshot
+            .Find(StorageKey.CreateSearchPrefix(irDeployed.Id, ReadOnlySpan<byte>.Empty))
+            .OrderBy(static kv => Convert.ToHexString(kv.Key.Key.Span), StringComparer.Ordinal)
+            .ToArray();
+        Assert.AreEqual(baseStorage.Length, irStorage.Length, $"Storage entry count mismatch on {baseManifest.Name}.{methodName}");
+        for (int s = 0; s < baseStorage.Length; s++)
+        {
+            Assert.IsTrue(baseStorage[s].Key.Key.Span.SequenceEqual(irStorage[s].Key.Key.Span));
+            Assert.IsTrue(baseStorage[s].Value.Value.Span.SequenceEqual(irStorage[s].Value.Value.Span));
         }
     }
 

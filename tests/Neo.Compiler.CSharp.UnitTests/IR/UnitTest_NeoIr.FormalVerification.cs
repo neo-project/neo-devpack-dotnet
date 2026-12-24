@@ -195,7 +195,7 @@ public partial class UnitTest_NeoIr
 
             foreach (StackItem item in adversarialItems)
             {
-                AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"Unary {op}");
+                using var result = AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"Unary {op}");
             }
         }
 
@@ -214,7 +214,7 @@ public partial class UnitTest_NeoIr
 
                 foreach (StackItem item in adversarialItems)
                 {
-                    AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"{op} {targetType}");
+                    using var result = AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"{op} {targetType}");
                 }
             }
         }
@@ -245,7 +245,7 @@ public partial class UnitTest_NeoIr
             {
                 foreach (StackItem b in compactPairs)
                 {
-                    AssertScriptsEquivalent(
+                    using var result = AssertScriptsEquivalent(
                         rawScript,
                         optScript,
                         [CloneTestItem(a), CloneTestItem(b)],
@@ -347,7 +347,7 @@ public partial class UnitTest_NeoIr
 
                 foreach (StackItem item in items)
                 {
-                    AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"SizeNarrow {jmp} k={k}");
+                    using var result = AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"SizeNarrow {jmp} k={k}");
                 }
             }
         }
@@ -365,7 +365,7 @@ public partial class UnitTest_NeoIr
 
             foreach (StackItem item in items)
             {
-                AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"TypeNarrow {checkType}");
+                using var result = AssertScriptsEquivalent(rawScript, optScript, [CloneTestItem(item)], [CloneTestItem(item)], $"TypeNarrow {checkType}");
             }
         }
 
@@ -834,21 +834,37 @@ public partial class UnitTest_NeoIr
         ];
     }
 
-    internal static StackItem CloneTestItem(StackItem item) => item switch
+    internal static StackItem CloneTestItem(StackItem item)
     {
-        VMBuffer buf => new VMBuffer(buf.InnerBuffer.Span),
-        Struct st => new Struct(st.Select(CloneTestItem)),
-        VMArray arr => new VMArray(arr.Select(CloneTestItem)),
-        Map m => CloneMap(m),
-        _ => item,
-    };
+        // VM DeepCopy turns a Buffer into a ByteString. Preserve the runtime type
+        // and shared references, including cycles, for differential execution.
+        Dictionary<StackItem, StackItem> copies = new(ReferenceEqualityComparer.Instance);
+        return Copy(item);
 
-    private static Map CloneMap(Map src)
-    {
-        Map copy = new();
-        foreach (var kv in src)
-            copy[kv.Key] = CloneTestItem(kv.Value);
-        return copy;
+        StackItem Copy(StackItem value)
+        {
+            if (copies.TryGetValue(value, out var existing))
+                return existing;
+            if (value is VMBuffer buffer)
+                return copies[value] = new VMBuffer(buffer.InnerBuffer.Span);
+            if (value is VMArray array)
+            {
+                VMArray result = value is Struct ? new Struct() : new VMArray();
+                copies.Add(value, result);
+                foreach (var child in array)
+                    result.Add(Copy(child));
+                return result;
+            }
+            if (value is Map map)
+            {
+                Map result = new();
+                copies.Add(value, result);
+                foreach (var pair in map)
+                    result[pair.Key] = Copy(pair.Value);
+                return result;
+            }
+            return value;
+        }
     }
 
     private static void AssertAbstractValueSound(IrStackValue absVal, StackItem actual, string context)
