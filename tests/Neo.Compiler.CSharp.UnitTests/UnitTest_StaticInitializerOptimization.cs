@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
 using System;
 using System.ComponentModel;
+using System.Linq;
 using System.Numerics;
 
 namespace Neo.Compiler.CSharp.UnitTests;
@@ -503,6 +504,86 @@ public class UnitTest_StaticInitializerOptimization
         var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
         // 42 (s_fromVirtProp) + 100 (poly) + 7 (setterDep) + 11 (structDep) + 13 (modDep) = 173
         Assert.AreEqual(new BigInteger(173), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void StaticInitializerSkipsBaseConstructorVTables(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+
+            public abstract class Animal
+            {
+                public abstract int Legs();
+                public virtual int Eyes() => 2;
+            }
+
+            public abstract class Mammal : Animal
+            {
+                public override int Legs() => 4;
+                public virtual int Fur() => 1;
+            }
+
+            public class Dog : Mammal
+            {
+                public override int Eyes() => 3;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static readonly Dog D = new Dog();
+                public static int Get() => D.Legs() + D.Eyes();
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var contract = new TestEngine(true).Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(7), contract.Get());
+        CollectionAssert.AreEqual(new[] { "Dog" }, context.VTables.Select(table => table.Item2.Name).ToArray());
+    }
+
+    [TestMethod]
+    public void StaticConstructorRegistersPreviouslyScannedBaseTypeWhenCreated()
+    {
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+
+            public class Base
+            {
+                public virtual int Value() => 1;
+            }
+
+            public class Derived : Base
+            {
+                public Derived() : base() { }
+                public override int Value() => 2;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static readonly Base First = new Derived();
+                private static readonly int Result;
+
+                static Contract()
+                {
+                    Base second = new();
+                    Result = First.Value() * 10 + second.Value();
+                }
+
+                public static int Get() => Result;
+            }
+            """);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var contract = new TestEngine(true).Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(21), contract.Get());
+        CollectionAssert.AreEquivalent(new[] { "Base", "Derived" }, context.VTables.Select(table => table.Item2.Name).ToArray());
     }
 
     [TestMethod]

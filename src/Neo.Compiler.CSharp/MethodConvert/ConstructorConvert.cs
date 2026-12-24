@@ -273,6 +273,18 @@ internal partial class MethodConvert
             }
         }
 
+        void RegisterCreatedTypeVTable(INamedTypeSymbol type)
+        {
+            if (type.IsRecord || type.DeclaringSyntaxReferences.IsEmpty || ContainsTypeParameters(type) ||
+                !type.GetAllMembers().OfType<IMethodSymbol>().Any(p => !p.IsStatic && p.IsVirtualMethod()))
+                return;
+
+            int slotsBefore = _context.StaticFieldCount;
+            _context.AddVTable(type);
+            if (_context.StaticFieldCount != slotsBefore)
+                initializedAny = true;
+        }
+
         void ScanDependencies(
             SyntaxNode syntax,
             IAssemblySymbol assembly,
@@ -314,6 +326,9 @@ internal partial class MethodConvert
                             break;
                         }
                     case IMethodSymbol method:
+                        // A base constructor runs on the same instance and needs no separate table.
+                        if ((recordReadFields || registerVTables) && node is BaseObjectCreationExpressionSyntax)
+                            RegisterCreatedTypeVTable(method.ContainingType);
                         ScanMethodAndOverrides(method, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                         break;
                 }
@@ -574,6 +589,9 @@ internal partial class MethodConvert
                 if (attribute.AttributeClass?.IsSubclassOf("ModifierAttribute") != true)
                     continue;
                 InitializeClass(attribute.AttributeClass);
+                // ConvertModifier creates an instance without an object creation expression.
+                if (wantVTables)
+                    RegisterCreatedTypeVTable(attribute.AttributeClass);
                 ScanMember(attribute.AttributeConstructor, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                 foreach (IMethodSymbol modMethod in attribute.AttributeClass.GetAllMembers().OfType<IMethodSymbol>())
                 {
@@ -605,16 +623,6 @@ internal partial class MethodConvert
 
             if (!isConstructor || method.ContainingType.DeclaringSyntaxReferences.IsEmpty || ContainsTypeParameters(method.ContainingType))
                 return;
-
-            if ((recordReadFields || registerVTables) &&
-                !method.ContainingType.IsRecord &&
-                method.ContainingType.GetAllMembers().Where(p => !p.IsStatic).OfType<IMethodSymbol>().Any(p => p.IsVirtualMethod()))
-            {
-                int vtableCountBefore = _context.VTables.Count();
-                _context.AddVTable(method.ContainingType);
-                if (_context.VTables.Count() != vtableCountBefore)
-                    initializedAny = true;
-            }
 
             // Object creation emits instance field and auto-property initializers outside the
             // constructor body. They can also read a static field before it is initialized.
