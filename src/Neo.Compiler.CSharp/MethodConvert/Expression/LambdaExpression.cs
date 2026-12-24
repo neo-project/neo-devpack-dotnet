@@ -270,6 +270,7 @@ internal partial class MethodConvert
     {
         private readonly HashSet<IMethodSymbol> _visitedMethods = new(SymbolEqualityComparer.Default);
         private readonly HashSet<(SyntaxTree, int, int, bool)> _visitedDelegates = new();
+        private readonly HashSet<SyntaxNode> _reachedCalls = new();
         // All captured lambdas in the same immutable compilation share the source index.
         private static readonly ConditionalWeakTable<Compilation, Dictionary<ISymbol, List<SyntaxNode?>>> DelegateSources = new();
 
@@ -282,10 +283,19 @@ internal partial class MethodConvert
                 if (CanCallFromInitializers(current.ContainingType))
                     return true;
 
-                // Synthesized default constructors have no syntax for the implicit base() call.
-                if (current.IsImplicitlyDeclared && current.Parameters.IsEmpty && current.ContainingType.TypeKind == TypeKind.Class)
+                // A primary constructor is declared on the type. Only its base clause runs here.
+                var declaration = current.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as TypeDeclarationSyntax;
+                if (current.ContainingType.TypeKind == TypeKind.Class && (current.IsImplicitlyDeclared || declaration is not null))
+                {
+                    if (declaration?.BaseList?.Types.OfType<PrimaryConstructorBaseTypeSyntax>().FirstOrDefault() is { } initializer)
+                    {
+                        var model = compilation.GetSemanticModel(initializer.SyntaxTree);
+                        return CanReachTarget(model.GetSymbolInfo(initializer).Symbol as IMethodSymbol) ||
+                            initializer.ArgumentList.Arguments.Any(argument => CanCallMethodInSyntax(argument.Expression));
+                    }
                     return CanReachTarget(current.ContainingType.BaseType?.InstanceConstructors
                         .FirstOrDefault(ctor => ctor.Parameters.IsEmpty));
+                }
             }
             return current.DeclaringSyntaxReferences.Any(reference => CanCallMethodInSyntax(reference.GetSyntax()));
         }
@@ -325,6 +335,8 @@ internal partial class MethodConvert
 
         private bool CanCallFrom(IOperation operation)
         {
+            if (operation is IInvocationOperation or IObjectCreationOperation or IPropertyReferenceOperation)
+                _reachedCalls.Add(operation.Syntax);
             // Walk executable operations so implicit calls (including conversions) are visible.
             // Nested bodies run only when the corresponding function is invoked.
             switch (operation)
@@ -372,7 +384,7 @@ internal partial class MethodConvert
             if (callee is null)
                 return false;
             callee = (callee.ReducedFrom ?? callee).OriginalDefinition;
-            return GetDispatchTargets(compilation, callee).Any(possibleCallee =>
+            return GetRecursiveDispatchTargets(compilation, callee).Any(possibleCallee =>
                 SymbolEqualityComparer.Default.Equals(possibleCallee, target.OriginalDefinition) ||
                 SymbolEqualityComparer.Default.Equals(possibleCallee.ContainingAssembly, compilation.Assembly) &&
                 CanCallMethod(possibleCallee));
@@ -404,6 +416,8 @@ internal partial class MethodConvert
             if (!_visitedDelegates.Add((operation.Syntax.SyntaxTree, operation.Syntax.SpanStart, operation.Syntax.Span.Length, unknownIsRecursive)))
                 return false;
 
+            if (operation is IInvocationOperation or IPropertyReferenceOperation)
+                _reachedCalls.Add(operation.Syntax);
             return operation switch
             {
                 IAnonymousFunctionOperation lambda => CanCallFrom(lambda.Body),
@@ -431,7 +445,7 @@ internal partial class MethodConvert
         private bool CanInvokeResult(IMethodSymbol factory, bool unknownIsRecursive)
         {
             bool found = false;
-            foreach (var method in GetDispatchTargets(compilation, factory.OriginalDefinition))
+            foreach (var method in GetRecursiveDispatchTargets(compilation, factory.OriginalDefinition))
             {
                 if (method.IsAbstract)
                     continue;
@@ -463,8 +477,17 @@ internal partial class MethodConvert
             var index = DelegateSources.GetValue(compilation, BuildDelegateSources);
             if (!index.TryGetValue(NormalizeSourceSymbol(symbol), out var sources))
                 return unknownIsRecursive;
+
+            // Prefer reached calls for helpers. For the capturing method itself we
+            // start inside the body, so its possible incoming calls are still needed.
+            bool hasReachedCall = symbol is IParameterSymbol && sources.Any(source =>
+                source?.Parent is ArgumentSyntax { Parent: BaseArgumentListSyntax { Parent: { } call } } &&
+                _reachedCalls.Contains(call));
             foreach (var source in sources)
             {
+                if (hasReachedCall && source?.Parent is ArgumentSyntax { Parent: BaseArgumentListSyntax { Parent: { } call } } &&
+                    !_reachedCalls.Contains(call))
+                    continue;
                 if (source is ArgumentSyntax argument &&
                     compilation.GetSemanticModel(argument.SyntaxTree).GetOperation(argument) is IArgumentOperation { Parameter: { } parameter })
                 {
@@ -504,20 +527,29 @@ internal partial class MethodConvert
                 values.Add(value);
             }
 
-            void AddAssignment(SemanticModel model, ExpressionSyntax left, ExpressionSyntax? right)
+            void AddAssignment(SemanticModel model, SyntaxNode left, SyntaxNode? right)
             {
-                if (left is TupleExpressionSyntax tuple)
+                if (left is DeclarationExpressionSyntax declaration)
+                    AddAssignment(model, declaration.Designation, right);
+                else if (left is SingleVariableDesignationSyntax variable)
+                    Add(model.GetDeclaredSymbol(variable), right);
+                else if (left is ParenthesizedVariableDesignationSyntax or TupleExpressionSyntax)
                 {
+                    var targets = left is ParenthesizedVariableDesignationSyntax designation
+                        ? designation.Variables.Cast<SyntaxNode>()
+                        : ((TupleExpressionSyntax)left).Arguments.Select(argument => argument.Expression);
                     var values = right as TupleExpressionSyntax;
-                    for (int i = 0; i < tuple.Arguments.Count; i++)
+                    int i = 0;
+                    foreach (var target in targets)
                     {
                         // An opaque tuple result is an unknown write to each delegate slot.
                         var value = values is not null && i < values.Arguments.Count ? values.Arguments[i].Expression : null;
-                        AddAssignment(model, tuple.Arguments[i].Expression, value);
+                        AddAssignment(model, target, value);
+                        i++;
                     }
                 }
-                else
-                    Add(model.GetSymbolInfo(left).Symbol, right);
+                else if (left is ExpressionSyntax expression)
+                    Add(model.GetSymbolInfo(expression).Symbol, right);
             }
 
             foreach (var tree in compilation.SyntaxTrees)
@@ -543,7 +575,7 @@ internal partial class MethodConvert
                             if (parameter.RefKind != RefKind.Out)
                                 Add(parameter, argument.Expression);
                             if (parameter.RefKind is RefKind.Ref or RefKind.Out)
-                                Add(model.GetSymbolInfo(argument.Expression).Symbol, argument);
+                                AddAssignment(model, argument.Expression, argument);
                             break;
                         case ReturnStatementSyntax { Expression: { } value }:
                             Add(model.GetEnclosingSymbol(node.SpanStart), value);
@@ -559,7 +591,7 @@ internal partial class MethodConvert
         }
     }
 
-    private static IEnumerable<IMethodSymbol> GetDispatchTargets(Compilation compilation, IMethodSymbol callee)
+    private static IEnumerable<IMethodSymbol> GetRecursiveDispatchTargets(Compilation compilation, IMethodSymbol callee)
     {
         yield return callee;
         if (callee.ContainingType.TypeKind == TypeKind.Interface)

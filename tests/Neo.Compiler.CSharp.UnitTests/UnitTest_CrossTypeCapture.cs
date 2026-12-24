@@ -261,6 +261,7 @@ public class UnitTest_CrossTypeCapture
         (string members, string setup, string invocation)[] cases =
         [
             ("", "Func<int, int> next = Run;", "next(n - 1)"),
+            ("private static int Apply(Func<int, int> f, int x) => f(x);", "Apply(v => v, n);", "Apply(Run, n - 1)"),
             ("private static void Set(out Func<int, int> f) => f = Run;", "Func<int, int> next = v => v; Set(out next);", "next(n - 1)"),
             ("private static void Set(ref Func<int, int> f) => f = Run;", "Func<int, int> next = v => v; Set(ref next);", "next(n - 1)"),
             ("private static Func<int, int> Next = v => v; private static void Set(out Func<int, int> f) => f = Run;", "Set(out Next);", "Next(n - 1)"),
@@ -465,6 +466,89 @@ public class UnitTest_CrossTypeCapture
             }
             """;
         AssertReportsCapture(source, CompilationOptions.OptimizationType.All);
+    }
+
+    [TestMethod]
+    [DataRow("Set(out var next);")]
+    [DataRow("Set(out Func<int, int> next);")]
+    [DataRow("(var next, _) = ((Func<int, int>)Run, 0);")]
+    [DataRow("var (next, _) = ((Func<int, int>)Run, 0);")]
+    [DataRow("var (_, (next, _)) = (0, ((Func<int, int>)Run, 1));")]
+    public void DelegateDeclarationWritesReportCapture(string statement)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static void Set(out Func<int, int> f) => f = Run;
+
+                public static int Run(int n)
+                {
+                    Func<int> read = () => n;
+                    {{statement}}
+                    if (n < 0) next = v => v;
+                    return n == 0 ? read() : next(n - 1) + read();
+                }
+            }
+            """;
+        AssertReportsCapture(source, CompilationOptions.OptimizationType.All);
+    }
+
+    [TestMethod]
+    [DataRow("class Base { protected Base() { Contract.Run(0); } } class Derived() : Base", "new Derived()")]
+    [DataRow("class Base(int x) { } class Derived(int x) : Base(Contract.Run(x))", "new Derived(n - 1)")]
+    [DataRow("class Base { protected Base(int x) { Contract.Run(x); } } class Derived(int x) : Base(x)", "new Derived(n - 1)")]
+    public void PrimaryConstructorRecursionReportsCapture(string types, string creation)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            {{types}} { }
+            public class Contract : SmartContract
+            {
+                public static int Run(int n)
+                {
+                    Func<int> read = () => n;
+                    if (n > 0) _ = {{creation}};
+                    return read();
+                }
+            }
+            """;
+        AssertReportsCapture(source, CompilationOptions.OptimizationType.All);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnrelatedDelegateArgumentsDoNotReportRecursion(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int Identity(int n) => n;
+                private static int Apply(Func<int, int> f, int n) => f(n);
+                public static int Other(int n) => Apply(Run, n);
+
+                public static int Run(int n)
+                {
+                    Func<int> read = () => n;
+                    return Apply(Identity, n) + read();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var contract = new TestEngine(true).Deploy<RecursiveContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(6, contract.Run(3));
     }
 
     private static void AssertReportsCapture(string source, CompilationOptions.OptimizationType optimization)
