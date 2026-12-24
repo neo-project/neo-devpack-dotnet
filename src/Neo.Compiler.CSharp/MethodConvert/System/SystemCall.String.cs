@@ -101,6 +101,12 @@ internal partial class MethodConvert
         using var tempScope = PreserveAnonymousVariables();
         byte charSlot = AddAnonymousVariable();
         byte countSlot = AddAnonymousVariable();
+
+        // Named arguments may be reordered, but C# still evaluates them in source order.
+        bool countFirst = countExpression.SpanStart < charExpression.SpanStart;
+        if (countFirst)
+            EvaluateCount();
+
         if (charConstant.HasValue && charConstant.Value is char character)
         {
             Push(NormalizeCharForUtf8(character).ToString());
@@ -112,8 +118,8 @@ internal partial class MethodConvert
         }
         StLoc(charSlot);
 
-        ConvertExpression(model, countExpression);
-        StLoc(countSlot);
+        if (!countFirst)
+            EvaluateCount();
 
         JumpTarget validCountTarget = new();
         LdLoc(countSlot);
@@ -138,6 +144,12 @@ internal partial class MethodConvert
 
         endTarget.Instruction = Nop();
         ChangeType(StackItemType.ByteString);
+
+        void EvaluateCount()
+        {
+            ConvertExpression(model, countExpression);
+            StLoc(countSlot);
+        }
     }
 
     private static void HandleStringPickItem(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression,
