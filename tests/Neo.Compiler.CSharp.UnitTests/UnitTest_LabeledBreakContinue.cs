@@ -130,6 +130,51 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual(new BigInteger(1134), contract.Run(false));
         }
 
+        [TestMethod]
+        public void Test_LabeledJumpsExitTwoTryBlocksInOrder()
+        {
+            const string source = """
+                using Neo.SmartContract.Framework;
+
+                public class JumpCases : SmartContract
+                {
+                    public static int Run(bool useLabel)
+                    {
+                        int result = 0;
+                    outer:
+                        for (int i = 0; i < 3; i++)
+                        {
+                            for (int j = 0; j < 2; j++)
+                            {
+                                try
+                                {
+                                    try
+                                    {
+                                        if (i == 0)
+                                        {
+                                            if (useLabel) continue outer;
+                                            continue;
+                                        }
+                                        if (useLabel) break outer;
+                                        break;
+                                    }
+                                    finally { result = result * 10 + 1; }
+                                }
+                                finally { result = result * 10 + 2; }
+                            }
+                        }
+                        return result;
+                    }
+                }
+                """;
+            var context = TestHelper.CompileSingleContract(source);
+            Assert.IsTrue(context.Success, string.Join(System.Environment.NewLine, context.Diagnostics));
+            var contract = new TestEngine(true).Deploy<JumpCasesContract>(context.CreateExecutable(), context.CreateManifest());
+
+            Assert.AreEqual(new BigInteger(1212), contract.Run(true));
+            Assert.AreEqual(new BigInteger(12121212), contract.Run(false));
+        }
+
         public abstract class JumpCasesContract(SmartContractInitialize initialize) : SmartContract.Testing.SmartContract(initialize)
         {
             [DisplayName("run")]

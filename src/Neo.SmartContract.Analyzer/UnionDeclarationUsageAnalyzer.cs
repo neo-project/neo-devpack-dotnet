@@ -9,12 +9,13 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Neo.SmartContract.Analyzer;
 
@@ -41,34 +42,17 @@ public sealed class UnionDeclarationUsageAnalyzer : DiagnosticAnalyzer
     {
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
-        context.RegisterSyntaxNodeAction(AnalyzeUnionDeclaration, SyntaxKind.UnionDeclaration);
-    }
-
-    // Roslyn 5.9 delivers UnionDeclarationSyntax nodes to syntax actions twice because the
-    // experimental kind participates in both the member-declaration and type-declaration
-    // walks. Track reported nodes weakly so each union is reported exactly once.
-    private static readonly ConditionalWeakTable<SyntaxNode, object> ReportedNodes = new();
-
-    private static void AnalyzeUnionDeclaration(SyntaxNodeAnalysisContext context)
-    {
-        var union = (UnionDeclarationSyntax)context.Node;
-        // ConditionalWeakTable (netstandard2.0) has no TryAdd; Add throws when the key exists.
-        if (ReportedNodes.TryGetValue(union, out _))
-            return;
-        try
+        context.RegisterCompilationStartAction(static startContext =>
         {
-            ReportedNodes.Add(union, Boxed.True);
-        }
-        catch (System.ArgumentException)
-        {
-            return;
-        }
-        context.ReportDiagnostic(Diagnostic.Create(Rule, union.GetLocation(), union.Identifier.ValueText));
-    }
-
-    private static class Boxed
-    {
-        internal static readonly object True = new();
+            // Roslyn 5.9 can visit a union twice. The same tree can also belong to later compilations.
+            var reported = new ConcurrentDictionary<(SyntaxTree Tree, TextSpan Span), byte>();
+            startContext.RegisterSyntaxNodeAction(syntaxContext =>
+            {
+                var union = (UnionDeclarationSyntax)syntaxContext.Node;
+                if (reported.TryAdd((union.SyntaxTree, union.Span), 0))
+                    syntaxContext.ReportDiagnostic(Diagnostic.Create(Rule, union.GetLocation(), union.Identifier.ValueText));
+            }, SyntaxKind.UnionDeclaration);
+        });
     }
 }
 #pragma warning restore RSEXPERIMENTAL006

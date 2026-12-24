@@ -13,6 +13,7 @@ using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Testing;
+using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Testing;
 using Microsoft.CodeAnalysis.Testing.Verifiers;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -47,6 +48,27 @@ public class UnionDeclarationUsageAnalyzerUnitTests
             .WithArguments("Pet");
 
         await VerifyPreviewAnalyzerAsync(test, expected);
+    }
+
+    [TestMethod]
+    public async Task ReusedSyntaxTree_ShouldReportOncePerCompilation()
+    {
+        var options = new CSharpParseOptions(LanguageVersion.Preview);
+        var tree = CSharpSyntaxTree.ParseText("class Cat { } class Dog { } union Pet(Cat, Dog);", options);
+        var compilation = CSharpCompilation.Create("Pets", [tree],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var updated = compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText("class Unrelated { }", options));
+
+        foreach (var current in new[] { compilation, updated })
+        {
+            var diagnostics = await current.WithAnalyzers([new UnionDeclarationUsageAnalyzer()])
+                .GetAnalyzerDiagnosticsAsync();
+
+            Assert.AreEqual(1, diagnostics.Length);
+            Assert.AreEqual(UnionDeclarationUsageAnalyzer.DiagnosticId, diagnostics[0].Id);
+            Assert.AreSame(tree, diagnostics[0].Location.SourceTree);
+        }
     }
 
     [TestMethod]

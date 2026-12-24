@@ -13,5 +13,8 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_ContinueOuterThroughTryFinally#1": 276656,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledAndUnlabeledJumpsUnwindOnlyExitedTryBlocks#1": 1000100610,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledAndUnlabeledJumpsUnwindOnlyExitedTryBlocks#2": 275100,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledAndUnlabeledJumpsUnwindOnlyExitedTryBlocks#3": 281152
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledAndUnlabeledJumpsUnwindOnlyExitedTryBlocks#3": 281152,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledJumpsExitTwoTryBlocksInOrder#1": 1000100610,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledJumpsExitTwoTryBlocksInOrder#2": 276587,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_LabeledBreakContinue.Test_LabeledJumpsExitTwoTryBlocksInOrder#3": 283731
 }
