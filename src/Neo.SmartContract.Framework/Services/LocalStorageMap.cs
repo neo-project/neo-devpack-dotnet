@@ -99,6 +99,43 @@ namespace Neo.SmartContract.Framework.Services
         [OpCode(OpCode.PACK)]
         public extern LocalStorageMap(ByteString prefix);
 
+        /// <summary>Gets the value stored at the exact prefix, or null if absent.</summary>
+        [CallingConvention(CallingConvention.Cdecl)]
+        [OpCode(OpCode.PUSH0)]
+        [OpCode(OpCode.PICKITEM)]
+        [Syscall("System.Storage.Local.Get")]
+        public extern ByteString? Get();
+
+        /// <summary>Reads the exact prefix as a Boolean, returning false if absent.</summary>
+        [CallingConvention(CallingConvention.Cdecl)]
+        [OpCode(OpCode.PUSH0)]
+        [OpCode(OpCode.PICKITEM)]
+        [Syscall("System.Storage.Local.Get")]
+        [OpCode(OpCode.NOT)]
+        [OpCode(OpCode.NOT)]
+        public extern bool GetBoolean();
+
+        /// <summary>Stores a value using the exact prefix as the key.</summary>
+        [CallingConvention(CallingConvention.Cdecl)]
+        [OpCode(OpCode.PUSH0)]
+        [OpCode(OpCode.PICKITEM)]
+        [Syscall("System.Storage.Local.Put")]
+        public extern void Put(ByteString value);
+
+        /// <summary>Stores a Boolean using the exact prefix as the key.</summary>
+        [CallingConvention(CallingConvention.Cdecl)]
+        [OpCode(OpCode.PUSH0)]
+        [OpCode(OpCode.PICKITEM)]
+        [Syscall("System.Storage.Local.Put")]
+        public extern void Put(bool value);
+
+        /// <summary>Deletes only the exact prefix entry, preserving all keys with a suffix.</summary>
+        [CallingConvention(CallingConvention.Cdecl)]
+        [OpCode(OpCode.PUSH0)]
+        [OpCode(OpCode.PICKITEM)]
+        [Syscall("System.Storage.Local.Delete")]
+        public extern void Delete();
+
         /// <summary>
         /// Gets the value associated with the specified key, null if the key is not found.
         /// </summary>
