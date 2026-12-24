@@ -93,6 +93,7 @@ namespace Neo.Compiler
         private readonly Dictionary<(MethodConvert Method, int Signature), MethodConvert> _byRefAliasMethods = new();
         private readonly System.Collections.Generic.List<IReadOnlyDictionary<byte, byte>> _byRefAliasSignatures = new();
         private readonly System.Collections.Generic.List<MethodToken> _methodTokens = new();
+        private MethodToken[]? _classicDynamicCallTokens;
         private readonly Dictionary<IFieldSymbol, byte> _staticFields = new(SymbolEqualityComparer.Default);
         private readonly System.Collections.Generic.List<byte> _anonymousStaticFields = new();
         private readonly Dictionary<ITypeSymbol, byte> _vtables = new(SymbolEqualityComparer.Default);
@@ -160,7 +161,17 @@ namespace Neo.Compiler
             int funcsBefore = irModule.Functions.Count;
             (IR.IrModule optimized, IR.IrOptimizationReport report) = irModule.Optimize(maxIterations, enableInlining: !Options.NoInline);
             if (report.HasChanges)
+            {
+                // Preserve only the permissions that the same post-NEF pipeline would
+                // have inferred before NeoIR removed tokens used by dynamic calls.
+                if (tokensBefore > 0 && Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Experimental)
+                    && GetInstructions().Any(IsSystemContractCall))
+                {
+                    _classicDynamicCallTokens ??= Neo.Optimizer.Optimizer.Optimize(
+                        CreateExecutable(), CreateManifest(), optimizationType: Options.Optimize).Item1.Tokens;
+                }
                 IR.IrLowerer.ApplyToContext(this, optimized);
+            }
 
             IR.IrOptimizationReport measuredReport = report with
             {
@@ -616,13 +627,18 @@ namespace Neo.Compiler
                 {
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
                     (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: Options.Optimize);
-                    // Only permissions inferred from CALLT tokens should follow the optimized script.
-                    // Permissions declared by the contract remain in effect independently of its calls.
                     PermissionBuilder permissions = new();
                     foreach (var (contract, methods) in _declaredPermissions)
                         permissions.Add(contract, methods);
                     foreach (MethodToken token in nef.Tokens)
                         permissions.Add(token.Hash.ToString(), token.Method);
+                    if (_classicDynamicCallTokens is not null && Neo.Optimizer.DumpNef.EnumerateInstructions(nef.Script)
+                        .Any(static item => item.instruction.OpCode == VM.OpCode.SYSCALL &&
+                            item.instruction.TokenU32 == ApplicationEngine.System_Contract_Call.Hash))
+                    {
+                        foreach (MethodToken token in _classicDynamicCallTokens)
+                            permissions.Add(token.Hash.ToString(), token.Method);
+                    }
                     JObject manifestJson = manifest.ToJson();
                     manifestJson["permissions"] = permissions.ToJson();
                     manifest.Permissions = ContractManifest.Parse(manifestJson.ToString(false)).Permissions;
@@ -638,7 +654,7 @@ namespace Neo.Compiler
             }
 
             // Define the optimization type inside the manifest
-            CompilationOptions.OptimizationType effectiveOptimize = Options.IsNeoIrOptimizationEnabled
+            CompilationOptions.OptimizationType effectiveOptimize = LastIrOptimizationReport is not null
                 ? (Options.Optimize | CompilationOptions.OptimizationType.NeoIr)
                 : Options.Optimize;
             if (effectiveOptimize != CompilationOptions.OptimizationType.None)

@@ -32,6 +32,25 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
+    public void Test_VerifierRejectsJumpBetweenFinallyHandlers()
+    {
+        IrBasicBlock outer = new(0, 0, 0, [new(0, 0, OpCode.TRY, secondaryBranchTargetOffset: 9)], isEntryBlock: true);
+        IrBasicBlock inner = new(1, 3, 3, [new(1, 3, OpCode.TRY, secondaryBranchTargetOffset: 7)]);
+        IrBasicBlock body = new(2, 6, 6, [new(2, 6, OpCode.ABORT)]);
+        IrBasicBlock innerFinally = new(3, 7, 7, [new(3, 7, OpCode.JMP, branchTargetOffset: 9)]);
+        IrBasicBlock outerFinally = new(4, 9, 9, [new(4, 9, OpCode.ENDFINALLY)]);
+        outer.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        outer.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.TryFinally));
+        inner.AddEdge(new IrControlFlowEdge(2, IrEdgeKind.FallThrough));
+        inner.AddEdge(new IrControlFlowEdge(3, IrEdgeKind.TryFinally));
+        innerFinally.AddEdge(new IrControlFlowEdge(4, IrEdgeKind.UnconditionalBranch));
+        IrFunction fn = new("CrossHandlerJump", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void,
+            [outer, inner, body, innerFinally, outerFinally]);
+
+        Assert.IsTrue(IrStackVerifier.Verify(fn).Any(d => d.Message.Contains("cannot jump or fall into finally", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
     public void Test_VerifierThrowingFinally()
     {
         // TRY (no catch, finally=bb2); bb1: ENDTRY -> bb3; bb2 (finally): PUSH1; THROW; bb3 (unreachable): RET (missing return value if reachable!)

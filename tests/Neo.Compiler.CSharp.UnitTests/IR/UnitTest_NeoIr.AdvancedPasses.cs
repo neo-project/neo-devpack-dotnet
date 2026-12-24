@@ -31,6 +31,55 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 
 public partial class UnitTest_NeoIr
 {
+    public abstract class SeededDelegateProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("get")]
+        public abstract BigInteger? Get();
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void SeededDelegateReturnsToSecondCall(CompilationOptions.OptimizationType optimization, bool noInline)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Probe : SmartContract
+            {
+                private static int Value() => 7;
+
+                private static int Apply(Func<int> fn, int x)
+                {
+                    if (fn() > 0) return x;
+                    throw new Exception();
+                }
+
+                public static int Get() => Apply(Value, 2) + Apply(Value, 3);
+            }
+            """;
+        foreach (bool useNeoIr in new[] { false, true })
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = optimization;
+            options.UseNeoIr = useNeoIr;
+            options.NoInline = noInline;
+
+            var context = TestHelper.CompileSingleContract(source, options);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            Assert.IsFalse(context.LastIrOptimizationReport?.RolledBackOnVerificationFailure ?? false);
+            var (nef, manifest, _) = context.CreateResults();
+            var deployed = new TestEngine(true).Deploy<SeededDelegateProxy>(nef, manifest);
+            Assert.AreEqual(new BigInteger(5), deployed.Get());
+        }
+    }
+
     [TestMethod]
     public void Test_LeafInlining()
     {

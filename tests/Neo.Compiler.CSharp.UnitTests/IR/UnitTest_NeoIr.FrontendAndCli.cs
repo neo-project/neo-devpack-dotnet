@@ -475,6 +475,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
+    [DoNotParallelize]
     public void Test_ExplicitOptionOverridesEnv()
     {
         const string Source = """
@@ -502,13 +503,25 @@ public partial class UnitTest_NeoIr
 
             CompilationContext ctxOff = TestHelper.CompileSingleContract(Source, optOff);
             Assert.IsTrue(ctxOff.Success, string.Join(Environment.NewLine, ctxOff.Diagnostics));
-            string optTag = ctxOff.CreateManifest().Extra?["nef"]?["optimization"]?.AsString() ?? string.Empty;
+            string optTag = ctxOff.CreateResults().manifest.Extra?["nef"]?["optimization"]?.AsString() ?? string.Empty;
             Assert.IsFalse(optTag.Contains("NeoIr", StringComparison.Ordinal),
                 $"Explicit OptimizeIr=false must not emit NeoIr optimization tag (got '{optTag}').");
 
             CompilationOptions useOff = new() { UseNeoIr = false };
             Assert.IsFalse(useOff.IsNeoIrOptimizationEnabled);
             Assert.IsFalse(useOff.IsNeoIrVerificationEnabled);
+
+            var enabled = TestHelper.CompileSingleContract(Source, unset);
+            Assert.IsTrue(enabled.Success, string.Join(Environment.NewLine, enabled.Diagnostics));
+            Assert.IsNotNull(enabled.LastIrOptimizationReport);
+            Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, "0");
+            StringAssert.Contains(enabled.CreateResults().manifest.Extra!["nef"]!["optimization"]!.AsString(), "NeoIr");
+
+            var disabled = TestHelper.CompileSingleContract(Source, new CompilationOptions());
+            Assert.IsTrue(disabled.Success, string.Join(Environment.NewLine, disabled.Diagnostics));
+            Assert.IsNull(disabled.LastIrOptimizationReport);
+            Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, "1");
+            Assert.AreEqual("Basic", disabled.CreateResults().manifest.Extra!["nef"]!["optimization"]!.AsString());
         }
         finally
         {

@@ -1730,9 +1730,16 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void Test_DeadCallTPreservesDynamicPermission()
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void Test_DeadCallTPreservesDynamicPermission(CompilationOptions.OptimizationType optimization)
     {
-        const string Source = """
+        // All removes a literal false branch even without NeoIR. Use a condition
+        // that only NeoIR folds, and ensure the unrelated balanceOf stays pruned.
+        bool postOptimize = optimization == CompilationOptions.OptimizationType.All;
+        string condition = postOptimize ? "int i = 3; bool never = i * i < 0;" : "bool never = false;";
+        string unused = postOptimize ? "private static BigInteger Unused(UInt160 from) => NEO.BalanceOf(from);" : "";
+        string contract = $$"""
             using Neo;
             using Neo.SmartContract.Framework;
             using Neo.SmartContract.Framework.Native;
@@ -1741,9 +1748,11 @@ public partial class UnitTest_NeoIr
 
             public class DynamicPermissionContract : SmartContract
             {
+                {{unused}}
+
                 public static bool TransferDynamic(UInt160 from, UInt160 to, BigInteger amount)
                 {
-                    bool never = false;
+                    {{condition}}
                     if (never)
                         return NEO.Transfer(from, to, amount, null);
 
@@ -1753,22 +1762,23 @@ public partial class UnitTest_NeoIr
             """;
 
         CompilationOptions basicOpts = TestHelper.CreateDefaultOptions();
-        basicOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        basicOpts.Optimize = optimization;
         basicOpts.UseNeoIr = false;
-        CompilationContext basicCtx = TestHelper.CompileSingleContract(Source, basicOpts);
+        CompilationContext basicCtx = TestHelper.CompileSingleContract(contract, basicOpts);
         Assert.IsTrue(basicCtx.Success, string.Join(Environment.NewLine, basicCtx.Diagnostics));
         var (basicNef, basicManifest, _) = basicCtx.CreateResults();
 
         CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
-        irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
+        irOpts.Optimize = optimization;
         irOpts.UseNeoIr = true;
-        CompilationContext irCtx = TestHelper.CompileSingleContract(Source, irOpts);
+        CompilationContext irCtx = TestHelper.CompileSingleContract(contract, irOpts);
         Assert.IsTrue(irCtx.Success, string.Join(Environment.NewLine, irCtx.Diagnostics));
         var (irNef, irManifest, _) = irCtx.CreateResults();
 
         // NeoIR eliminates the dead CALLT token, while preserving the inferred contract-wide NEO.transfer permission.
         Assert.AreEqual(1, basicNef.Tokens.Length);
         Assert.AreEqual(0, irNef.Tokens.Length);
+        Assert.IsFalse(irManifest.Permissions.Any(static p => p.Methods.Contains("balanceOf")));
         Assert.AreEqual(
             basicManifest.ToJson()["permissions"]!.ToString(false),
             irManifest.ToJson()["permissions"]!.ToString(false));

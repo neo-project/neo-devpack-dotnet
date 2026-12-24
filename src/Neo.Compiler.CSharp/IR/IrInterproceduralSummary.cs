@@ -249,8 +249,16 @@ internal static class IrInterproceduralSummary
                 Dictionary<IrFunction, IrSlotValue[]> remappedSeedArgs = new(ReferenceEqualityComparer.Instance);
                 foreach (var (oldFn, args) in seedArgs)
                 {
-                    if (remap.TryGetValue(oldFn, out IrFunction? newFn))
-                        remappedSeedArgs[newFn] = args;
+                    if (!remap.TryGetValue(oldFn, out IrFunction? newFn))
+                        continue;
+
+                    // Devirtualized calls must target functions in the cloned module.
+                    for (int i = 0; i < args.Length; i++)
+                    {
+                        if (args[i].PointerTarget is { } target)
+                            args[i] = args[i] with { PointerTarget = remap.GetValueOrDefault(target) };
+                    }
+                    remappedSeedArgs[newFn] = args;
                 }
                 seedArgs = remappedSeedArgs;
             }

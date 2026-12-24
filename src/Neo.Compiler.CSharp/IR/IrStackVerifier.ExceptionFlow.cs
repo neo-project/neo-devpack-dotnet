@@ -130,7 +130,7 @@ public static partial class IrStackVerifier
                 continue;
             }
 
-            DispatchBlockOutgoingEdges(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics);
+            DispatchBlockOutgoingEdges(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics, finallyEntry.Id);
         }
 
         return reachedEndFinally;
@@ -144,7 +144,8 @@ public static partial class IrStackVerifier
         Dictionary<int, bool> finallyCompletesNormally,
         Dictionary<int, StackState> entryStates,
         Queue<int> worklist,
-        List<IrVerificationDiagnostic> diagnostics)
+        List<IrVerificationDiagnostic> diagnostics,
+        int? activeFinallyEntryId = null)
     {
         if (IrOpStackEffect.IsTry(term.OpCode))
         {
@@ -290,8 +291,10 @@ public static partial class IrStackVerifier
             if (edge.Kind == IrEdgeKind.TryFinally)
                 continue;
 
+            // A loop at the start of a finally handler can branch back to its own entry.
+            // PropagateEdge still checks the stack depth and nested scopes at that join.
             if (function.BlocksById.TryGetValue(edge.TargetBlockId, out IrBasicBlock? targetBlock) &&
-                targetBlock.IsFinallyHandlerEntry)
+                targetBlock.IsFinallyHandlerEntry && targetBlock.Id != activeFinallyEntryId)
             {
                 AddDiagnostic(diagnostics, function, block, term,
                     $"Control cannot jump or fall into finally handler bb{edge.TargetBlockId} except via exception/ENDTRY unwinding.");
