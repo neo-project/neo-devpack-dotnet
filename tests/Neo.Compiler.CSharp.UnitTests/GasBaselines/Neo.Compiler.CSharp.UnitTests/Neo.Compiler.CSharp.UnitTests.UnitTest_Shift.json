@@ -6,5 +6,5 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Shift.Test_ShiftLeftCheckedShort#2": 271275,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Shift.Test_ShiftRightChecked#1": 271133,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Shift.Test_ShiftRightUnchecked#1": 271133,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Shift.Test_Shift_BigInteger#1": 271993
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Shift.Test_Shift_BigInteger#1": 271940
 }

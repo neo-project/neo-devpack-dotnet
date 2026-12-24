@@ -44,7 +44,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Function pointers (`function_pointer`)
 
 - **C# 10 Syntax Checklist**  
-  - Global using directives (`global_using`)
   - Extended property patterns (`extended_property_pattern`)
 
 - **C# 11 Syntax Checklist**  

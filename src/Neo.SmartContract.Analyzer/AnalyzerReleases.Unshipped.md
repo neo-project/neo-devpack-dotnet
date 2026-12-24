@@ -13,5 +13,6 @@ NC4027  | Usage        | Error        | Usage        | Warning      | Typed catc
 ### Removed Rules
 
 Rule ID | Category | Severity | Notes
---------|----------|----------|-------------------------------------
+--------|----------|----------|--------------------------------------
+NC4049  | Syntax   | Error    | Global using directives are supported
 NC4051  | Syntax   | Error    | UTF-8 string literals are supported

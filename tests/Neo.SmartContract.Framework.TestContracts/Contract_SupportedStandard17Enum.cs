@@ -13,6 +13,8 @@ using Neo.SmartContract.Framework.Attributes;
 using System.ComponentModel;
 using System.Numerics;
 using Neo.SmartContract.Framework.Interfaces;
+using Neo.SmartContract.Framework.Services;
+using System;
 
 namespace Neo.SmartContract.Framework.UnitTests.TestClasses
 {
@@ -26,11 +28,23 @@ namespace Neo.SmartContract.Framework.UnitTests.TestClasses
     [SupportedStandards(NepStandard.Nep17)]
     public class Contract_SupportedStandard17Enum : Nep17Token, INEP17, INEP27
     {
+        public delegate void PaymentDelegate(UInt160 from, BigInteger amount, string? data);
+
+        [DisplayName("Payment")]
+        public static event PaymentDelegate OnPayment = null!;
+
         public override string Symbol { [Safe] get; } = "EXAMPLE";
         public override byte Decimals { [Safe] get; } = 0;
 
         public void OnNEP17Payment(UInt160 from, BigInteger amount, object? data = null)
         {
+            var payload = (string?)data;
+            OnPayment(from, amount, payload);
+            if (payload == "fault")
+            {
+                Storage.Put("callback", amount);
+                throw new InvalidOperationException("Payment rejected.");
+            }
         }
     }
 }

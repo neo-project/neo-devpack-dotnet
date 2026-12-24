@@ -480,9 +480,11 @@ internal partial class MethodConvert
             "|=" => isBoolean ? (OpCode.BOOLOR, false) : (OpCode.OR, false),
             "<<=" => (OpCode.SHL, true),
             ">>=" => (OpCode.SHR, false),
-            _ => throw CompilationException.UnsupportedSyntax(operatorToken, $"Complex assignment operator '{operatorToken.ValueText}' is not supported. Supported operators are: +=, -=, *=, /=, %=, &=, |=, ^=, <<=, and >>=.")
+            ">>>=" => (OpCode.SHR, false),
+            _ => throw CompilationException.UnsupportedSyntax(operatorToken, $"Complex assignment operator '{operatorToken.ValueText}' is not supported. Supported operators are: +=, -=, *=, /=, %=, &=, |=, ^=, <<=, >>=, and >>>=.")
         };
 
+        bool normalizeUnsignedShift = false;
         if (operatorToken.ValueText is "/=" or "%=")
         {
             CheckDivisionByZero(model, right);
@@ -497,11 +499,36 @@ internal partial class MethodConvert
         {
             MaskFixedWidthShiftCount(model, type, right);
         }
+        else if (operatorToken.ValueText == ">>>=")
+        {
+            normalizeUnsignedShift = PrepareUnsignedRightShiftOperands(model, type, null, right, operatorToken);
+        }
 
         AddInstruction(opcode);
         if (opcode == OpCode.XOR && isBoolean)
         {
             Nz();
+        }
+
+        if (operatorToken.ValueText == ">>>=")
+        {
+            if (type.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16)
+            {
+                if (_checkedStack.Peek())
+                {
+                    NormalizeShiftResult(model.Compilation.GetSpecialType(SpecialType.System_Int32));
+                    EnsureIntegerInRange(type);
+                }
+                else
+                {
+                    NormalizeShiftResult(type);
+                }
+            }
+            else if (normalizeUnsignedShift)
+            {
+                NormalizeShiftResult(type);
+            }
+            return;
         }
 
         if (!checkResult) return;

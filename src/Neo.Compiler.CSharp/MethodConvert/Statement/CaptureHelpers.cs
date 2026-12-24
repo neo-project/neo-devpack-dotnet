@@ -39,7 +39,7 @@ namespace Neo.Compiler
                 foreach (ISymbol symbol in model.AnalyzeDataFlow(body).Captured)
                 {
                     if (symbol is ILocalSymbol or IParameterSymbol &&
-                        SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, Symbol))
+                        SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol.OriginalDefinition, Symbol.OriginalDefinition))
                     {
                         _context.GetOrAddCapturedStaticField(symbol);
                         _lambdaCapturedSymbols.Add(symbol);

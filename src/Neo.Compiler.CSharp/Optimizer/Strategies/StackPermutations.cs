@@ -119,24 +119,52 @@ internal static class StackPermutations
         }
     }
 
-    public static HashSet<Instruction> RewriteProducersBeforeSwap(
-        List<Instruction> block, Dictionary<Instruction, Instruction> replacements)
+    public static HashSet<Instruction> RewriteProducersBeforeSwap(List<Instruction> block, Dictionary<Instruction, Instruction> replacements)
     {
+        // These permutations reverse their operands, so reversing the producers removes the permutation.
         HashSet<Instruction> removed = [];
-        for (int index = 0; index + 2 < block.Count; index++)
+        for (int index = 0; index < block.Count; index++)
         {
-            Instruction first = block[index];
-            Instruction second = block[index + 1];
-            Instruction swap = block[index + 2];
-            if (!IsStackIndependentProducer(first.OpCode)
-                || !IsStackIndependentProducer(second.OpCode)
-                || swap.OpCode != OpCode.SWAP)
-                continue;
+            Instruction permutation = block[index];
+            Instruction? count = null;
+            int producerEnd = index, depth;
+            if (permutation.OpCode == OpCode.REVERSEN)
+            {
+                if (index == 0 || !ConstantFold.TryGetPushedInteger(block[index - 1], out var value) || value <= 0 || value > index - 1)
+                    continue;
+                count = block[index - 1];
+                producerEnd = index - 1;
+                depth = (int)value;
+            }
+            else
+            {
+                depth = permutation.OpCode switch
+                {
+                    OpCode.SWAP => 2,
+                    OpCode.REVERSE3 => 3,
+                    OpCode.REVERSE4 => 4,
+                    _ => 0
+                };
+                if (depth == 0) continue;
+            }
 
-            replacements.Add(first, Clone(second));
-            replacements.Add(second, Clone(first));
-            removed.Add(swap);
-            index += 2;
+            int start = producerEnd - depth;
+            if (start < 0) continue;
+
+            bool hasOnlyProducers = true;
+            for (int i = start; i < producerEnd; i++)
+                hasOnlyProducers &= IsStackIndependentProducer(block[i].OpCode);
+            if (!hasOnlyProducers) continue;
+
+            for (int offset = 0; offset < depth / 2; offset++)
+            {
+                var first = block[start + offset];
+                var second = block[producerEnd - 1 - offset];
+                replacements.Add(first, Clone(second));
+                replacements.Add(second, Clone(first));
+            }
+            if (count is not null) removed.Add(count);
+            removed.Add(permutation);
         }
         return removed;
     }

@@ -94,8 +94,7 @@ internal partial class MethodConvert
             return;
         }
 
-        if ((expression.IsKind(SyntaxKind.LeftShiftExpression) || expression.IsKind(SyntaxKind.RightShiftExpression)) &&
-            HasNullableOperand(model, expression))
+        if (IsLiftedShiftOperator(model, expression))
         {
             ConvertLiftedShiftExpression(model, expression);
             return;
@@ -209,6 +208,7 @@ internal partial class MethodConvert
             "%" => (OpCode.MOD, false),
             "<<" => (OpCode.SHL, true),
             ">>" => (OpCode.SHR, false),
+            ">>>" => (OpCode.SHR, false),
             "|" => (isBoolean ? OpCode.BOOLOR : OpCode.OR, false),
             "&" => (isBoolean ? OpCode.BOOLAND : OpCode.AND, false),
             "^" => (OpCode.XOR, false),
@@ -219,9 +219,10 @@ internal partial class MethodConvert
             ">" => (OpCode.GT, false),
             ">=" => (OpCode.GE, false),
             _ => throw CompilationException.UnsupportedSyntax(expression.OperatorToken,
-                $"Unsupported binary operator '{expression.OperatorToken.ValueText}'. Supported operators: +, -, *, /, %, <<, >>, |, &, ^, ==, !=, <, <=, >, >=, &&, ||")
+                $"Unsupported binary operator '{expression.OperatorToken.ValueText}'. Supported operators: +, -, *, /, %, <<, >>, >>>, |, &, ^, ==, !=, <, <=, >, >=, &&, ||")
         };
 
+        bool normalizeUnsignedShift = false;
         if (expression.OperatorToken.ValueText is "/" or "%")
         {
             CheckDivisionByZero(model, expression.Right);
@@ -237,6 +238,11 @@ internal partial class MethodConvert
         {
             MaskFixedWidthShiftCount(model, model.GetTypeInfo(expression.Left).Type, expression.Right);
         }
+        else if (expression.OperatorToken.ValueText == ">>>")
+        {
+            normalizeUnsignedShift = PrepareUnsignedRightShiftOperands(
+                model, model.GetTypeInfo(expression.Left).Type, expression.Left, expression.Right, expression.OperatorToken);
+        }
         AddInstruction(opcode);
 
         // XOR of two booleans produces an integer (0 or 1). NZ is cheaper then CONVERT
@@ -245,7 +251,11 @@ internal partial class MethodConvert
             Nz();
         }
 
-        if (checkResult)
+        if (normalizeUnsignedShift)
+        {
+            NormalizeShiftResult(type);
+        }
+        else if (checkResult)
         {
             if (expression.OperatorToken.ValueText == "<<")
                 NormalizeShiftResult(type);
@@ -381,16 +391,43 @@ internal partial class MethodConvert
         endTarget.Instruction = Nop();
     }
 
+    private static bool IsLiftedShiftOperator(SemanticModel model, BinaryExpressionSyntax expression)
+    {
+        if (!expression.IsKind(SyntaxKind.LeftShiftExpression) &&
+            !expression.IsKind(SyntaxKind.RightShiftExpression) &&
+            !expression.IsKind(SyntaxKind.UnsignedRightShiftExpression))
+            return false;
+
+        return model.GetOperation(expression) is IBinaryOperation { IsLifted: true };
+    }
+
+    private static bool CanEvaluateToNullInLiftedShift(SemanticModel model, ExpressionSyntax operand, TypeInfo typeInfo)
+    {
+        if (typeInfo.Type is null || IsNullableValueType(typeInfo.Type))
+            return true;
+
+        if (!IsNullableValueType(typeInfo.ConvertedType))
+            return false;
+
+        ExpressionSyntax unwrapped = UnwrapParentheses(operand);
+        if (model.GetConversion(operand).IsUserDefined || model.GetConversion(unwrapped).IsUserDefined)
+            return true;
+
+        return model.GetOperation(operand) is IConversionOperation { Conversion.IsUserDefined: true }
+            || model.GetOperation(unwrapped) is IConversionOperation { Conversion.IsUserDefined: true };
+    }
+
     /// <summary>
     /// Emits a lifted shift while preserving C# null propagation and operand evaluation order.
     /// </summary>
     private void ConvertLiftedShiftExpression(SemanticModel model, BinaryExpressionSyntax expression)
     {
-        ITypeSymbol? leftType = model.GetTypeInfo(expression.Left).Type;
-        ITypeSymbol? rightType = model.GetTypeInfo(expression.Right).Type;
+        TypeInfo leftInfo = model.GetTypeInfo(expression.Left);
+        TypeInfo rightInfo = model.GetTypeInfo(expression.Right);
+        ITypeSymbol? leftType = leftInfo.ConvertedType ?? leftInfo.Type;
         ITypeSymbol resultType = GetNonNullableValueType(model.GetTypeInfo(expression).Type!);
-        bool leftNullable = IsNullableValueType(leftType);
-        bool rightNullable = IsNullableValueType(rightType);
+        bool leftNullable = CanEvaluateToNullInLiftedShift(model, expression.Left, leftInfo);
+        bool rightNullable = CanEvaluateToNullInLiftedShift(model, expression.Right, rightInfo);
 
         JumpTarget? leftNullTarget = leftNullable ? new JumpTarget() : null;
         JumpTarget? rightNullTarget = rightNullable ? new JumpTarget() : null;
@@ -418,6 +455,13 @@ internal partial class MethodConvert
                 CheckLeftShiftOverflow(model, leftType, expression.Right, true);
             AddInstruction(OpCode.SHL);
             NormalizeShiftResult(resultType);
+        }
+        else if (expression.IsKind(SyntaxKind.UnsignedRightShiftExpression))
+        {
+            bool normalizeSigned = PrepareUnsignedRightShiftOperands(model, leftType, expression.Left, expression.Right, expression.OperatorToken);
+            AddInstruction(OpCode.SHR);
+            if (normalizeSigned)
+                NormalizeShiftResult(resultType);
         }
         else
         {
@@ -447,10 +491,7 @@ internal partial class MethodConvert
     {
         if (leftType is null) return false;
 
-        if (leftType is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullableType)
-        {
-            leftType = nullableType.TypeArguments[0];
-        }
+        leftType = GetNonNullableValueType(leftType);
 
         int? mask = leftType.SpecialType switch
         {
@@ -475,6 +516,78 @@ internal partial class MethodConvert
 
         Push(mask.Value);
         AddInstruction(OpCode.AND);
+        return true;
+    }
+
+    private static bool IsSupportedFixedWidthUnsignedShiftType(ITypeSymbol? type)
+    {
+        if (type is null) return false;
+        type = GetNonNullableValueType(type);
+
+        return type.SpecialType is
+            SpecialType.System_Byte or
+            SpecialType.System_UInt16 or
+            SpecialType.System_Char or
+            SpecialType.System_UInt32 or
+            SpecialType.System_UInt64 or
+            SpecialType.System_SByte or
+            SpecialType.System_Int16 or
+            SpecialType.System_Int32 or
+            SpecialType.System_Int64;
+    }
+
+    /// <summary>
+    /// Masks signed fixed-width operands to their unsigned two's-complement width and masks the shift count for <c>&gt;&gt;&gt;</c> / <c>&gt;&gt;&gt;=</c>.
+    /// Returns <see langword="true"/> when the shifted result may exceed the signed result range (for example when the masked shift count can be zero).
+    /// </summary>
+    private bool PrepareUnsignedRightShiftOperands(
+        SemanticModel model,
+        ITypeSymbol? leftType,
+        ExpressionSyntax? leftExpr,
+        ExpressionSyntax rightExpr,
+        SyntaxToken operatorToken)
+    {
+        if (!IsSupportedFixedWidthUnsignedShiftType(leftType) && leftExpr is not null)
+            leftType = model.GetTypeInfo(leftExpr).ConvertedType ?? leftType;
+
+        if (leftType is null)
+            throw CompilationException.UnsupportedSyntax(operatorToken, $"Unsigned right shift operator '{operatorToken.ValueText}' requires a fixed-width integral operand.");
+
+        leftType = GetNonNullableValueType(leftType);
+
+        (System.Numerics.BigInteger? unsignedMask, int shiftMask) = leftType.SpecialType switch
+        {
+            SpecialType.System_Byte or
+            SpecialType.System_UInt16 or
+            SpecialType.System_Char or
+            SpecialType.System_UInt32 => ((System.Numerics.BigInteger?)null, 31),
+            SpecialType.System_UInt64 => ((System.Numerics.BigInteger?)null, 63),
+            SpecialType.System_SByte or
+            SpecialType.System_Int16 or
+            SpecialType.System_Int32 => ((System.Numerics.BigInteger?)uint.MaxValue, 31),
+            SpecialType.System_Int64 => ((System.Numerics.BigInteger?)ulong.MaxValue, 63),
+            _ => throw CompilationException.UnsupportedSyntax(operatorToken,
+                $"Unsigned right shift operator '{operatorToken.ValueText}' is only supported for fixed-width integral types, not '{leftType}'.")
+        };
+
+        bool maskedSignedOperand = false;
+        if (unsignedMask.HasValue &&
+            (leftExpr is null || !TryGetIntegerConstant(model, leftExpr, out var leftConstant) || leftConstant < 0))
+        {
+            Swap();
+            Push(unsignedMask.Value);
+            AddInstruction(OpCode.AND);
+            Swap();
+            maskedSignedOperand = true;
+        }
+
+        MaskFixedWidthShiftCount(model, leftType, rightExpr);
+        if (!maskedSignedOperand)
+            return false;
+
+        if (TryGetIntegerConstant(model, rightExpr, out var shiftConstant) && ((int)(shiftConstant & shiftMask)) != 0)
+            return false;
+
         return true;
     }
 

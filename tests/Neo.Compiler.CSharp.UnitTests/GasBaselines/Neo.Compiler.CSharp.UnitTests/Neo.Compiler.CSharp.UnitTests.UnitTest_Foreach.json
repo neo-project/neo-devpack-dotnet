@@ -2,7 +2,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.BigintegerForeachTest#1": 274274,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.ByteArrayForeachTest#1": 273264,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.ByteStringEmptyTest#1": 270652,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.BytestringForeachTest#1": 276782,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.BytestringForeachTest#1": 276663,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.EcpointForeachTest#1": 273560,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.IntForLoopTest#1": 276396,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Foreach.IntForLoopTest#10": 271664,

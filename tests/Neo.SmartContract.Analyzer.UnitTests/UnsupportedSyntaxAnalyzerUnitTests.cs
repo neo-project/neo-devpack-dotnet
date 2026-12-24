@@ -590,14 +590,13 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task GlobalUsing_IsFlagged()
+    public async Task GlobalUsing_IsAllowed()
     {
         var test = """
-                   {|#0:global|} using System;
+                   global using System;
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.GlobalUsingRuleId).WithLocation(0);
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
     [TestMethod]

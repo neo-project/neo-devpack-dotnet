@@ -13,6 +13,7 @@ extern alias scfx;
 
 using System;
 using System.Linq;
+using System.Numerics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -56,15 +57,33 @@ internal partial class MethodConvert
         {
             if (type.ElementType.SpecialType == SpecialType.System_Byte)
                 ValidateConstantByteBufferSize(model, specifier.Sizes[0]);
-            ConvertExpression(model, specifier.Sizes[0]);
             if (type.ElementType.IsStructArray())
+            {
+                if (TryGetIntegerConstant(model, specifier.Sizes[0], out var length) && (length == 0 || length == 1))
+                {
+                    if (length == 1)
+                    {
+                        PushDefault(type.ElementType);
+                        Pack(1);
+                    }
+                    else
+                    {
+                        NewArray0();
+                    }
+                    return;
+                }
+                ConvertExpression(model, specifier.Sizes[0]);
                 EmitCreateStructArray(type.ElementType);
-            else if (type.ElementType.SpecialType == SpecialType.System_Byte)
+                return;
+            }
+
+            ConvertExpression(model, specifier.Sizes[0]);
+            if (type.ElementType.SpecialType == SpecialType.System_Byte)
                 AddInstruction(OpCode.NEWBUFFER);
             else if (type.ElementType.SpecialType == SpecialType.System_String)
                 AddInstruction(OpCode.NEWARRAY);
             else
-                AddInstruction(new Instruction { OpCode = OpCode.NEWARRAY_T, Operand = new[] { (byte)type.ElementType.GetStackItemType() } });
+                AddInstruction(new Instruction { OpCode = OpCode.NEWARRAY_T, Operand = [(byte)type.ElementType.GetStackItemType()] });
         }
         else
         {
@@ -93,7 +112,6 @@ internal partial class MethodConvert
         LdLoc(valueSlot);   // [array, index, array, index, value]
         SetItem();          // [array, index]
         Inc();              // [array, index+1]
-
         conditionTarget.Instruction = Dup();  // [array, index, index]
         LdLoc(lengthSlot);                    // [array, index, index, length]
         JumpIfLess(bodyTarget);               // [array, index]
@@ -103,8 +121,7 @@ internal partial class MethodConvert
     private static void ValidateConstantByteBufferSize(SemanticModel model, ExpressionSyntax sizeSyntax)
     {
         Optional<object?> constant = model.GetConstantValue(sizeSyntax);
-        if (!constant.HasValue || constant.Value is null)
-            return;
+        if (!constant.HasValue || constant.Value is null) return;
 
         long size = System.Convert.ToInt64(constant.Value);
         long maxItemSize = ExecutionEngineLimits.Default.MaxItemSize;

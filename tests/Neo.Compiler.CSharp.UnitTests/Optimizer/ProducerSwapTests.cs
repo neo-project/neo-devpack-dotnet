@@ -89,6 +89,159 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
+        public void Canonicalization_ReordersProducersBeforeReverse3AndReverse4()
+        {
+            byte[] original =
+            [
+                (byte)OpCode.PUSHDATA1, 0x01, 0x2A,
+                (byte)OpCode.PUSHINT16, 0x34, 0x12,
+                (byte)OpCode.PUSH7,
+                (byte)OpCode.REVERSE3,
+                (byte)OpCode.LDARG0,
+                (byte)OpCode.LDLOC1,
+                (byte)OpCode.LDSFLD0,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.REVERSE4,
+                (byte)OpCode.RET
+            ];
+            byte[] expected =
+            [
+                (byte)OpCode.PUSH7,
+                (byte)OpCode.PUSHINT16, 0x34, 0x12,
+                (byte)OpCode.PUSHDATA1, 0x01, 0x2A,
+                (byte)OpCode.PUSH0,
+                (byte)OpCode.LDSFLD0,
+                (byte)OpCode.LDLOC1,
+                (byte)OpCode.LDARG0,
+                (byte)OpCode.RET
+            ];
+            byte[] optimized = CanonicalizeGraph(original);
+            CollectionAssert.AreEqual(expected, optimized);
+            Assert.IsLessThan(original.Length, optimized.Length);
+            CollectionAssert.AreEqual(optimized, CanonicalizeGraph(optimized));
+        }
+
+        [TestMethod]
+        public void Canonicalization_CoversDisjointReverseRunsInOnePass()
+        {
+            byte[] original =
+            [
+                (byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3, (byte)OpCode.REVERSE3,
+                (byte)OpCode.PUSH4, (byte)OpCode.PUSH5, (byte)OpCode.PUSH6, (byte)OpCode.PUSH7, (byte)OpCode.REVERSE4, (byte)OpCode.RET
+            ];
+            byte[] expected =
+            [
+                (byte)OpCode.PUSH3, (byte)OpCode.PUSH2, (byte)OpCode.PUSH1,
+                (byte)OpCode.PUSH7, (byte)OpCode.PUSH6, (byte)OpCode.PUSH5, (byte)OpCode.PUSH4, (byte)OpCode.RET
+            ];
+            byte[] optimized = CanonicalizeGraph(original);
+            CollectionAssert.AreEqual(expected, optimized);
+            AssertSameBehavior(original, optimized);
+        }
+
+        [TestMethod]
+        public void Canonicalization_ReordersProducersBeforeConstantReverseN()
+        {
+            byte[] original =
+            [
+                (byte)OpCode.PUSHINT8, 0x01,
+                (byte)OpCode.PUSHINT16, 0x34, 0x12,
+                (byte)OpCode.PUSHINT32, 0x78, 0x56, 0x34, 0x12,
+                (byte)OpCode.PUSHINT64, 0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01,
+                (byte)OpCode.PUSH7,
+                (byte)OpCode.PUSHINT8, 0x05,
+                (byte)OpCode.REVERSEN,
+                (byte)OpCode.RET
+            ];
+            byte[] expected =
+            [
+                (byte)OpCode.PUSH7,
+                (byte)OpCode.PUSHINT64, 0xEF, 0xCD, 0xAB, 0x89, 0x67, 0x45, 0x23, 0x01,
+                (byte)OpCode.PUSHINT32, 0x78, 0x56, 0x34, 0x12,
+                (byte)OpCode.PUSHINT16, 0x34, 0x12,
+                (byte)OpCode.PUSHINT8, 0x01,
+                (byte)OpCode.RET
+            ];
+            byte[] optimized = CanonicalizeGraph(original);
+            CollectionAssert.AreEqual(expected, optimized);
+            Assert.IsLessThan(original.Length, optimized.Length);
+            CollectionAssert.AreEqual(optimized, CanonicalizeGraph(optimized));
+            AssertSameBehavior(original, optimized);
+        }
+
+        [TestMethod]
+        public void Canonicalization_SkipsZeroAndHandlesOneItemReverseN()
+        {
+            (byte[] Original, byte[] Expected)[] cases =
+            [
+                (
+                    [(byte)OpCode.PUSH0, (byte)OpCode.REVERSEN, (byte)OpCode.RET],
+                    [(byte)OpCode.PUSH0, (byte)OpCode.REVERSEN, (byte)OpCode.RET]
+                ),
+                ([(byte)OpCode.PUSH7, (byte)OpCode.PUSH1, (byte)OpCode.REVERSEN, (byte)OpCode.RET], [(byte)OpCode.PUSH7, (byte)OpCode.RET]),
+                (
+                    [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSHINT32, 0x02, 0x00, 0x00, 0x00, (byte)OpCode.REVERSEN, (byte)OpCode.RET],
+                    [(byte)OpCode.PUSH2, (byte)OpCode.PUSH1, (byte)OpCode.RET]
+                )
+            ];
+            foreach (var (original, expected) in cases)
+            {
+                byte[] optimized = CanonicalizeGraph(original);
+                CollectionAssert.AreEqual(expected, optimized);
+                AssertSameBehavior(original, optimized);
+                CollectionAssert.AreEqual(optimized, CanonicalizeGraph(optimized));
+            }
+        }
+
+        [TestMethod]
+        public void Canonicalization_PreservesImplicitHaltAfterTrailingConstantReverseN()
+        {
+            byte[] empty = [(byte)OpCode.PUSH0, (byte)OpCode.REVERSEN];
+            var emptyGraph = ScriptGraph.Parse(CreateNefFile(empty), CreateManifest());
+            CollectionAssert.AreEqual(new[] { OpCode.PUSH0, OpCode.REVERSEN, OpCode.RET }, emptyGraph.Instructions.Select(static i => i.OpCode).ToArray());
+            byte[] optimizedEmpty = CanonicalizeGraph(empty);
+            CollectionAssert.AreEqual(new byte[] { (byte)OpCode.PUSH0, (byte)OpCode.REVERSEN, (byte)OpCode.RET }, optimizedEmpty);
+            AssertSameBehavior(empty, optimizedEmpty);
+
+            byte[] targeted = [(byte)OpCode.PUSH1, (byte)OpCode.DEPTH, (byte)OpCode.JMPIF, 3, (byte)OpCode.ABORT, (byte)OpCode.PUSH0, (byte)OpCode.REVERSEN];
+            byte[] optimizedTargeted = CanonicalizeGraph(targeted);
+            CollectionAssert.AreEqual(
+                new byte[]
+                {
+                    (byte)OpCode.PUSH1, (byte)OpCode.DEPTH, (byte)OpCode.JMPIF, 3, (byte)OpCode.ABORT,
+                    (byte)OpCode.PUSH0, (byte)OpCode.REVERSEN, (byte)OpCode.RET
+                }, optimizedTargeted);
+            AssertSameBehavior(targeted, optimizedTargeted);
+        }
+
+        [TestMethod]
+        public void Canonicalization_RequiresConstantAndEnoughProducersForReverseN()
+        {
+            byte[][] unchangedStable =
+            [
+                [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.DUP, (byte)OpCode.REVERSEN, (byte)OpCode.RET],
+                [(byte)OpCode.PUSH1, (byte)OpCode.DUP, (byte)OpCode.PUSH2, (byte)OpCode.REVERSEN, (byte)OpCode.RET]
+            ];
+            foreach (byte[] script in unchangedStable)
+            {
+                CollectionAssert.AreEqual(script, CanonicalizeGraph(script));
+                AssertSameBehavior(script, script);
+            }
+
+            byte[][] unchangedFaulting =
+            [
+                [(byte)OpCode.PUSH1, (byte)OpCode.PUSH2, (byte)OpCode.PUSH3, (byte)OpCode.REVERSEN, (byte)OpCode.RET],
+                [(byte)OpCode.PUSH1, (byte)OpCode.PUSHM1, (byte)OpCode.REVERSEN, (byte)OpCode.RET],
+                [(byte)OpCode.PUSH1, (byte)OpCode.PUSHINT32, 0x00, 0x00, 0x00, 0x01, (byte)OpCode.REVERSEN, (byte)OpCode.RET]
+            ];
+            foreach (byte[] script in unchangedFaulting)
+            {
+                CollectionAssert.AreEqual(script, CanonicalizeGraph(script));
+                Assert.AreEqual(VMState.FAULT, Run(script).State);
+            }
+        }
+
+        [TestMethod]
         public void Canonicalization_PreservesVariableEncodingAndJumpTargets()
         {
             byte[] variableSize = [(byte)OpCode.PUSHDATA1, 0x01, 0x2A, (byte)OpCode.PUSH7, (byte)OpCode.SWAP, (byte)OpCode.RET];

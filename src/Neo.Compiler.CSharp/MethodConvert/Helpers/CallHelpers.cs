@@ -285,6 +285,10 @@ internal partial class MethodConvert
 
     private static bool HasPotentialSideEffects(SemanticModel model, SyntaxNode node)
     {
+        var expression = node is ArgumentSyntax argument ? argument.Expression : node as ExpressionSyntax;
+        if (expression is not null && HasObservableEvaluationOrder(model, expression))
+            return true;
+
         return node.DescendantNodesAndSelf().Any(static syntax => syntax switch
         {
             InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or AssignmentExpressionSyntax => true,
