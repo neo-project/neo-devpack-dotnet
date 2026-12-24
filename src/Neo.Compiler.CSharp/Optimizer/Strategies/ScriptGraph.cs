@@ -376,6 +376,60 @@ namespace Neo.Optimizer
             while (changed);
         }
 
+        public void InvertConditionalJumpsOverUnconditionalJumps()
+        {
+            // Exception regions and finally continuations need a scope-aware
+            // analysis. Keep their control-flow edges unchanged until then.
+            if (trySourceToTargets.Count != 0) return;
+
+            HashSet<Instruction> entries = GetMethodEntryInstructions();
+            List<Instruction> next = [];
+            Dictionary<Instruction, Instruction> replacements = new();
+            Dictionary<Instruction, Instruction> generatedJumpTargets = new();
+            for (int index = 0; index < instructions.Count; index++)
+            {
+                var conditional = instructions[index];
+                if (index + 2 >= instructions.Count)
+                {
+                    next.Add(conditional);
+                    continue;
+                }
+
+                var jump = instructions[index + 1];
+                if (!TryInvertConditionalJump(conditional.OpCode, out var inverted) || jump.OpCode is not (OpCode.JMP or OpCode.JMP_L)
+                    || !jumpSourceToTargets.TryGetValue(conditional, out var conditionalTarget) || conditionalTarget != instructions[index + 2]
+                    || !jumpSourceToTargets.TryGetValue(jump, out var jumpTarget) || instructionToIndex[jumpTarget] <= index + 2
+                    || entries.Contains(jump) || jumpTargetToSources.ContainsKey(jump))
+                {
+                    next.Add(conditional);
+                    continue;
+                }
+
+                var replacement = CreateJumpInstruction(inverted);
+                next.Add(replacement);
+                replacements[conditional] = replacement;
+                replacements[jump] = jumpTarget;
+                generatedJumpTargets[replacement] = jumpTarget;
+                index++;
+            }
+
+            if (generatedJumpTargets.Count != 0)
+                Apply(new ReplacementPlan(next, replacements, generatedJumpTargets, []));
+        }
+
+        private static bool TryInvertConditionalJump(OpCode opcode, out OpCode inverted)
+        {
+            inverted = opcode switch
+            {
+                OpCode.JMPIF => OpCode.JMPIFNOT,
+                OpCode.JMPIFNOT => OpCode.JMPIF,
+                OpCode.JMPIF_L => OpCode.JMPIFNOT_L,
+                OpCode.JMPIFNOT_L => OpCode.JMPIF_L,
+                _ => opcode
+            };
+            return inverted != opcode;
+        }
+
         public void HoistLoopInvariants()
         {
             if (!jumpSourceToTargets.Any(edge => instructionToIndex[edge.Value] < instructionToIndex[edge.Key])) return;

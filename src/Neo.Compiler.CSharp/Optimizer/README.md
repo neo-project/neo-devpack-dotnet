@@ -88,6 +88,7 @@ Arithmetic constant folding runs as a separate strategy pass (see `ConstantFold.
 - Converts `JMP_L` (5 bytes) to `JMP` (2 bytes) when target is within range
 - Removes redundant jumps (jump to next instruction)
 - Chains consecutive jumps
+- Inverts a conditional jump followed by an unconditional jump when the conditional target falls through after the jump (`Jcc T; JMP U; T:` becomes `J!cc U; T:`), removing the unconditional jump from both paths and generated code. The rewrite is limited to forward targets with no external entry, pointer target, or exception handling context.
 
 **Benefits**: Significant size reduction in contracts with many branches.
 
