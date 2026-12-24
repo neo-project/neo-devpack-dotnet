@@ -166,10 +166,29 @@ public class UnitTest_TryHandlerReachability
         Assert.AreEqual(new BigInteger(7), Deploy(EndlessLoop, optimization).Run(1));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void FaultInEndlessLoopReachesCatchWithVerification(CompilationOptions.OptimizationType optimization, bool useNeoIr)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        options.UseNeoIr = useNeoIr;
+        options.VerifyIr = true;
+        Assert.AreEqual(new BigInteger(7), Deploy(EndlessLoop, options).Run(1));
+    }
+
     private static CasesContract Deploy(string source, CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
+        return Deploy(source, options);
+    }
+
+    private static CasesContract Deploy(string source, CompilationOptions options)
+    {
         var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
         var (nef, manifest, _) = context.CreateResults();

@@ -248,6 +248,7 @@ public static partial class IrStackVerifier
         if (IrOpStackEffect.TerminatesFallThrough(term.OpCode))
             SeedUnvisitedEnclosingCatch(function, block, term, state, finallyCompletesNormally, entryStates, worklist, diagnostics);
 
+        bool? branchTaken = null;
         if (IrOpStackEffect.IsConditionalBranch(term.OpCode))
         {
             bool hasTrue = false;
@@ -263,6 +264,7 @@ public static partial class IrStackVerifier
                     $"Conditional branch {term.OpCode} is missing a resolved branch target edge.");
                 return;
             }
+            branchTaken = IrOpStackEffect.GetLiteralBranchTaken(block.Instructions);
         }
         else if (IrOpStackEffect.IsUnconditionalBranch(term.OpCode))
         {
@@ -295,6 +297,12 @@ public static partial class IrStackVerifier
                     $"Control cannot jump or fall into finally handler bb{edge.TargetBlockId} except via exception/ENDTRY unwinding.");
                 continue;
             }
+
+            // Validate both targets, but only join stack states from feasible edges.
+            if (targetBlock is not null &&
+                (branchTaken == true && edge.Kind == IrEdgeKind.ConditionalFalse ||
+                 branchTaken == false && edge.Kind == IrEdgeKind.ConditionalTrue))
+                continue;
 
             PropagateEdge(function, block, term, edge.TargetBlockId, state, entryStates, worklist, diagnostics);
         }

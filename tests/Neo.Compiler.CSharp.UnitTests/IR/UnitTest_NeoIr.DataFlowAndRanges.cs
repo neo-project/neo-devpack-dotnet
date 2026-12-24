@@ -564,8 +564,8 @@ public partial class UnitTest_NeoIr
             Assert.IsTrue(IrStackVerifier.Verify(uf).Any(d => d.OpCode == uOp && d.Message.Contains("underflow", StringComparison.Ordinal)));
         }
 
-        // ActiveFinallyIds mismatch at join block
-        var fJoin0 = new IrBasicBlock(0, 0, 1, [new IrInstruction(0, 0, OpCode.PUSHT), new IrInstruction(1, 1, OpCode.JMPIF, branchTargetOffset: 5)], isEntryBlock: true);
+        // A runtime-dependent branch reaches the join with different active finally scopes.
+        var fJoin0 = new IrBasicBlock(0, 0, 1, [new IrInstruction(0, 0, OpCode.DEPTH), new IrInstruction(1, 1, OpCode.JMPIF, branchTargetOffset: 5)], isEntryBlock: true);
         var fJoin1 = new IrBasicBlock(1, 3, 3, [new IrInstruction(2, 3, OpCode.TRY, branchTargetOffset: null, secondaryBranchTargetOffset: 9)]);
         var fJoin2 = new IrBasicBlock(2, 5, 5, [new IrInstruction(3, 5, OpCode.RET)]);
         var fJoinFin = new IrBasicBlock(3, 9, 9, [new IrInstruction(4, 9, OpCode.ENDFINALLY)]);

@@ -15,7 +15,6 @@ using Neo.VM.Types;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Numerics;
 
 namespace Neo.Compiler.IR;
 
@@ -89,10 +88,9 @@ internal static class IrControlFlowSimplifier
                 block.PrimaryTargetBlockId is int takenId &&
                 block.FallThroughBlockId is int fallId)
             {
-                if (block.Instructions.Count >= 2 && TryGetConstantBoolean(block.Instructions[^2], out bool constTruth))
+                if (IrOpStackEffect.GetLiteralBranchTaken(block.Instructions) is bool literalTaken)
                 {
-                    bool takeJump = (op is OpCode.JMPIF or OpCode.JMPIF_L) ? constTruth : !constTruth;
-                    int chosenTarget = takeJump ? takenId : fallId;
+                    int chosenTarget = literalTaken ? takenId : fallId;
                     IrInstruction removedConst = block.Instructions[^2];
                     block.Instructions.RemoveRange(block.Instructions.Count - 2, 2);
                     block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0)
@@ -391,27 +389,6 @@ internal static class IrControlFlowSimplifier
             return (function, default);
 
         return (IrOptimizer.RebuildFunction(function, blocks, function.HasInitSlot, function.LocalSlotCount, function.Locals), report);
-    }
-
-    private static bool TryGetConstantBoolean(IrInstruction instruction, out bool value)
-    {
-        if (instruction.OpCode == OpCode.PUSHT)
-        {
-            value = true;
-            return true;
-        }
-        if (instruction.OpCode is OpCode.PUSHF or OpCode.PUSHNULL)
-        {
-            value = false;
-            return true;
-        }
-        if (IrOpStackEffect.TryDecodePushInteger(instruction.OpCode, instruction.Operand.Span, out BigInteger intVal))
-        {
-            value = intVal != BigInteger.Zero;
-            return true;
-        }
-        value = false;
-        return false;
     }
 
     private static bool LooksLikeDepthRestoreHeader(IrOptimizer.MutableBlock block)

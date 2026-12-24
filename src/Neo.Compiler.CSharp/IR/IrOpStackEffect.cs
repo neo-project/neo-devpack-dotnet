@@ -13,6 +13,7 @@ using Neo.Compiler.ControlFlow;
 using Neo.VM;
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.Numerics;
 
 namespace Neo.Compiler.IR;
@@ -37,6 +38,26 @@ public static partial class IrOpStackEffect
 
     public static bool IsSinglePredicateBranch(OpCode opCode)
         => opCode is OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L;
+
+    // Only an adjacent literal in the same block proves the predicate on every incoming path.
+    internal static bool? GetLiteralBranchTaken(IReadOnlyList<IrInstruction> instructions)
+    {
+        if (instructions.Count < 2 || !IsSinglePredicateBranch(instructions[^1].OpCode))
+            return null;
+
+        IrInstruction predicate = instructions[^2];
+        bool truthy;
+        if (predicate.OpCode == OpCode.PUSHT)
+            truthy = true;
+        else if (predicate.OpCode is OpCode.PUSHF or OpCode.PUSHNULL)
+            truthy = false;
+        else if (TryDecodePushInteger(predicate.OpCode, predicate.Operand.Span, out BigInteger value))
+            truthy = !value.IsZero;
+        else
+            return null;
+
+        return instructions[^1].OpCode is OpCode.JMPIF or OpCode.JMPIF_L ? truthy : !truthy;
+    }
 
     public static bool IsRelationalBranch(OpCode opCode)
         => IsConditionalBranch(opCode) && !IsSinglePredicateBranch(opCode);

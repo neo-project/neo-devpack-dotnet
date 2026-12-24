@@ -107,11 +107,35 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
+    [DataRow(OpCode.PUSHT, OpCode.JMPIF, true)]
+    [DataRow(OpCode.PUSHF, OpCode.JMPIF_L, false)]
+    [DataRow(OpCode.PUSH0, OpCode.JMPIFNOT, true)]
+    [DataRow(OpCode.PUSHM1, OpCode.JMPIFNOT_L, false)]
+    [DataRow(OpCode.PUSHNULL, OpCode.JMPIFNOT_L, true)]
+    public void Test_VerifierLiteralBranch(OpCode predicate, OpCode branch, bool taken)
+    {
+        IrBasicBlock[] blocks =
+        [
+            new(0, 0, 1, [new(0, 0, predicate), new(1, 1, branch, branchTargetOffset: 20)], isEntryBlock: true),
+            new(1, 10, 10, [new(2, 10, OpCode.DROP)]),
+            new(2, 20, 20, [new(3, 20, OpCode.RET)]),
+        ];
+        IrBuilder.WireBlockEdges(blocks);
+        var function = new IrFunction("LiteralBranch", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, false, ContractParameterType.Void, blocks);
+        var diagnostics = IrStackVerifier.Verify(function);
+        if (taken)
+            Assert.AreEqual(0, diagnostics.Count, string.Join(Environment.NewLine, diagnostics));
+        else
+            Assert.AreEqual(OpCode.DROP, diagnostics.Single().OpCode);
+    }
+
+    [TestMethod]
     public void Test_VerifierJoinDepthMismatch()
     {
         var bb0 = new IrBasicBlock(0, 0, 1,
         [
-            new IrInstruction(0, 0, OpCode.PUSHT),
+            // DEPTH includes the caller's stack, so both branches are feasible.
+            new IrInstruction(0, 0, OpCode.DEPTH),
             new IrInstruction(1, 1, OpCode.JMPIF, branchTargetOffset: 5),
         ], isEntryBlock: true);
         var bb1 = new IrBasicBlock(1, 3, 4,
