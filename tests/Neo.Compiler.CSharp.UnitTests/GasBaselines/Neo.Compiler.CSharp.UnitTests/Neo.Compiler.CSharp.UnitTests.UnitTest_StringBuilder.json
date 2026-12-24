@@ -10,7 +10,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendEmptyMultiple#1": 271890,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendEmptyNullReceiverFaults#1": 270704,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendNonEmpty#1": 271631,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendPrimitiveValues#1": 2067753,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendPrimitiveValues#1": 283352,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendRuntimeString#1": 271873,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestAppendRuntimeString#2": 271874,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_StringBuilder.TestConstructorCoverageCases#1": 1000100610,
