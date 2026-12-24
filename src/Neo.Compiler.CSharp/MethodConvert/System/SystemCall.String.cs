@@ -2385,7 +2385,14 @@ internal partial class MethodConvert
 
         methodConvert.AccessSlot(OpCode.STLOC, strSlot);           // instance
         methodConvert.AccessSlot(OpCode.STLOC, oldSlot);           // oldValue
-        methodConvert.AccessSlot(OpCode.STLOC, newSlot);           // newValue
+        // string.Replace removes matches when newValue is null. Normalize it once before scanning.
+        var storeReplacement = new JumpTarget();
+        methodConvert.Dup();
+        methodConvert.IsNull();
+        methodConvert.JumpIfFalse(storeReplacement);
+        methodConvert.Drop();
+        methodConvert.Push("");
+        storeReplacement.Instruction = methodConvert.AccessSlot(OpCode.STLOC, newSlot);
 
         // oldLen = oldValue.Length; C# throws on an empty oldValue, so fault here too
         // (ASSERT faults on a zero length) instead of looping forever.
