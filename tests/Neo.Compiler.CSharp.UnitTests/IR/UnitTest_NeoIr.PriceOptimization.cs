@@ -25,6 +25,62 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 public partial class UnitTest_NeoIr
 {
     [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void FoldingWideIntegersDoesNotExpandScript(CompilationOptions.OptimizationType mode)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class WideConstant : SmartContract
+            {
+                public static BigInteger Run() { BigInteger value = 1; return value << 240; }
+            }
+            """;
+
+        int Run(bool useIr)
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = mode;
+            options.UseNeoIr = useIr;
+            var context = TestHelper.CompileSingleContract(source, options);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            var (nef, manifest, _) = context.CreateResults();
+            using var engine = RunBounded(nef.Script.AsMemory().ToArray(), [], manifest.Abi.GetMethod("run", 0)!.Offset);
+            Assert.AreEqual(VMState.HALT, engine.State);
+            Assert.AreEqual(BigInteger.One << 240, engine.ResultStack.Peek().GetInteger());
+            return nef.Script.Length;
+        }
+
+        Assert.IsLessThanOrEqualTo(Run(false), Run(true));
+    }
+
+    [TestMethod]
+    public void BasePricesMatchRuntime()
+    {
+        TestEngine chain = new(true);
+        using var engine = ApplicationEngine.Create(TriggerType.Application, null, chain.Storage.Snapshot, settings: chain.ProtocolSettings);
+        foreach (OpCode op in Enum.GetValues<OpCode>())
+        {
+            RunStats stats = new();
+            // The VM supplies a fixed operation length for these stack shuffles.
+            stats.CollectOpLength(op switch
+            {
+                OpCode.ROT => 2,
+                OpCode.REVERSE3 => 3,
+                OpCode.REVERSE4 => 4,
+                _ => 0,
+            });
+            // Use the buffer case for REVERSEITEMS, the lower of its two base weights.
+            if (op == OpCode.REVERSEITEMS)
+                stats.CollectType(StackItemType.Buffer);
+            var cost = IrOpCodeCostModel.GetInstructionCost(op);
+            Assert.AreEqual(ApplicationEngine.OpCodePriceTable[(byte)op], cost.GasPrice, op.ToString());
+            Assert.AreEqual(engine.OpcodeV1(1, op, stats), cost.HuyaoWeight, op.ToString());
+        }
+    }
+
+    [TestMethod]
     public void Test_OpCodeCostModel()
     {
         Assert.AreEqual(ApplicationEngine.OpCodePriceTable[(byte)OpCode.CONVERT], IrOpCodeCostModel.GetOpCodePrice(OpCode.CONVERT));
@@ -33,7 +89,13 @@ public partial class UnitTest_NeoIr
         Assert.AreEqual(ApplicationEngine.OpCodePriceTable[(byte)OpCode.NZ], IrOpCodeCostModel.GetOpCodePrice(OpCode.NZ));
 
         Assert.AreEqual(1610, IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.CONVERT));
-        Assert.AreEqual(3417, IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.CONVERT, new byte[] { (byte)StackItemType.Buffer }));
+        Assert.AreEqual(1610, IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.CONVERT, new byte[] { (byte)StackItemType.Buffer }));
+        Assert.AreEqual(1610, IrOpCodeCostModel.GetConversionCost(IrValueKind.Integer, StackItemType.Buffer).HuyaoWeight);
+        Assert.AreEqual(1610, IrOpCodeCostModel.GetConversionCost(IrValueKind.Buffer, StackItemType.Buffer).HuyaoWeight);
+        Assert.AreEqual(3417, IrOpCodeCostModel.GetConversionCost(IrValueKind.ByteString, StackItemType.Buffer).HuyaoWeight);
+        Assert.AreEqual(3417, IrOpCodeCostModel.GetConversionCost(IrValueKind.Buffer, StackItemType.ByteString).HuyaoWeight);
+        Assert.AreEqual(3218, IrOpCodeCostModel.GetConversionCost(IrValueKind.Array, StackItemType.Struct).HuyaoWeight);
+        Assert.AreEqual(3218, IrOpCodeCostModel.GetConversionCost(IrValueKind.Struct, StackItemType.Array).HuyaoWeight);
         Assert.AreEqual(1610, IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.CONVERT, new byte[] { (byte)StackItemType.Boolean }));
         Assert.AreEqual(1702 + 160 * 5, IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.INITSLOT, new byte[] { 2, 3 }));
         Assert.AreEqual(1702 + 160 * 2, IrOpCodeCostModel.GetHuyaoBaseWeight(OpCode.INITSSLOT, new byte[] { 2 }));

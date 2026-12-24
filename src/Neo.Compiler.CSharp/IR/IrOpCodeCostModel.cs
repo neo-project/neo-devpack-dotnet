@@ -77,6 +77,7 @@ public readonly record struct IrSequenceCost(
 public static class IrOpCodeCostModel
 {
     private const long HuyaoConvertBufferWeight = 3417;
+    private const long HuyaoConvertArrayWeight = 3218;
     private const long HuyaoInitSlotPerSlotWeight = 160;
 
     private static readonly long[] HuyaoBaseWeights = BuildHuyaoBaseWeights();
@@ -84,15 +85,24 @@ public static class IrOpCodeCostModel
     public static long GetOpCodePrice(OpCode opCode)
         => ApplicationEngine.OpCodePriceTable[(byte)opCode];
 
+    // Without stack information CONVERT uses the generic base weight. The VM
+    // selects the specialized price from both types, never from the target alone.
+    internal static IrSequenceCost GetConversionCost(IrValueKind source, StackItemType target)
+    {
+        long weight = (source, target) switch
+        {
+            (IrValueKind.ByteString, StackItemType.Buffer) or
+            (IrValueKind.Buffer, StackItemType.ByteString) => HuyaoConvertBufferWeight,
+            (IrValueKind.Array, StackItemType.Struct) or
+            (IrValueKind.Struct, StackItemType.Array) => HuyaoConvertArrayWeight,
+            _ => GetHuyaoBaseWeight(OpCode.CONVERT),
+        };
+        return new(GetOpCodePrice(OpCode.CONVERT), weight, 2, 1);
+    }
+
     public static long GetHuyaoBaseWeight(OpCode opCode, ReadOnlySpan<byte> operand = default)
     {
         long baseWeight = HuyaoBaseWeights[(byte)opCode];
-        if (opCode == OpCode.CONVERT &&
-            operand.Length == 1 &&
-            (StackItemType)operand[0] == StackItemType.Buffer)
-        {
-            return HuyaoConvertBufferWeight;
-        }
         if (opCode == OpCode.INITSLOT && operand.Length >= 2)
             return baseWeight + HuyaoInitSlotPerSlotWeight * (operand[0] + operand[1]);
         if (opCode == OpCode.INITSSLOT && operand.Length >= 1)
@@ -239,7 +249,7 @@ public static class IrOpCodeCostModel
         w[(byte)OpCode.CALL] = 2451;
         w[(byte)OpCode.CALL_L] = 2451;
         w[(byte)OpCode.CALLA] = 2927;
-        w[(byte)OpCode.CALLT] = 32768;
+        w[(byte)OpCode.CALLT] = 2_205_000;
         w[(byte)OpCode.TRY] = 1753;
         w[(byte)OpCode.TRY_L] = 1753;
         w[(byte)OpCode.ENDTRY] = 1127;

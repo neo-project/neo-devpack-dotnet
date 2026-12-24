@@ -168,7 +168,8 @@ namespace Neo.Compiler
                     && GetInstructions().Any(IsSystemContractCall))
                 {
                     _classicDynamicCallTokens ??= Neo.Optimizer.Optimizer.Optimize(
-                        CreateExecutable(), CreateManifest(), optimizationType: Options.Optimize).Item1.Tokens;
+                        CreateExecutable(), CreateManifest(),
+                        optimizationType: Options.Optimize & ~CompilationOptions.OptimizationType.NeoIr).Item1.Tokens;
                 }
                 IR.IrLowerer.ApplyToContext(this, optimized);
             }
@@ -620,13 +621,16 @@ namespace Neo.Compiler
             NefFile nef = CreateExecutable();
             ContractManifest manifest = CreateManifest();
             JObject debugInfo = CreateDebugInformation(folder);
+            CompilationOptions.OptimizationType effectiveOptimize = LastIrOptimizationReport is not null
+                ? (Options.Optimize | CompilationOptions.OptimizationType.NeoIr)
+                : Options.Optimize;
 
             if (Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Experimental))
             {
                 try
                 {
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
-                    (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: Options.Optimize);
+                    (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: effectiveOptimize);
                     PermissionBuilder permissions = new();
                     foreach (var (contract, methods) in _declaredPermissions)
                         permissions.Add(contract, methods);
@@ -654,9 +658,6 @@ namespace Neo.Compiler
             }
 
             // Define the optimization type inside the manifest
-            CompilationOptions.OptimizationType effectiveOptimize = LastIrOptimizationReport is not null
-                ? (Options.Optimize | CompilationOptions.OptimizationType.NeoIr)
-                : Options.Optimize;
             if (effectiveOptimize != CompilationOptions.OptimizationType.None)
             {
                 manifest.Extra ??= new JObject();

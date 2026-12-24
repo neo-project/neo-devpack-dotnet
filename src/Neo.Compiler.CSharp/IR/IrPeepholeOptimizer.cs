@@ -478,7 +478,8 @@ internal static partial class IrPeepholeOptimizer
                         };
 
                         if (foldedUnary.HasValue &&
-                            IrOpStackEffect.TryEncodePushInteger(foldedUnary.Value, out OpCode newPushOp, out ReadOnlyMemory<byte> newOperand))
+                            IrOpStackEffect.TryEncodePushInteger(foldedUnary.Value, out OpCode newPushOp, out ReadOnlyMemory<byte> newOperand) &&
+                            newOperand.Length <= prev.Operand.Length + 1)
                         {
                             dst[^1] = prev.CloneWith(opCode: newPushOp, operand: newOperand);
                             instructionsEliminated++;
@@ -528,8 +529,11 @@ internal static partial class IrPeepholeOptimizer
                                 _ => null,
                             };
 
+                            // A short shift can expand to a 33-byte PUSHINT256. Count the two
+                            // opcodes saved by folding when comparing the encoded operands.
                             if (foldedBin.HasValue &&
-                                IrOpStackEffect.TryEncodePushInteger(foldedBin.Value, out OpCode binPushOp, out ReadOnlyMemory<byte> binOperand))
+                                IrOpStackEffect.TryEncodePushInteger(foldedBin.Value, out OpCode binPushOp, out ReadOnlyMemory<byte> binOperand) &&
+                                binOperand.Length <= dst[^2].Operand.Length + prev.Operand.Length + 2)
                             {
                                 IrInstruction first = dst[^2];
                                 dst.RemoveAt(dst.Count - 1);

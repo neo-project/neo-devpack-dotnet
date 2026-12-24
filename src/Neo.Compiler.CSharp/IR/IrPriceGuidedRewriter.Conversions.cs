@@ -51,7 +51,7 @@ internal static partial class IrPriceGuidedRewriter
         if (flow.GetConsumedValues(ins) is not [var input])
             return false;
 
-        IrSequenceCost convCost = IrOpCodeCostModel.GetInstructionCost(ins);
+        IrSequenceCost convCost = IrOpCodeCostModel.GetConversionCost(input.Kind, targetType);
 
         // 1. Null.ConvertTo returns Null unchanged for every defined non-Any target type.
         if (input.Kind == IrValueKind.Null)
