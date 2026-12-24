@@ -276,15 +276,22 @@ internal partial class MethodConvert
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
         LdLocSlot(left);
-        AddInstruction(OpCode.ISNULL);
-        Jump(OpCode.JMPIF_L, assignmentTarget);
-        if (leaveResultOnStack) LdLocSlot(left);
-        Jump(OpCode.JMP_L, endTarget);
-        assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
+        IsNull();
+        if (leaveResultOnStack)
+        {
+            JumpIfTrueLong(assignmentTarget);
+            LdLocSlot(left);
+            JumpAlwaysLong(endTarget);
+        }
+        else
+        {
+            JumpIfFalseLong(endTarget);
+        }
+        assignmentTarget.Instruction = Nop();
         ConvertExpression(model, right);
         if (leaveResultOnStack) Dup();
         StLocSlot(left);
-        endTarget.Instruction = AddInstruction(OpCode.NOP);
+        endTarget.Instruction = Nop();
     }
 
     private void ConvertParameterIdentifierNameCoalesceAssignment(SemanticModel model, IParameterSymbol left, ExpressionSyntax right, bool leaveResultOnStack)
@@ -293,9 +300,16 @@ internal partial class MethodConvert
         JumpTarget endTarget = new();
         LdArgSlot(left);
         AddInstruction(OpCode.ISNULL);
-        Jump(OpCode.JMPIF_L, assignmentTarget);
-        if (leaveResultOnStack) LdArgSlot(left);
-        Jump(OpCode.JMP_L, endTarget);
+        if (leaveResultOnStack)
+        {
+            JumpIfTrueLong(assignmentTarget);
+            LdArgSlot(left);
+            JumpAlwaysLong(endTarget);
+        }
+        else
+        {
+            JumpIfFalseLong(endTarget);
+        }
         assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
         ConvertExpression(model, right);
         if (leaveResultOnStack) Dup();

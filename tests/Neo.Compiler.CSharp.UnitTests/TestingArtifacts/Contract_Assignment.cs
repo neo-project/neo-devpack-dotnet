@@ -18,7 +18,7 @@ public abstract class Contract_Assignment(Neo.SmartContract.Testing.SmartContrac
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADRXAgARcGgRszkSSnFwaBKzOWkSszlAVwEAC3Bo2CQEIgQRcGgRlzlo2CQEIgQScGgRlzlAU8qqjQ==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADBXAgARcGgRszkSSnFwaBKzOWkSszlAVwEAC3Bo2CYEEXBoEZc5aNgmBBJwaBGXOUBtARNJ").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -57,14 +57,13 @@ public abstract class Contract_Assignment(Neo.SmartContract.Testing.SmartContrac
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2CQEIgQRcGgRlzlo2CQEIgQScGgRlzlA
+    /// Script: VwEAC3Bo2CYEEXBoEZc5aNgmBBJwaBGXOUA=
     /// INITSLOT 0100 [64 datoshi]
     /// PUSHNULL [1 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// ISNULL [2 datoshi]
-    /// JMPIF 04 [2 datoshi]
-    /// JMP 04 [2 datoshi]
+    /// JMPIFNOT 04 [2 datoshi]
     /// PUSH1 [1 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
@@ -73,8 +72,7 @@ public abstract class Contract_Assignment(Neo.SmartContract.Testing.SmartContrac
     /// ASSERT [1 datoshi]
     /// LDLOC0 [2 datoshi]
     /// ISNULL [2 datoshi]
-    /// JMPIF 04 [2 datoshi]
-    /// JMP 04 [2 datoshi]
+    /// JMPIFNOT 04 [2 datoshi]
     /// PUSH2 [1 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
