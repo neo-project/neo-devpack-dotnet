@@ -175,7 +175,8 @@ internal partial class MethodConvert
                 }
                 CallInstanceMethod(model, symbol, true, arguments,
                     expression.Parent is InvocationExpressionSyntax { Parent: ConditionalAccessExpressionSyntax conditionalCall }
-                        ? conditionalCall.Expression : null);
+                        ? conditionalCall.Expression : null,
+                    TryGetConditionalAccessReceiverType(model, expression));
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(expression, $"Unsupported invocation expression '{expression.GetType().Name}'. Use supported patterns: method calls, property access, or delegate invocations.");
@@ -224,6 +225,7 @@ internal partial class MethodConvert
             AccessSlot(OpCode.LDLOC, targetSlot);
             Instruction callInstruction = AddInstruction(OpCode.CALLA);
             callInstruction.IndirectCallSignature = new IR.IrCallSignature(invoke.Parameters.Length, !invoke.ReturnsVoid);
+            _delegateCallSignatures[callInstruction] = (invoke.Parameters.Length, !invoke.ReturnsVoid);
             EmitOutStaticFieldSync(invoke.Parameters);
         }
         finally

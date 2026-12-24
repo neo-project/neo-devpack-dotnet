@@ -358,6 +358,7 @@ internal partial class MethodConvert
                 HandleInstanceOnStack(symbol, true, CallingConvention.Cdecl);
             Instruction callInstruction = CallA();
             callInstruction.IndirectCallSignature = new IR.IrCallSignature(symbol.Parameters.Length, !symbol.ReturnsVoid);
+            _delegateCallSignatures[callInstruction] = (symbol.Parameters.Length, !symbol.ReturnsVoid);
             return true;
         }
 

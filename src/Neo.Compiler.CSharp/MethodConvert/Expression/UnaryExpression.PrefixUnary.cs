@@ -111,11 +111,11 @@ internal partial class MethodConvert
                     throw new CompilationException(expression, DiagnosticId.SyntaxNotSupported,
                         "Standalone from-end Index expressions are not supported. Store the distance as an int and inline '^' in an element or range access, for example values[^distance] or values[^distance..].");
                 }
-                if (TryGetUserDefinedIndexerLengthGetter(model, expression) is IMethodSymbol lengthGetter)
+                if (TryGetUserDefinedIndexerLengthGetter(model, expression, out ITypeSymbol? lengthReceiverType) is IMethodSymbol lengthGetter)
                 {
                     ConvertExpression(model, expression.Operand);
                     AddInstruction(OpCode.OVER);
-                    CallMethodWithConvention(model, lengthGetter);
+                    CallMethodWithConvention(model, lengthGetter, receiverType: lengthReceiverType);
                     AddInstruction(OpCode.SWAP);
                     AddInstruction(OpCode.SUB);
                     break;
@@ -215,8 +215,9 @@ internal partial class MethodConvert
             property.Parameters[argumentIndex].Type.SpecialType == SpecialType.System_Int32;
     }
 
-    private static IMethodSymbol? TryGetUserDefinedIndexerLengthGetter(SemanticModel model, PrefixUnaryExpressionSyntax expression)
+    private static IMethodSymbol? TryGetUserDefinedIndexerLengthGetter(SemanticModel model, PrefixUnaryExpressionSyntax expression, out ITypeSymbol? receiverType)
     {
+        receiverType = null;
         SyntaxNode? current = expression;
         while (current is not null && current is not ArgumentSyntax)
             current = current.Parent;
@@ -228,6 +229,8 @@ internal partial class MethodConvert
             (property.GetMethod is not null && HasDeclarativeLowering(property.GetMethod)) ||
             (property.SetMethod is not null && HasDeclarativeLowering(property.SetMethod)))
             return null;
+
+        receiverType = model.GetTypeInfo(elementAccess.Expression).Type;
 
         IImplicitIndexerReferenceOperation? implicitIndexer = model.GetOperation(elementAccess) as IImplicitIndexerReferenceOperation;
         if (implicitIndexer is null && elementAccess.Parent is not null)
@@ -392,21 +395,22 @@ internal partial class MethodConvert
 
     private void ConvertPropertyIdentifierNamePreIncrementOrDecrementExpression(SemanticModel model, SyntaxToken operatorToken, IPropertySymbol symbol)
     {
+        bool isImplicitThis = !symbol.IsStatic;
         if (!NeedInstanceConstructor(symbol.GetMethod!))
         {
-            CallMethodWithConvention(model, symbol.GetMethod!);
+            CallMethodWithConvention(model, symbol.GetMethod!, isImplicitThis: isImplicitThis);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
             AddInstruction(OpCode.DUP);
-            CallMethodWithConvention(model, symbol.SetMethod!);
+            CallMethodWithConvention(model, symbol.SetMethod!, isImplicitThis: isImplicitThis);
         }
         else
         {
             AddInstruction(OpCode.LDARG0);
             AddInstruction(OpCode.DUP);
-            CallMethodWithConvention(model, symbol.GetMethod!);
+            CallMethodWithConvention(model, symbol.GetMethod!, isImplicitThis: isImplicitThis);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
             AddInstruction(OpCode.TUCK);
-            CallMethodWithConvention(model, symbol.SetMethod!, CallingConvention.StdCall);
+            CallMethodWithConvention(model, symbol.SetMethod!, CallingConvention.StdCall, isImplicitThis: isImplicitThis);
         }
     }
 

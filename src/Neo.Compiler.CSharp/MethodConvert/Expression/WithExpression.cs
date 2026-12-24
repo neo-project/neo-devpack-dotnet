@@ -47,7 +47,7 @@ internal partial class MethodConvert
 
             if (cloneMethod is not null)
             {
-                CallInstanceMethod(model, cloneMethod, instanceOnStack: true, Array.Empty<ArgumentSyntax>());
+                CallInstanceMethod(model, cloneMethod, instanceOnStack: true, Array.Empty<ArgumentSyntax>(), receiverType: type);
             }
             else
             {

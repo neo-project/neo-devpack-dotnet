@@ -13,6 +13,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler.CSharp.UnitTests.Syntax;
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Neo.Compiler.CSharp.UnitTests;
@@ -31,7 +32,10 @@ public static class TestHelper
         };
     }
 
-    public static CompilationContext CompileSingleContract(string sourceCode, CompilationOptions? options = null)
+    public static CompilationContext CompileSingleContract(
+        string sourceCode,
+        CompilationOptions? options = null,
+        IEnumerable<MetadataReference>? extraReferences = null)
     {
         var tempFile = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");
         File.WriteAllText(tempFile, sourceCode);
@@ -40,7 +44,10 @@ public static class TestHelper
         {
             var engine = new CompilationEngine(options ?? CreateDefaultOptions());
             var references = CompilerReferences.Value;
-            var contexts = engine.Compile([tempFile], references.All, references.Framework);
+            IEnumerable<MetadataReference> allReferences = extraReferences is null
+                ? references.All
+                : [.. references.All, .. extraReferences];
+            var contexts = engine.Compile([tempFile], allReferences, references.Framework);
 
             Assert.AreEqual(1, contexts.Count, "Expected exactly one contract compilation context.");
             return contexts[0];

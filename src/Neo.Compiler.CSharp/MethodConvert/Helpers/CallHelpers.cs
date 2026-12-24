@@ -87,7 +87,7 @@ internal partial class MethodConvert
     /// <param name="instanceOnStack">Whether the instance is on the stack.</param>
     /// <param name="arguments">The list of arguments for the method call.</param>
     /// <param name="evaluatedInstanceExpression">The source expression for a receiver already evaluated by conditional access.</param>
-    private void CallInstanceMethod(SemanticModel model, IMethodSymbol symbol, bool instanceOnStack, IReadOnlyList<ArgumentSyntax> arguments, ExpressionSyntax? evaluatedInstanceExpression = null)
+    private void CallInstanceMethod(SemanticModel model, IMethodSymbol symbol, bool instanceOnStack, IReadOnlyList<ArgumentSyntax> arguments, ExpressionSyntax? evaluatedInstanceExpression = null, ITypeSymbol? receiverType = null)
     {
         using var anonymousVariableScope = PreserveAnonymousVariables();
         PushOutStaticFieldSyncScope();
@@ -159,7 +159,7 @@ internal partial class MethodConvert
 
             HandleInstanceOnStack(symbol, instanceOnStack, methodCallingConvention);
 
-            EmitMethodCall(convert, symbol);
+            EmitMethodCall(model, convert, symbol, evaluatedInstanceExpression, receiverType);
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -265,7 +265,7 @@ internal partial class MethodConvert
             else
                 HandleInstanceExpression(model, symbol, instanceExpression, methodCallingConvention, beforeArguments: false);
 
-            EmitMethodCall(convert, symbol);
+            EmitMethodCall(model, convert, symbol, instanceExpression, isImplicitThis: instanceExpression is null);
             RestoreRecursiveByRefParameters(savedRecursiveParameters);
         }
         finally
@@ -352,7 +352,7 @@ internal partial class MethodConvert
     /// <param name="symbol">The method symbol representing the method to call.</param>
     /// <param name="callingConvention">The calling convention to use for the method call.</param>
     /// <param name="instanceExpression">The receiver used to resolve virtual dispatch.</param>
-    private void CallMethodWithConvention(SemanticModel model, IMethodSymbol symbol, CallingConvention callingConvention = CallingConvention.Cdecl, ExpressionSyntax? instanceExpression = null)
+    private void CallMethodWithConvention(SemanticModel model, IMethodSymbol symbol, CallingConvention callingConvention = CallingConvention.Cdecl, ExpressionSyntax? instanceExpression = null, ITypeSymbol? receiverType = null, bool isImplicitThis = false)
     {
         using var anonymousVariableScope = PreserveAnonymousVariables();
         PushOutStaticFieldSyncScope();
@@ -371,7 +371,7 @@ internal partial class MethodConvert
                 ReverseStackItems(pc);
 
             if (convert is null)
-                CallVirtual(symbol);
+                CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression, receiverType, isImplicitThis));
             else
                 EmitCall(convert);
 
@@ -921,14 +921,81 @@ internal partial class MethodConvert
             ConvertInstanceExpression(model, instanceExpression);
     }
 
-    private void EmitMethodCall(MethodConvert? convert, IMethodSymbol symbol)
+    private static ExpressionSyntax? TryGetConditionalAccessReceiver(SyntaxNode binding)
+    {
+        SyntaxNode current = binding;
+        while (current.Parent is not null)
+        {
+            switch (current.Parent)
+            {
+                case ConditionalAccessExpressionSyntax conditional when ReferenceEquals(conditional.WhenNotNull, current):
+                    return conditional.Expression;
+                case ConditionalAccessExpressionSyntax conditional when ReferenceEquals(conditional.Expression, current):
+                case InvocationExpressionSyntax invocation when ReferenceEquals(invocation.Expression, current):
+                case MemberAccessExpressionSyntax memberAccess when ReferenceEquals(memberAccess.Expression, current):
+                case ElementAccessExpressionSyntax elementAccess when ReferenceEquals(elementAccess.Expression, current):
+                case AssignmentExpressionSyntax assignment when ReferenceEquals(assignment.Left, current):
+                case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression) && ReferenceEquals(postfix.Operand, current):
+                    current = current.Parent;
+                    continue;
+                default:
+                    return null;
+            }
+        }
+        return null;
+    }
+
+    private static ITypeSymbol? TryGetConditionalAccessReceiverType(SemanticModel model, SyntaxNode binding)
+    {
+        ExpressionSyntax? receiver = TryGetConditionalAccessReceiver(binding);
+        return receiver is null ? null : model.GetModelForNode(receiver).GetTypeInfo(receiver).Type;
+    }
+
+    private INamedTypeSymbol ResolveReceiverStaticType(
+        SemanticModel model,
+        IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression,
+        ITypeSymbol? receiverType = null,
+        bool isImplicitThis = false)
+    {
+        ITypeSymbol? candidateType = receiverType;
+        if (candidateType is null && instanceExpression is not null)
+            candidateType = model.GetModelForNode(instanceExpression).GetTypeInfo(instanceExpression).Type;
+
+        if (candidateType is INamedTypeSymbol namedReceiver &&
+            (SymbolEqualityComparer.Default.Equals(namedReceiver, symbol.ContainingType) ||
+             Helper.InheritsFrom(namedReceiver, symbol.ContainingType)))
+        {
+            return namedReceiver;
+        }
+
+        if (isImplicitThis &&
+            !Symbol.IsStatic &&
+            !symbol.IsStatic &&
+            Symbol.ContainingType is INamedTypeSymbol selfType &&
+            (SymbolEqualityComparer.Default.Equals(selfType, symbol.ContainingType) ||
+             Helper.InheritsFrom(selfType, symbol.ContainingType)))
+        {
+            return selfType;
+        }
+
+        return symbol.ContainingType;
+    }
+
+    private void EmitMethodCall(
+        SemanticModel model,
+        MethodConvert? convert,
+        IMethodSymbol symbol,
+        ExpressionSyntax? instanceExpression,
+        ITypeSymbol? receiverType = null,
+        bool isImplicitThis = false)
     {
         Dictionary<byte, byte>? aliases = _byRefAliasParameters.Count > 0 && _byRefAliasParameters.Peek().Count > 0
             ? _byRefAliasParameters.Peek().ToDictionary(p => p.Value.Original, p => p.Value.Alias)
             : null;
 
         if (convert is null)
-            CallVirtual(symbol, aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
+            CallVirtual(symbol, ResolveReceiverStaticType(model, symbol, instanceExpression, receiverType, isImplicitThis), aliases is null ? -1 : _context.GetOrAddByRefAliasSignature(aliases));
         else if (aliases is not null)
             EmitCall(_context.AddByRefAliasMethod(convert, aliases));
         else
@@ -1023,20 +1090,36 @@ internal partial class MethodConvert
         if (target._inline && !_context.Options.NoInline)
             EmitInlineInstructions(target);
         else
-            Jump(OpCode.CALL_L, target._startTarget);
+        {
+            Instruction call = Jump(OpCode.CALL_L, target._startTarget);
+            _directCallTargets[call] = target;
+        }
     }
 
     // Helper method to emit inline instructions
     private void EmitInlineInstructions(MethodConvert target)
     {
+        foreach (MethodConvert delegateTarget in target._delegateTargets)
+            _delegateTargets.Add(delegateTarget);
         for (int i = 0; i < target._instructions.Count - 1; i++)
-            AddInstruction(target._instructions[i].Clone());
+        {
+            Instruction source = target._instructions[i];
+            Instruction cloned = AddInstruction(source.Clone());
+            if (target._virtualCallInstructions.TryGetValue(source, out var vcall))
+                _virtualCallInstructions[cloned] = vcall;
+            if (target._pushaTargets.TryGetValue(source, out var pushaTarget))
+                _pushaTargets[cloned] = pushaTarget;
+            if (target._directCallTargets.TryGetValue(source, out var directTarget))
+                _directCallTargets[cloned] = directTarget;
+            if (target._delegateCallSignatures.TryGetValue(source, out var delegateSig))
+                _delegateCallSignatures[cloned] = delegateSig;
+        }
     }
 
     private static bool HasByRefAliasVariants(IMethodSymbol symbol)
         => symbol.Parameters.Count(p => p.RefKind is RefKind.Ref or RefKind.Out) > 1;
 
-    private void CallVirtual(IMethodSymbol symbol, int byRefAliasIndex = -1)
+    private void CallVirtual(IMethodSymbol symbol, INamedTypeSymbol receiverType, int byRefAliasIndex = -1)
     {
         if (symbol.ContainingType.TypeKind == TypeKind.Interface)
             throw new CompilationException(symbol.ContainingType, DiagnosticId.InterfaceCall, "Interfaces are not supported.");
@@ -1071,15 +1154,17 @@ internal partial class MethodConvert
         Instruction callInstruction = AddInstruction(OpCode.CALLA);
         int argumentCount = symbol.Parameters.Length + (NeedInstanceConstructor(symbol) ? 1 : 0);
         callInstruction.IndirectCallSignature = new IR.IrCallSignature(argumentCount, !symbol.ReturnsVoid);
+        var callInfo = (receiverType, index, symbol);
+        _virtualCallInstructions[callInstruction] = callInfo;
     }
 
-    private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null)
+    private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
     {
         var convert = _context.ConvertMethod(model, method);
-        InvokeMethod(convert, delegateType);
+        InvokeMethod(convert, delegateType, isVTableEntry);
     }
 
-    private void InvokeMethod(MethodConvert convert, ITypeSymbol? delegateType = null)
+    private void InvokeMethod(MethodConvert convert, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
     {
         if (delegateType is INamedTypeSymbol { TypeKind: TypeKind.Delegate } type)
         {
@@ -1100,6 +1185,11 @@ internal partial class MethodConvert
             if (aliases.Count > 0)
                 convert = _context.AddByRefAliasMethod(convert, aliases);
         }
-        Jump(OpCode.PUSHA, convert._startTarget);
+        Instruction pusha = Jump(OpCode.PUSHA, convert._startTarget);
+        if (!isVTableEntry)
+        {
+            _delegateTargets.Add(convert);
+            _pushaTargets[pusha] = convert;
+        }
     }
 }
