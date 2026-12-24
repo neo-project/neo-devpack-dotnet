@@ -58,6 +58,11 @@ namespace Neo.Compiler
         private readonly Stack<List<ILocalSymbol>> _blockSymbols = new();
         private readonly List<Instruction> _instructions = new();
         private readonly HashSet<MethodConvert> _callees = new();
+        private readonly HashSet<MethodConvert> _delegateTargets = new();
+        private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
+        private readonly Dictionary<Instruction, MethodConvert> _directCallTargets = new();
+        private readonly Dictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> _delegateCallSignatures = new();
+        private readonly Dictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCallInstructions = new();
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
         private readonly JumpTarget _startTarget = new();
         private readonly Dictionary<ILabelSymbol, JumpTarget> _labels = new(SymbolEqualityComparer.Default);
@@ -87,11 +92,36 @@ namespace Neo.Compiler
 
         /// <summary>
         /// The set of in-contract methods this method directly calls through a statically
-        /// resolvable CALL (or inline expansion). Used to follow the intra-contract call graph
-        /// when verifying the <c>[Safe]</c> ABI flag. Virtual/dynamic (CALLA) dispatch and
-        /// cross-contract (CALLT) calls are not represented here.
+        /// resolvable CALL (or inline expansion).
         /// </summary>
         public IReadOnlyCollection<MethodConvert> Callees => _callees;
+
+        /// <summary>
+        /// Delegate or method-group targets materialized via PUSHA outside vtable construction.
+        /// </summary>
+        public IReadOnlyCollection<MethodConvert> DelegateTargets => _delegateTargets;
+
+        internal CallingConvention CallingConvention => _callingConvention;
+
+        /// <summary>
+        /// Maps non-vtable <c>PUSHA</c> instructions to their target methods.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, MethodConvert> PushaTargets => _pushaTargets;
+
+        /// <summary>
+        /// Maps direct <c>CALL</c>/<c>CALL_L</c> instructions to their target methods.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, MethodConvert> DirectCallTargets => _directCallTargets;
+
+        /// <summary>
+        /// Maps non-virtual delegate <c>CALLA</c> instructions to their argument count and return flag.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> DelegateCallSignatures => _delegateCallSignatures;
+
+        /// <summary>
+        /// Maps virtual-dispatch <c>CALLA</c> instructions to their receiver type, slot index, and target symbol.
+        /// </summary>
+        internal IReadOnlyDictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCallInstructions => _virtualCallInstructions;
 
         public IReadOnlyList<(ILocalSymbol Symbol, byte SlotIndex)> Variables => _variableSymbols;
         public bool IsEmpty => _instructions.Count == 0
@@ -265,6 +295,14 @@ namespace Neo.Compiler
                 };
                 RebindCapturedStaticField(copy, aliases);
                 clone._instructions.Add(copy);
+                if (_virtualCallInstructions.TryGetValue(instruction, out var vcall))
+                    clone._virtualCallInstructions[copy] = vcall;
+                if (_pushaTargets.TryGetValue(instruction, out var pushaTarget))
+                    clone._pushaTargets[copy] = pushaTarget;
+                if (_directCallTargets.TryGetValue(instruction, out var directTarget))
+                    clone._directCallTargets[copy] = directTarget;
+                if (_delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
+                    clone._delegateCallSignatures[copy] = delegateSig;
                 instructions.Add(instruction, copy);
             }
 
@@ -276,6 +314,8 @@ namespace Neo.Compiler
 
             foreach (MethodConvert callee in _callees)
                 clone._callees.Add(callee);
+            foreach (MethodConvert delegateTarget in _delegateTargets)
+                clone._delegateTargets.Add(delegateTarget);
             clone._variableSymbols.AddRange(_variableSymbols);
             clone.CapturedLocalSymbols.UnionWith(CapturedLocalSymbols);
             if (clone._instructions.Count > 0)
@@ -286,9 +326,21 @@ namespace Neo.Compiler
         internal void CopyAliasFrom(MethodConvert source)
         {
             foreach (Instruction instruction in source._instructions)
+            {
                 _instructions.Add(instruction);
+                if (source._virtualCallInstructions.TryGetValue(instruction, out var vcall))
+                    _virtualCallInstructions[instruction] = vcall;
+                if (source._pushaTargets.TryGetValue(instruction, out var pushaTarget))
+                    _pushaTargets[instruction] = pushaTarget;
+                if (source._directCallTargets.TryGetValue(instruction, out var directTarget))
+                    _directCallTargets[instruction] = directTarget;
+                if (source._delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
+                    _delegateCallSignatures[instruction] = delegateSig;
+            }
             foreach (MethodConvert callee in source._callees)
                 _callees.Add(callee);
+            foreach (MethodConvert delegateTarget in source._delegateTargets)
+                _delegateTargets.Add(delegateTarget);
             _variableSymbols.AddRange(source._variableSymbols);
             CapturedLocalSymbols.UnionWith(source.CapturedLocalSymbols);
             if (_instructions.Count > 0)
@@ -305,6 +357,7 @@ namespace Neo.Compiler
                     instruction.Target?.Instruction == original._startTarget.Instruction)
                 {
                     instruction.Target = alias._startTarget;
+                    _directCallTargets[instruction] = alias;
                 }
             }
         }

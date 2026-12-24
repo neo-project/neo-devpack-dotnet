@@ -261,21 +261,22 @@ internal partial class MethodConvert
 
     private void ConvertPropertyIdentifierNameComplexAssignment(SemanticModel model, ITypeSymbol type, SyntaxToken operatorToken, IPropertySymbol left, ExpressionSyntax right)
     {
+        bool isImplicitThis = !left.IsStatic;
         if (!NeedInstanceConstructor(left.GetMethod!))
         {
-            CallMethodWithConvention(model, left.GetMethod!);
+            CallMethodWithConvention(model, left.GetMethod!, isImplicitThis: isImplicitThis);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
             AddInstruction(OpCode.DUP);
-            CallMethodWithConvention(model, left.SetMethod!);
+            CallMethodWithConvention(model, left.SetMethod!, isImplicitThis: isImplicitThis);
         }
         else
         {
             AddInstruction(OpCode.LDARG0);
             AddInstruction(OpCode.DUP);
-            CallMethodWithConvention(model, left.GetMethod!);
+            CallMethodWithConvention(model, left.GetMethod!, isImplicitThis: isImplicitThis);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
             AddInstruction(OpCode.TUCK);
-            CallMethodWithConvention(model, left.SetMethod!, CallingConvention.StdCall);
+            CallMethodWithConvention(model, left.SetMethod!, CallingConvention.StdCall, isImplicitThis: isImplicitThis);
         }
     }
 

@@ -62,7 +62,7 @@ internal partial class MethodConvert
                 ConvertExpression(model, expression.Expression);
                 ConvertExpression(model, expression.ArgumentList.Arguments[0].Expression);
                 AddInstruction(OpCode.SWAP);
-                CallMethodWithConvention(model, property.GetMethod, CallingConvention.Cdecl);
+                CallMethodWithConvention(model, property.GetMethod, CallingConvention.Cdecl, receiverType: model.GetTypeInfo(expression.Expression).Type);
                 return;
             }
             CallMethodWithInstanceExpression(model, property.GetMethod!, expression.Expression, expression.ArgumentList.Arguments.ToArray());
@@ -108,7 +108,12 @@ internal partial class MethodConvert
     {
         if (model.GetSymbolInfo(expression).Symbol is IPropertySymbol property)
         {
-            CallInstanceMethod(model, property.GetMethod!, instanceOnStack: true, expression.ArgumentList.Arguments.ToArray());
+            CallInstanceMethod(
+                model,
+                property.GetMethod!,
+                instanceOnStack: true,
+                expression.ArgumentList.Arguments.ToArray(),
+                receiverType: TryGetConditionalAccessReceiverType(model, expression));
             return;
         }
 
