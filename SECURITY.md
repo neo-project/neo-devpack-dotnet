@@ -6,6 +6,8 @@ Security fixes are developed against the `master-n3` branch and the latest publi
 
 ## Out of scope
 
+Low-severity findings are outside the scope of the Neo vulnerability bounty program and are not eligible for monetary rewards.
+
 Compiler correctness issues are outside the scope of this security policy. This includes cases where a compiled smart contract produces different results on the Neo VM than the equivalent C# code. These issues can be reported in a public GitHub issue to improve the compiler, but are not classified as security vulnerabilities under this policy.
 
 Smart contract developers are responsible for writing unit tests to verify that their logic behaves as intended when executed on the Neo VM.
