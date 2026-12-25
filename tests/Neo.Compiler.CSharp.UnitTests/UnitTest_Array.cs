@@ -103,6 +103,7 @@ namespace Neo.Compiler.CSharp.UnitTests
             //test (1+5)*7 == 42
             var bequal = result as Struct != null;
             Assert.IsTrue(bequal);
+            Assert.AreEqual(0, Contract.TestStructArray0());
         }
 
         [TestMethod]

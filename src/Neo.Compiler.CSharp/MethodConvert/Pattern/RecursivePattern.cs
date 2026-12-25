@@ -125,16 +125,18 @@ internal partial class MethodConvert
         }
 
         AccessSlot(OpCode.LDLOC, localIndex);
+        IRecursivePatternOperation? patternOperation = subpattern.Parent?.Parent is RecursivePatternSyntax recursivePattern
+            ? model.GetOperation(recursivePattern) as IRecursivePatternOperation
+            : null;
         if (property.ContainingType.SpecialType == SpecialType.System_Array &&
             property.Name == nameof(System.Array.Length) &&
-            subpattern.Parent?.Parent is RecursivePatternSyntax recursivePattern &&
-            model.GetOperation(recursivePattern) is IRecursivePatternOperation { MatchedType: IArrayTypeSymbol { Rank: > 1 } arrayType })
+            patternOperation is { MatchedType: IArrayTypeSymbol { Rank: > 1 } arrayType })
         {
             EmitMultiDimensionalArrayLength(this, arrayType.Rank);
         }
         else
         {
-            CallMethodWithConvention(model, property.GetMethod);
+            CallMethodWithConvention(model, property.GetMethod, receiverType: patternOperation?.MatchedType);
         }
         object? constantValue = model.GetConstantValue(constantPattern.Expression).Value;
         Push(constantValue);

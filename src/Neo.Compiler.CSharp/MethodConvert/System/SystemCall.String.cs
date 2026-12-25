@@ -101,6 +101,12 @@ internal partial class MethodConvert
         using var tempScope = PreserveAnonymousVariables();
         byte charSlot = AddAnonymousVariable();
         byte countSlot = AddAnonymousVariable();
+
+        // Named arguments may be reordered, but C# still evaluates them in source order.
+        bool countFirst = countExpression.SpanStart < charExpression.SpanStart;
+        if (countFirst)
+            EvaluateCount();
+
         if (charConstant.HasValue && charConstant.Value is char character)
         {
             Push(NormalizeCharForUtf8(character).ToString());
@@ -112,8 +118,8 @@ internal partial class MethodConvert
         }
         StLoc(charSlot);
 
-        ConvertExpression(model, countExpression);
-        StLoc(countSlot);
+        if (!countFirst)
+            EvaluateCount();
 
         JumpTarget validCountTarget = new();
         LdLoc(countSlot);
@@ -138,6 +144,12 @@ internal partial class MethodConvert
 
         endTarget.Instruction = Nop();
         ChangeType(StackItemType.ByteString);
+
+        void EvaluateCount()
+        {
+            ConvertExpression(model, countExpression);
+            StLoc(countSlot);
+        }
     }
 
     private static void HandleStringPickItem(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression,
@@ -2385,7 +2397,14 @@ internal partial class MethodConvert
 
         methodConvert.AccessSlot(OpCode.STLOC, strSlot);           // instance
         methodConvert.AccessSlot(OpCode.STLOC, oldSlot);           // oldValue
-        methodConvert.AccessSlot(OpCode.STLOC, newSlot);           // newValue
+        // string.Replace removes matches when newValue is null. Normalize it once before scanning.
+        var storeReplacement = new JumpTarget();
+        methodConvert.Dup();
+        methodConvert.IsNull();
+        methodConvert.JumpIfFalse(storeReplacement);
+        methodConvert.Drop();
+        methodConvert.Push("");
+        storeReplacement.Instruction = methodConvert.AccessSlot(OpCode.STLOC, newSlot);
 
         // oldLen = oldValue.Length; C# throws on an empty oldValue, so fault here too
         // (ASSERT faults on a zero length) instead of looping forever.
@@ -2395,36 +2414,63 @@ internal partial class MethodConvert
         methodConvert.AccessSlot(OpCode.LDLOC, oldLenSlot);
         methodConvert.Assert();
 
-        // cursor = 0
-        methodConvert.Push0();
-        methodConvert.AccessSlot(OpCode.STLOC, cursorSlot);
-
-        // The result is accumulated in the single value that stays on the evaluation stack for
-        // the whole loop, so it is neither stored nor reloaded per iteration: both the loop
-        // start and the noMoreMatches target expect exactly this item, and nothing else.
-        methodConvert.Push("");
-
         var loopStart = new JumpTarget();
-        var noMoreMatches = new JumpTarget();
+        var appendTail = new JumpTarget();
         var unchanged = new JumpTarget();
         var done = new JumpTarget();
 
+        // index = StdLib.memorySearch(str, oldValue, start); goto notFound if it is -1.
+        // Consumes start from the top of the stack.
+        void FindMatch(JumpTarget notFound)
+        {
+            methodConvert.AccessSlot(OpCode.LDLOC, oldSlot);
+            methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
+            methodConvert.CallContractMethod(NativeContract.StdLib.Hash, "memorySearch", 3, true);
+            methodConvert.AccessSlot(OpCode.STLOC, indexSlot);
+
+            methodConvert.AccessSlot(OpCode.LDLOC, indexSlot);
+            methodConvert.PushM1();
+            methodConvert.JumpIfEqual(notFound);
+        }
+
+        // result += newValue; cursor = index + oldLen. Scanning resumes right after the match,
+        // which also avoids re-matching inside newValue when it contains oldValue.
+        void AppendNewValue()
+        {
+            methodConvert.AccessSlot(OpCode.LDLOC, newSlot);
+            methodConvert.Cat();
+
+            methodConvert.AccessSlot(OpCode.LDLOC, indexSlot);
+            methodConvert.AccessSlot(OpCode.LDLOC, oldLenSlot);
+            methodConvert.Add();
+            methodConvert.AccessSlot(OpCode.STLOC, cursorSlot);
+        }
+
+        // The first match creates the accumulator: result = str[..index] + newValue. It then
+        // stays on the evaluation stack, so it is neither stored nor reloaded per iteration.
+        // CAT/LEFT/SUBSTR/RIGHT push buffers, so it is only converted once, at the end.
+        methodConvert.Push0();
+        FindMatch(unchanged);
+        methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
+        methodConvert.AccessSlot(OpCode.LDLOC, indexSlot);
+        methodConvert.Left(null);
+        AppendNewValue();
+
+        // Skip the next search if oldValue no longer fits. Checked only once: doing it on
+        // every iteration costs more GAS than it saves when there are many matches.
+        methodConvert.AccessSlot(OpCode.LDLOC, cursorSlot);
+        methodConvert.AccessSlot(OpCode.LDLOC, oldLenSlot);
+        methodConvert.Add();
+        methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
+        methodConvert.Size();
+        methodConvert.JumpIfGreater(appendTail);
+
         loopStart.Instruction = methodConvert.Nop();
 
-        // index = StdLib.memorySearch(str, oldValue, cursor)
         methodConvert.AccessSlot(OpCode.LDLOC, cursorSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, oldSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
-        methodConvert.CallContractMethod(NativeContract.StdLib.Hash, "memorySearch", 3, true);
-        methodConvert.AccessSlot(OpCode.STLOC, indexSlot);
-
-        // if (index == -1) goto noMoreMatches
-        methodConvert.AccessSlot(OpCode.LDLOC, indexSlot);
-        methodConvert.PushM1();
-        methodConvert.JumpIfEqual(noMoreMatches);
+        FindMatch(appendTail);
 
         // result += str[cursor..index] + newValue   (stack: [result] -> [result'])
-        // CAT/SUBSTR/RIGHT push buffers, so the accumulator is only converted once, at the end.
         methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
         methodConvert.AccessSlot(OpCode.LDLOC, cursorSlot);
         methodConvert.AccessSlot(OpCode.LDLOC, indexSlot);
@@ -2432,27 +2478,13 @@ internal partial class MethodConvert
         methodConvert.Sub();                                       // length of the gap
         methodConvert.SubStr();                                    // str[cursor..index]
         methodConvert.Cat();
-        methodConvert.AccessSlot(OpCode.LDLOC, newSlot);
-        methodConvert.Cat();
-
-        // cursor = index + oldLen; keep scanning right after the match, which also avoids
-        // re-matching inside newValue when it contains oldValue.
-        methodConvert.AccessSlot(OpCode.LDLOC, indexSlot);
-        methodConvert.AccessSlot(OpCode.LDLOC, oldLenSlot);
-        methodConvert.Add();
-        methodConvert.AccessSlot(OpCode.STLOC, cursorSlot);
+        AppendNewValue();
 
         methodConvert.JumpAlways(loopStart);
 
         // No further match: append the remaining tail and return.
-        noMoreMatches.Instruction = methodConvert.Nop();
-
-        // cursor == 0 means no occurrence was replaced at all, so the input is already the
-        // result and can be returned without copying it.
-        methodConvert.AccessSlot(OpCode.LDLOC, cursorSlot);
-        methodConvert.JumpIfFalse(unchanged);
-
         // stack: [result] -> [result + str[cursor..]]
+        appendTail.Instruction = methodConvert.Nop();
         methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
         methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
         methodConvert.Size();
@@ -2463,10 +2495,10 @@ internal partial class MethodConvert
         methodConvert.ChangeType(StackItemType.ByteString);
         methodConvert.JumpAlways(done);
 
+        // No occurrence at all: the input is already the result.
         unchanged.Instruction = methodConvert.Nop();
-        methodConvert.Drop();                                      // discard the empty accumulator
         methodConvert.AccessSlot(OpCode.LDLOC, strSlot);
-        methodConvert.ChangeType(StackItemType.ByteString);        // CAT/SUBSTR results are buffers
+        methodConvert.ChangeType(StackItemType.ByteString);
 
         done.Instruction = methodConvert.Nop();
     }

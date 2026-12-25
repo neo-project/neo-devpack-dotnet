@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -406,6 +407,12 @@ internal partial class MethodConvert
             case SpecialType.System_UInt32:
             case SpecialType.System_Int64:
             case SpecialType.System_UInt64:
+                var integerExpression = ExtractExpression(argument);
+                if (TryGetIntegerConstant(model, integerExpression, out var value))
+                    methodConvert.Push(value.ToString(CultureInfo.InvariantCulture));
+                else
+                    methodConvert.ConvertObjectToString(model, integerExpression);
+                return;
             case SpecialType.System_Boolean:
                 methodConvert.ConvertObjectToString(model, ExtractExpression(argument));
                 return;

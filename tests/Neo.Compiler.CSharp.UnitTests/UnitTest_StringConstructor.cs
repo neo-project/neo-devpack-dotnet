@@ -26,6 +26,14 @@ public class UnitTest_StringConstructor
     }
 
     [TestMethod]
+    public void StringCharCountConstructor_EvaluatesNamedArgumentsInSourceOrder()
+    {
+        var contract = DeployContract();
+
+        Assert.AreEqual("AA", contract.CountFirst());
+    }
+
+    [TestMethod]
     public void StringCharCountConstructor_OverMaxItemSizeReportsDiagnostic()
     {
         var context = TestHelper.CompileSingleContract("""
@@ -111,6 +119,15 @@ public class UnitTest_StringConstructor
 
                 [DisplayName("dynamicChar")]
                 public static string DynamicChar(int value) => new string((char)value, 2);
+
+                [DisplayName("countFirst")]
+                public static string CountFirst()
+                {
+                    int count = 1;
+                    return new string(
+                        count: ++count,
+                        c: count == 2 ? 'A' : 'B');
+                }
             }
             """;
 
@@ -141,5 +158,8 @@ public class UnitTest_StringConstructor
 
         [DisplayName("dynamicChar")]
         public abstract string? DynamicChar(int value);
+
+        [DisplayName("countFirst")]
+        public abstract string? CountFirst();
     }
 }

@@ -142,7 +142,7 @@ internal partial class MethodConvert
 
         ConvertExpression(model, unary.Operand);
         AddInstruction(OpCode.OVER);
-        CallMethodWithConvention(model, lengthProperty.GetMethod);
+        CallMethodWithConvention(model, lengthProperty.GetMethod, receiverType: implicitIndexer.Instance?.Type);
         AddInstruction(OpCode.SWAP);
         AddInstruction(OpCode.SUB);
     }
@@ -328,7 +328,7 @@ internal partial class MethodConvert
                         ? complex.Expressions : [element];
                     foreach (ExpressionSyntax argument in arguments)
                         ConvertExpression(model, argument);
-                    CallMethodWithConvention(model, addMethod, CallingConvention.StdCall);
+                    CallMethodWithConvention(model, addMethod, CallingConvention.StdCall, receiverType: collectionType);
                     if (!addMethod.ReturnsVoid)
                         AddInstruction(OpCode.DROP);
                 }
@@ -354,6 +354,9 @@ internal partial class MethodConvert
             return;
         }
 
+        ITypeSymbol? initializerReceiverType = initializer.Parent is AssignmentExpressionSyntax parentAssignment
+            ? model.GetTypeInfo(parentAssignment.Left).Type
+            : model.GetTypeInfo(initializer.Parent!).Type;
         foreach (ExpressionSyntax e in initializer.Expressions)
         {
             if (e is not AssignmentExpressionSyntax ae)
@@ -407,7 +410,7 @@ internal partial class MethodConvert
                         ConvertIndexerInitializerArgument(model, elementAccess);
                         ConvertExpression(model, ae.Right);
                         AddInstruction(OpCode.REVERSE3);
-                        CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl);
+                        CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, receiverType: initializerReceiverType);
                     }
                     else
                     {
@@ -416,7 +419,7 @@ internal partial class MethodConvert
                         CopyStructValueBeforeStore(model, property.Type, ae.Right);
                         if (NeedInstanceConstructor(property.SetMethod!))
                             AddInstruction(OpCode.OVER);
-                        CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl);
+                        CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, receiverType: initializerReceiverType);
                     }
                     break;
                 default:

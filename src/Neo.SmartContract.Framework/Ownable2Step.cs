@@ -61,7 +61,7 @@ namespace Neo.SmartContract.Framework
         [Safe]
         public static UInt160? GetOwner()
         {
-            return (UInt160)OwnerStorage.Get(ByteString.Empty)!;
+            return (UInt160)OwnerStorage.Get()!;
         }
 
         /// <summary>
@@ -71,13 +71,22 @@ namespace Neo.SmartContract.Framework
         [Safe]
         public static UInt160? GetPendingOwner()
         {
-            return (UInt160)PendingOwnerStorage.Get(ByteString.Empty)!;
+            return (UInt160)PendingOwnerStorage.Get()!;
         }
 
         protected static bool IsOwner()
         {
             UInt160? owner = GetOwner();
             return owner is not null && Runtime.CheckWitness(owner);
+        }
+
+        private static UInt160 GetAuthorizedOwner()
+        {
+            UInt160? owner = GetOwner();
+            if (owner is null || !Runtime.CheckWitness(owner))
+                throw new System.InvalidOperationException("No Authorization!");
+
+            return owner;
         }
 
         public delegate void OnOwnershipTransferStartedDelegate(UInt160? previousOwner, UInt160? newOwner);
@@ -113,22 +122,20 @@ namespace Neo.SmartContract.Framework
         /// </summary>
         public static void TransferOwnership(UInt160 newOwner)
         {
-            if (!IsOwner())
-                throw new System.InvalidOperationException("No Authorization!");
+            UInt160 previousOwner = GetAuthorizedOwner();
 
             ExecutionEngine.Assert(newOwner.IsValidAndNotZero, "owner must be valid");
 
-            UInt160? previousOwner = GetOwner();
             ExecutionEngine.Assert(previousOwner != newOwner, "owner must change");
 
             // A new proposal supersedes any earlier one; emit a terminal event for the dropped
             // candidate so off-chain indexers never see a pending offer left dangling.
             var pendingOwnerStorage = PendingOwnerStorage;
-            UInt160? oldPending = (UInt160)pendingOwnerStorage.Get(ByteString.Empty)!;
+            UInt160? oldPending = (UInt160)pendingOwnerStorage.Get()!;
             if (oldPending is not null)
                 OnOwnershipTransferCanceled(previousOwner, oldPending);
 
-            pendingOwnerStorage.Put(ByteString.Empty, newOwner);
+            pendingOwnerStorage.Put(newOwner);
             OnOwnershipTransferStarted(previousOwner, newOwner);
         }
 
@@ -139,14 +146,14 @@ namespace Neo.SmartContract.Framework
         public static void AcceptOwnership()
         {
             var pendingOwnerStorage = PendingOwnerStorage;
-            UInt160? pendingOwner = (UInt160)pendingOwnerStorage.Get(ByteString.Empty)!;
+            UInt160? pendingOwner = (UInt160)pendingOwnerStorage.Get()!;
             ExecutionEngine.Assert(pendingOwner is not null, "no pending owner");
             ExecutionEngine.Assert(pendingOwner!.IsValidAndNotZero, "no pending owner");
             ExecutionEngine.Assert(Runtime.CheckWitness(pendingOwner), "only pending owner");
 
             UInt160? previousOwner = GetOwner();
-            OwnerStorage.Put(ByteString.Empty, pendingOwner);
-            pendingOwnerStorage.Delete(ByteString.Empty);
+            OwnerStorage.Put(pendingOwner);
+            pendingOwnerStorage.Delete();
             OnOwnershipTransferred(previousOwner, pendingOwner);
         }
 
@@ -156,15 +163,14 @@ namespace Neo.SmartContract.Framework
         /// </summary>
         public static void CancelOwnershipTransfer()
         {
-            if (!IsOwner())
-                throw new System.InvalidOperationException("No Authorization!");
+            UInt160 previousOwner = GetAuthorizedOwner();
 
             var pendingOwnerStorage = PendingOwnerStorage;
-            UInt160? pendingOwner = (UInt160)pendingOwnerStorage.Get(ByteString.Empty)!;
+            UInt160? pendingOwner = (UInt160)pendingOwnerStorage.Get()!;
             ExecutionEngine.Assert(pendingOwner is not null, "no pending owner");
 
-            pendingOwnerStorage.Delete(ByteString.Empty);
-            OnOwnershipTransferCanceled(GetOwner(), pendingOwner);
+            pendingOwnerStorage.Delete();
+            OnOwnershipTransferCanceled(previousOwner, pendingOwner);
         }
 
         /// <summary>
@@ -174,13 +180,10 @@ namespace Neo.SmartContract.Framework
         /// </summary>
         public static void RenounceOwnership()
         {
-            if (!IsOwner())
-                throw new System.InvalidOperationException("No Authorization!");
-
-            UInt160? previousOwner = GetOwner();
-            OwnerStorage.Delete(ByteString.Empty);
-            OwnerInitializedStorage.Put(ByteString.Empty, true);
-            PendingOwnerStorage.Delete(ByteString.Empty);
+            UInt160 previousOwner = GetAuthorizedOwner();
+            OwnerStorage.Delete();
+            OwnerInitializedStorage.Put(true);
+            PendingOwnerStorage.Delete();
             OnOwnershipTransferred(previousOwner, null);
         }
 
@@ -199,7 +202,7 @@ namespace Neo.SmartContract.Framework
         {
             if (update)
             {
-                if (OwnerInitializedStorage.GetBoolean(ByteString.Empty))
+                if (OwnerInitializedStorage.GetBoolean())
                     return;
 
                 ExecutionEngine.Assert(GetOwner() is null, "owner initialization state is inconsistent");
@@ -210,8 +213,8 @@ namespace Neo.SmartContract.Framework
             UInt160 initialOwner = (UInt160)data;
             ExecutionEngine.Assert(initialOwner.IsValidAndNotZero, "owner must be valid");
 
-            OwnerStorage.Put(ByteString.Empty, initialOwner);
-            OwnerInitializedStorage.Put(ByteString.Empty, true);
+            OwnerStorage.Put(initialOwner);
+            OwnerInitializedStorage.Put(true);
             OnOwnershipTransferred(null, initialOwner);
         }
     }

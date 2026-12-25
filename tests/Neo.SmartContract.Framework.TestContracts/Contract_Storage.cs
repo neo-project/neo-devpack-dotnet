@@ -435,6 +435,134 @@ namespace Neo.SmartContract.Framework.UnitTests.TestClasses
         }
 
         #endregion
+
+        #region OneByteKey
+
+        public static bool TestPutOneByteKey(byte key, byte[] value)
+        {
+            Storage.Put(Storage.CurrentContext, key, (ByteString)value);
+            return true;
+        }
+
+        public static byte[] TestGetOneByteKey(byte key)
+        {
+            return (byte[])Storage.Get(Storage.CurrentReadOnlyContext, key)!;
+        }
+
+        public static void TestDeleteOneByteKey(byte key)
+        {
+            Storage.Delete(Storage.CurrentContext, key);
+        }
+
+        public static bool TestLocalPutOneByteKey(byte key, byte[] value)
+        {
+            Storage.Put(key, (ByteString)value);
+            return true;
+        }
+
+        public static byte[] TestLocalGetOneByteKey(byte key)
+        {
+            return (byte[])Storage.Get(key)!;
+        }
+
+        public static void TestLocalDeleteOneByteKey(byte key)
+        {
+            Storage.Delete(key);
+        }
+
+        public static bool TestLocalPutOneByteKeyInteger(byte key, BigInteger value)
+        {
+            Storage.Put(key, value);
+            return true;
+        }
+
+        public static void PutOneByteKeyBytes(byte key, byte[] value)
+            => Storage.Put(Storage.CurrentContext, key, value);
+
+        public static void LocalPutOneByteKeyBytes(byte key, byte[] value)
+            => Storage.Put(key, value);
+
+        public static void PutOneByteKeyInteger(byte key, BigInteger value)
+            => Storage.Put(Storage.CurrentContext, key, value);
+
+        public static void PutOneByteKeyReadOnly(byte key, byte[] value)
+            => Storage.Put(Storage.CurrentReadOnlyContext, key, value);
+
+        public static void DeleteOneByteKeyReadOnly(byte key)
+            => Storage.Delete(Storage.CurrentReadOnlyContext, key);
+
+        public static ByteString? ReadRawKey(byte[] key) => Storage.Get(key);
+
+        public static void PutRawKey(ByteString key, ByteString value) => Storage.Put(key, value);
+
+        public static ByteString? ReadAndDeletePrefix(ByteString prefix)
+        {
+            var map = new LocalStorageMap(prefix);
+            var value = map.Get();
+            map.Delete();
+            return value;
+        }
+
+        public static ByteString? RoundTripPrefix(ByteString prefix, ByteString value, bool writePrefix)
+        {
+            var map = new LocalStorageMap(prefix);
+            if (writePrefix)
+            {
+                map.Put(value);
+                return map.Get(ByteString.Empty);
+            }
+            map.Put(ByteString.Empty, value);
+            return map.Get();
+        }
+
+        public static bool RoundTripMarker(ByteString prefix, bool value, bool writePrefix)
+        {
+            var map = new LocalStorageMap(prefix);
+            if (writePrefix)
+            {
+                map.Put(value);
+                return map.GetBoolean(ByteString.Empty);
+            }
+            map.Put(ByteString.Empty, value);
+            return map.GetBoolean();
+        }
+
+        public static ByteString? ReadConstantOneByteKey(bool local)
+            => local ? Storage.Get(0xFF) : Storage.Get(Storage.CurrentReadOnlyContext, 0xFF);
+
+        public static void DeleteConstantOneByteKey(bool local)
+        {
+            if (local)
+                Storage.Delete(0xFF);
+            else
+                Storage.Delete(Storage.CurrentContext, 0xFF);
+        }
+
+        public static void PutConstantOneByteKeyBytes(bool local, byte[] value)
+        {
+            if (local)
+                Storage.Put(0xFF, value);
+            else
+                Storage.Put(Storage.CurrentContext, 0xFF, value);
+        }
+
+        public static void PutConstantOneByteKeyString(bool local, ByteString value)
+        {
+            if (local)
+                Storage.Put(0xFF, value);
+            else
+                Storage.Put(Storage.CurrentContext, 0xFF, value);
+        }
+
+        public static void PutConstantOneByteKeyInteger(bool local, BigInteger value)
+        {
+            if (local)
+                Storage.Put(0xFF, value);
+            else
+                Storage.Put(Storage.CurrentContext, 0xFF, value);
+        }
+
+        #endregion
     }
 #pragma warning restore CS8604
 }

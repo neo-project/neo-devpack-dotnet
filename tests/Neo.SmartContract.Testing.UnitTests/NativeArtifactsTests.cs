@@ -13,8 +13,8 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
 using Neo.Cryptography.ECC;
 using Neo.SmartContract.Testing.Exceptions;
+using System;
 using System.Linq;
-using System.Reflection;
 
 namespace Neo.SmartContract.Testing.UnitTests
 {
@@ -158,8 +158,9 @@ namespace Neo.SmartContract.Testing.UnitTests
 
             engine.SetTransactionSigners(TestEngine.Bob);
 
-            var exception = Assert.ThrowsExactly<TestException>(() => _ = engine.Native.NEO.RegisterPrice = 123);
-            Assert.IsInstanceOfType<TargetInvocationException>(exception.InnerException);
+            var exception = Assert.ThrowsExactly<TestException>(() => _ = engine.Native.NEO.RegisterPrice = 456);
+            Assert.IsInstanceOfType<InvalidOperationException>(exception.InnerException);
+            Assert.AreEqual(123, engine.Native.NEO.RegisterPrice);
         }
     }
 }
