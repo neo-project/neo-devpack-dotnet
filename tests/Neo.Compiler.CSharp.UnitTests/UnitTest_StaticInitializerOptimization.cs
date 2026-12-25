@@ -1397,6 +1397,425 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(166), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GenericStaticFieldReadThroughTypeParameterMatchesInitializedSlot(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper<T>
+            {
+                public static int Value = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Sample : SmartContract
+            {
+                static int Read<T>() => Helper<T>.Value;
+                public static BigInteger Get() => Read<int>();
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(99), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GenericStaticFieldSlotsWorkForNestedGenericsArraysMethodsPropertiesAndMutations(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.Numerics;
+            using System.Runtime.CompilerServices;
+
+            public static class SlotHelper<T>
+            {
+                public static int Seed = 10;
+                public static int Value = Seed + 5;
+                public static int Prop { get; set; } = 7;
+                public static int GetValue() => Value;
+            }
+
+            public static class Outer<T>
+            {
+                public static class Inner
+                {
+                    public static int Value = 11;
+                }
+
+                public static class Inner<U>
+                {
+                    public static int Value = 13;
+                }
+            }
+
+            public static class ArraySlotHelper<T>
+            {
+                public static int Value = 17;
+            }
+
+            public class Sample : SmartContract
+            {
+                private static void AddTwo(ref int target) => target += 2;
+
+                private static int ReadAndBump<T>(int delta)
+                {
+                    SlotHelper<T>.Value += delta;
+                    AddTwo(ref SlotHelper<T>.Value);
+                    Func<int> lambda = () => SlotHelper<T>.Value;
+                    return lambda() + SlotHelper<T>.GetValue() + SlotHelper<T>.Prop;
+                }
+
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                private static int ReadInline<T>() => Outer<T>.Inner.Value;
+
+                private static int ReadNested<T, U>() =>
+                    ReadInline<T>() + Outer<T>.Inner<U>.Value + ArraySlotHelper<T[]>.Value;
+
+                public static BigInteger Get()
+                {
+                    // SlotHelper<int>.Value: 15 + 3 + 2 = 20 -> 20 + 20 + 7 = 47
+                    int a = ReadAndBump<int>(3);
+                    // SlotHelper<string>.Value is a distinct slot: 15 + 10 + 2 = 27 -> 27 + 27 + 7 = 61
+                    int b = ReadAndBump<string>(10);
+                    // Outer<int>.Inner.Value (11) + Outer<int>.Inner<string>.Value (13) + ArraySlotHelper<int[]>.Value (17) = 41
+                    int c = ReadNested<int, string>();
+                    // Confirm SlotHelper<int>.Value was not overwritten by SlotHelper<string>.Value
+                    return a + b + c + SlotHelper<int>.Value;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 47 + 61 + 41 + 20 = 169
+        Assert.AreEqual(new BigInteger(169), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConstantFalseBranchDoesNotTriggerStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Sample : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    if (false) return Helper.Ping();
+                    return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(BigInteger.Zero, contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void StaticallyUnreachableBranchesSkipStaticInitializersAndPreserveGotoTargets(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class DeadElse { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d1", 1); return 1; } }
+            public static class DeadTernaryTrue { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d2", 1); return 1; } }
+            public static class DeadTernaryFalse { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d3", 1); return 1; } }
+            public static class DeadAnd { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d4", 1); return 1; } }
+            public static class DeadOr { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d5", 1); return 1; } }
+            public static class DeadWhile { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d6", 1); return 1; } }
+            public static class DeadForBody { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d7", 1); return 1; } }
+            public static class DeadForIncr { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d8", 1); return 1; } }
+            public static class DeadSwitchStmt { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d9", 1); return 1; } }
+            public static class DeadSwitchExpr { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d10", 1); return 1; } }
+            public static class DeadAfterReturn { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d11", 1); return 1; } }
+            public static class DeadBeforeGoto { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d12", 1); return 1; } }
+            public static class DeadTypeOf { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d13", 1); return 1; } }
+            public static class DeadNameOf { private static readonly int B = Mark(); public static int Ping() => 1; private static int Mark() { Storage.Put(Storage.CurrentContext, "d14", 1); return 1; } }
+            public static class LiveGotoTarget { private static readonly int B = Mark(); public static int Ping() => 7; private static int Mark() { Storage.Put(Storage.CurrentContext, "live", 30); return 30; } }
+
+            public class Sample : SmartContract
+            {
+                private const bool Disabled = false;
+
+                private static int HelperMethod()
+                {
+                    if (true) return 5;
+                    return DeadAfterReturn.Ping();
+                }
+
+                public static BigInteger Get()
+                {
+                    int acc = 0;
+                    if (true) acc += 1; else acc += DeadElse.Ping();
+                    acc += false ? DeadTernaryTrue.Ping() : 0;
+                    acc += true ? 0 : DeadTernaryFalse.Ping();
+                    if (Disabled && DeadAnd.Ping() > 0) acc += 100;
+                    if (true || DeadOr.Ping() > 0) acc += 2;
+                    while (false) acc += DeadWhile.Ping();
+                    for (int i = 0; false; i += DeadForIncr.Ping()) acc += DeadForBody.Ping();
+                    switch (1)
+                    {
+                        case 1:
+                            acc += 3;
+                            break;
+                        case 2:
+                            acc += DeadSwitchStmt.Ping();
+                            break;
+                    }
+                    acc += 1 switch { 1 => 4, _ => DeadSwitchExpr.Ping() };
+                    _ = typeof(DeadTypeOf);
+                    _ = nameof(DeadNameOf.Ping);
+                    acc += HelperMethod();
+
+                    goto LiveLabel;
+                    acc += DeadBeforeGoto.Ping();
+                    LiveLabel:
+                    acc += LiveGotoTarget.Ping();
+
+                    BigInteger deadFlags =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "d1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d7")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d8")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d9")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d10")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d11")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d12")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d13")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "d14");
+
+                    return deadFlags * 1000 + acc + (BigInteger)Storage.Get(Storage.CurrentContext, "live");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // deadFlags == 0; acc = 1 + 2 + 3 + 4 + 5 + 7 = 22; live = 30 -> 52
+        Assert.AreEqual(new BigInteger(52), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnusedOverrideDoesNotTriggerStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class A { public virtual int Get() => 42; }
+            public class B : A { public override int Get() => Helper.Ping(); }
+
+            public class Sample : SmartContract
+            {
+                private static int Unused() => new B().Get();
+                public static BigInteger Get() =>
+                    new A().Get() - 42 + (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(BigInteger.Zero, contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ReachableReceiverTypesFilterVirtualOverridesAccurately(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class DeadOverrideHelper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 1;
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "deadOverride", 1); return 1; }
+            }
+
+            public static class LiveDirectHelper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 10;
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "liveDirect", 20); return 20; }
+            }
+
+            public static class LiveFactoryHelper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 5;
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "liveFactory", 30); return 30; }
+            }
+
+            public static class SiblingHelper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 1;
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "sibling", 1); return 1; }
+            }
+
+            public static class GenericOverrideHelper<T>
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 7;
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, typeof(T) == typeof(int) ? "genInt" : "genStr", 40);
+                    return 40;
+                }
+            }
+
+            public class BaseA { public virtual int Get() => 2; }
+            public class DeadB : BaseA { public override int Get() => DeadOverrideHelper.Ping(); }
+            public class LiveB : BaseA { public override int Get() => LiveDirectHelper.Ping(); }
+            public class LiveC : BaseA { public override int Get() => LiveFactoryHelper.Ping(); }
+
+            public class SiblingBase { public virtual int Eval() => 3; public int Other() => 4; }
+            public class SiblingClean : SiblingBase { }
+            public class SiblingDirty : SiblingBase { public override int Eval() => SiblingHelper.Ping(); }
+
+            public class GenBase<T> { public virtual int Get() => 1; }
+            public class GenDerived<T> : GenBase<T> { public override int Get() => GenericOverrideHelper<T>.Ping(); }
+
+            public class Sample : SmartContract
+            {
+                private static int Unused() => new DeadB().Get();
+                private static BaseA MakeC() => new LiveC();
+
+                public static BigInteger Get()
+                {
+                    BaseA a = new BaseA();
+                    if (false) a = new DeadB();
+                    BaseA direct = new LiveB();
+                    BaseA fromFactory = MakeC();
+
+                    SiblingDirty dirty = new SiblingDirty();
+                    SiblingClean clean = new SiblingClean();
+                    int siblingPart = dirty.Other() + clean.Eval();
+
+                    GenBase<int> genInt = new GenDerived<int>();
+                    GenDerived<string> unusedStr = new GenDerived<string>();
+                    _ = unusedStr;
+
+                    BigInteger unexpected =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "deadOverride")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "sibling")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "genStr");
+
+                    return unexpected * 1000
+                        + a.Get()
+                        + direct.Get()
+                        + fromFactory.Get()
+                        + siblingPart
+                        + genInt.Get()
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "liveDirect")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "liveFactory")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "genInt");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // unexpected == 0;
+        // a.Get() (2) + direct.Get() (10) + fromFactory.Get() (5) + siblingPart (4 + 3) + genInt.Get() (7)
+        // + liveDirect (20) + liveFactory (30) + genInt (40) = 121
+        Assert.AreEqual(new BigInteger(121), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

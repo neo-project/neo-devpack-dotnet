@@ -76,9 +76,10 @@ internal partial class MethodConvert
             ? _inlineMethodSymbols.Peek()
             : _typeOfContext as IMethodSymbol ?? Symbol;
         bool isGeneric = caller.IsGenericMethod || caller.ContainingType.IsGenericType;
-        bool needsContext = expression.DescendantNodes().Any(n =>
-            n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax or DefaultExpressionSyntax or CastExpressionSyntax ||
-            n.IsKind(SyntaxKind.DefaultLiteralExpression));
+        bool needsContext = isGeneric && expression.DescendantNodes().Any(n =>
+            n is TypeOfExpressionSyntax or ArrayCreationExpressionSyntax or DefaultExpressionSyntax or CastExpressionSyntax or GenericNameSyntax ||
+            n.IsKind(SyntaxKind.DefaultLiteralExpression) ||
+            (n is SimpleNameSyntax && model.GetSymbolInfo(n).Symbol is { ContainingType: { } containing } && ContainsTypeParameters(containing)));
         return isGeneric && needsContext
             ? _context.ConvertContextualLambda(model, symbol, caller)
             : _context.ConvertMethod(model, symbol);

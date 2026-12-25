@@ -235,7 +235,7 @@ internal partial class MethodConvert
         JumpTarget endTarget = new();
         if (left.IsStatic)
         {
-            byte index = _context.AddStaticField(left);
+            byte index = AddStaticField(left, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
@@ -339,7 +339,7 @@ internal partial class MethodConvert
         JumpTarget endTarget = new();
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
+            byte index = AddStaticField(field, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);

@@ -48,7 +48,7 @@ internal partial class MethodConvert
         if (!NeedInstanceConstructor(Symbol))
         {
             IFieldSymbol backingField = Array.Find(fields, p => SymbolEqualityComparer.Default.Equals(p.AssociatedSymbol, property))!;
-            byte backingFieldIndex = _context.AddStaticField(backingField);
+            byte backingFieldIndex = AddStaticField(backingField);
             switch (Symbol.MethodKind)
             {
                 case MethodKind.PropertyGet:
@@ -169,7 +169,7 @@ internal partial class MethodConvert
             AddInstruction(OpCode.DROP);
             if (!NeedInstanceConstructor(Symbol))
             {
-                AccessSlot(OpCode.LDSFLD, _context.AddStaticField(backingField));
+                AccessSlot(OpCode.LDSFLD, AddStaticField(backingField));
             }
             else
             {

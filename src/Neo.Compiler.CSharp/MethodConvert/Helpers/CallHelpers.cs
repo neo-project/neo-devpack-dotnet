@@ -643,6 +643,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
+            field = ResolveFieldSymbol(field, model.Compilation);
             byte fieldIndex = _context.AddStaticField(field);
             if (captureOnly)
             {
@@ -811,6 +812,8 @@ internal partial class MethodConvert
 
     private void ProcessOutFieldSymbol(IParameterSymbol parameter, IFieldSymbol field, byte? instanceSlot, bool instanceSlotIsLocal = false)
     {
+        if (field.IsStatic)
+            field = ResolveFieldSymbol(field);
         bool parameterCaptured = _context.TryGetCapturedStaticField(parameter, out var parameterIndex);
         byte fieldIndex = field.IsStatic
             ? _context.AddStaticField(field)
@@ -862,7 +865,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
+            byte index = AddStaticField(field);
             AccessSlot(OpCode.STSFLD, index);
             return;
         }
@@ -1049,7 +1052,7 @@ internal partial class MethodConvert
 
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null)
     {
-        var convert = _context.ConvertMethod(model, method);
+        var convert = _context.ConvertMethod(model, ResolveMethodTypeArguments(model, method));
         InvokeMethod(convert, delegateType);
     }
 

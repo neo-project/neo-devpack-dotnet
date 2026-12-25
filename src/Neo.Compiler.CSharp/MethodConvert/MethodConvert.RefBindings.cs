@@ -274,7 +274,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
+            byte index = AddStaticField(field);
             return RefBinding.StaticField(index);
         }
 

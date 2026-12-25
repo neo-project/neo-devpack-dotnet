@@ -222,7 +222,7 @@ internal partial class MethodConvert
     {
         if (left.IsStatic)
         {
-            byte index = _context.AddStaticField(left);
+            byte index = AddStaticField(left, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
             AddInstruction(OpCode.DUP);
@@ -283,7 +283,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
+            byte index = AddStaticField(field, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
             AddInstruction(OpCode.DUP);
@@ -359,7 +359,7 @@ internal partial class MethodConvert
             else
             {
                 Swap();
-                EmitCall(_context.ConvertMethod(model, operatorSymbol));
+                EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, operatorSymbol)));
                 EmitCompoundAssignmentOutConversion(model, operation, operatorSymbol.ReturnType);
             }
             return;
@@ -400,7 +400,7 @@ internal partial class MethodConvert
         if (!rightCanBeNull)
         {
             Swap();
-            EmitCall(_context.ConvertMethod(model, operatorSymbol));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, operatorSymbol)));
             EmitCompoundAssignmentOutConversion(model, operation, operatorSymbol.ReturnType);
             Jump(OpCode.JMP_L, endTarget);
 
@@ -413,7 +413,7 @@ internal partial class MethodConvert
             JumpIfTrue(rightNullTarget);
 
             Swap();
-            EmitCall(_context.ConvertMethod(model, operatorSymbol));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, operatorSymbol)));
             EmitCompoundAssignmentOutConversion(model, operation, operatorSymbol.ReturnType);
             Jump(OpCode.JMP_L, endTarget);
 
@@ -431,9 +431,9 @@ internal partial class MethodConvert
             return;
 
         if (IsNullableValueType(sourceType) && !IsNullableValueType(conversion.Parameters[0].Type))
-            EmitLiftedUnaryOperation(sourceType, () => EmitCall(_context.ConvertMethod(model, conversion)));
+            EmitLiftedUnaryOperation(sourceType, () => EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, conversion))));
         else
-            EmitCall(_context.ConvertMethod(model, conversion));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, conversion)));
     }
 
     private void EmitLiftedComplexAssignmentOperator(SemanticModel model, ITypeSymbol type, SyntaxToken operatorToken, ExpressionSyntax right)
