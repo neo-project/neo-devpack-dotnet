@@ -658,6 +658,139 @@ public class UnitTest_StaticFieldByRef
         }
         """;
 
+    private const string StaticCtorHelperBoxedSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate int Callback(ref int value);
+
+        public static class Helper
+        {
+            public static int X;
+            public static int Write(ref int value) { return value; }
+
+            public static int Go()
+            {
+                X = 55;
+                Callback d = Write;
+                return d(ref X);
+            }
+        }
+
+        public class Sample : SmartContract
+        {
+            static int Seen;
+            static Sample() { Seen = Helper.Go(); }
+            public static int Run() => Seen;
+        }
+        """;
+
+    private const string StaticCtorTransitiveAndVirtualHelperBoxedSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate int Callback(ref int value);
+
+        public static class TransitiveHelper
+        {
+            public static int BaseSeed = 50;
+            public static int X;
+            public static int Write(ref int value) { X += 5; return value; }
+
+            public static int Go()
+            {
+                X = BaseSeed;
+                Callback d = Write;
+                return d(ref X);
+            }
+        }
+
+        public static class StepB
+        {
+            public static int Run() => TransitiveHelper.Go();
+        }
+
+        public static class StepA
+        {
+            public static int Run() => StepB.Run();
+        }
+
+        public static class PropertyHelper
+        {
+            public static int PropX;
+            public static int Read(ref int value) => value;
+
+            public static int Target
+            {
+                set
+                {
+                    PropX = value;
+                    Callback d = Read;
+                    PropX = d(ref PropX) + 1;
+                }
+            }
+        }
+
+        public abstract class VirtualInitBase
+        {
+            public abstract int Init();
+        }
+
+        public class VirtualInitDerived : VirtualInitBase
+        {
+            public static int VirtualX;
+            public static int Read(ref int value) => value;
+
+            public override int Init()
+            {
+                VirtualX = 77;
+                Callback d = Read;
+                return d(ref VirtualX);
+            }
+        }
+
+        public class Sample : SmartContract
+        {
+            static int TransitiveSeen;
+            static int PropSeen;
+            static int VirtualSeen;
+
+            static Sample()
+            {
+                TransitiveSeen = StepA.Run();
+                PropertyHelper.Target = 33;
+                PropSeen = PropertyHelper.PropX;
+                VirtualInitBase v = new VirtualInitDerived();
+                VirtualSeen = v.Init();
+            }
+
+            public static int Run() => TransitiveSeen * 10000 + PropSeen * 100 + VirtualSeen;
+        }
+        """;
+
+    private const string StaticFieldInitializerHelperBoxedSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate int Callback(ref int value);
+
+        public static class InitHelper
+        {
+            public static int X;
+            public static int Write(ref int value) { X += 5; return value; }
+
+            public static int Go()
+            {
+                X = 50;
+                Callback d = Write;
+                return d(ref X);
+            }
+        }
+
+        public class Sample : SmartContract
+        {
+            static int Seen = InitHelper.Go();
+            public static int Run() => Seen;
+        }
+        """;
+
     private const string ConstructorAndRefLocalForwardSource = """
         using Neo.SmartContract.Framework;
 
@@ -1152,6 +1285,51 @@ public class UnitTest_StaticFieldByRef
         Assert.AreEqual(new BigInteger(55), contract.ForwardParamViaChainedRefLocal());
         Assert.AreEqual(new BigInteger(55), contract.ForwardViaRefLocalToDirectStaticField());
         Assert.AreEqual(new BigInteger(55), contract.ForwardViaOutRefLocalParam());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void StaticConstructorHelperBoxedField(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(StaticCtorHelperBoxedSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<ExternalOnlyBoxedTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(55), contract.Run());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void StaticConstructorTransitivePropertyAndVirtualHelperBoxedFields(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(StaticCtorTransitiveAndVirtualHelperBoxedSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<ExternalOnlyBoxedTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(553477), contract.Run());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void StaticFieldInitializerHelperBoxedField(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(StaticFieldInitializerHelperBoxedSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<ExternalOnlyBoxedTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(55), contract.Run());
     }
 
     [TestMethod]

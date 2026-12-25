@@ -76,19 +76,9 @@ internal partial class MethodConvert
         HashSet<IFieldSymbol> defaultInitializedFields = new(SymbolEqualityComparer.Default);
         List<Instruction> defaultInitializers = new();
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
-        int staticFieldInitializationStart = _instructions.Count;
+        int initialStart = _instructions.Count;
+        int staticFieldInitializationStart = initialStart;
         bool initializedAny;
-
-        if (Symbol.MethodKind == MethodKind.StaticConstructor && SyntaxNode is not null)
-        {
-            SemanticModel ctorModel = model.GetModelForNode(SyntaxNode);
-            foreach (SyntaxNode node in SyntaxNode.DescendantNodes())
-            {
-                if (ctorModel.GetSymbolInfo(node).Symbol is IFieldSymbol { IsStatic: true, IsConst: false } field &&
-                    _context.IsBoxedStaticField(field))
-                    _context.AddStaticField(field);
-            }
-        }
 
         // Converting initializers and vtable methods can discover more static slots.
         // Keep vtable initialization ahead of every static field initializer.
@@ -190,7 +180,13 @@ internal partial class MethodConvert
         _instructions.RemoveRange(defaultsStart, _instructions.Count - defaultsStart);
         // C# initializes all fields to their defaults before running explicit initializers.
         // A later field without an initializer must not overwrite an earlier assignment.
-        _instructions.InsertRange(0, defaultInitializers);
+        _instructions.InsertRange(initialStart, defaultInitializers);
+        if (initialStart > 0 && _instructions.Count > initialStart)
+        {
+            var staticInitialization = _instructions[initialStart..];
+            _instructions.RemoveRange(initialStart, staticInitialization.Count);
+            _instructions.InsertRange(0, staticInitialization);
+        }
 
         void InitializeClass(INamedTypeSymbol @class)
         {

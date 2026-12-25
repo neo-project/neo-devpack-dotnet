@@ -247,6 +247,12 @@ namespace Neo.Compiler
                 // This is where the actual method implementation is converted
                 ConvertSource(model);
 
+                // Static constructors can introduce static fields, boxed static fields, and vtables
+                // through helper calls, so emit static initialization after converting the body and
+                // prepend it ahead of the constructor instructions.
+                if (Symbol.MethodKind == MethodKind.StaticConstructor)
+                    ProcessStaticFields(model);
+
                 // Step 7: Insert initialization instructions if needed
                 // This includes initializing static fields and local variables
                 // This might insert INITSLOT instruction to the beginning of the method
