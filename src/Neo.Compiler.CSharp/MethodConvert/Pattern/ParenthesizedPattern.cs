@@ -11,6 +11,7 @@
 
 extern alias scfx;
 
+using System.Collections.Generic;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
@@ -25,6 +26,8 @@ internal partial class MethodConvert
     /// <param name="model">The semantic model providing context and information about parenthesized pattern.</param>
     /// <param name="pattern">The parenthesized pattern to be converted.</param>
     /// <param name="localIndex">The index of the local variable.</param>
+    /// <param name="prefixNode">Optional shared property-pattern prefix node for the current scrutinee.</param>
+    /// <param name="cachedPrefixSlots">Optional list tracking allocated prefix cache slots.</param>
     /// <remarks>
     /// You can put parentheses around any pattern.
     /// Typically, you do that to emphasize or change the precedence in logical patterns,
@@ -33,8 +36,13 @@ internal partial class MethodConvert
     /// <example>
     /// <c>return value is (> 1 and < 100);</c>
     /// </example>
-    private void ConvertParenthesizedPatternSyntax(SemanticModel model, ParenthesizedPatternSyntax pattern, byte localIndex)
+    private void ConvertParenthesizedPatternSyntax(
+        SemanticModel model,
+        ParenthesizedPatternSyntax pattern,
+        byte localIndex,
+        SubpatternPrefixNode? prefixNode,
+        List<byte>? cachedPrefixSlots)
     {
-        ConvertPattern(model, pattern.Pattern, localIndex);
+        ConvertPattern(model, pattern.Pattern, localIndex, prefixNode, cachedPrefixSlots);
     }
 }

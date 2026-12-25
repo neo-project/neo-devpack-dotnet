@@ -50,9 +50,9 @@ public static bool MatchPair(Pair pair)
     }
 
     [TestMethod]
-    public void RecursivePattern_NonConstantPropertyPattern_Fails()
+    public void RecursivePattern_NonConstantPropertyPattern_Compiles()
     {
-        Helper.AssertClassCompilationFails(@"
+        Helper.AssertClassCompilationSucceeds(@"
 public class NumberHolder
 {
     public int Value { get; set; }
@@ -61,13 +61,13 @@ public class NumberHolder
 public static bool MatchGreaterThanZero(NumberHolder value)
 {
     return value is { Value: > 0 };
-}", "Recursive patterns should reject non-constant property subpatterns.");
+}", "Recursive patterns should support non-constant property subpatterns.");
     }
 
     [TestMethod]
-    public void RecursivePattern_FieldPattern_Fails()
+    public void RecursivePattern_FieldPattern_Compiles()
     {
-        Helper.AssertClassCompilationFails(@"
+        Helper.AssertClassCompilationSucceeds(@"
 public class FieldHolder
 {
     public int Value;
@@ -76,6 +76,6 @@ public class FieldHolder
 public static bool MatchField(FieldHolder value)
 {
     return value is { Value: 1 };
-}", "Recursive patterns should reject field members and require properties.");
+}", "Recursive patterns should support field members.");
     }
 }

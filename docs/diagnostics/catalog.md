@@ -87,7 +87,6 @@ This catalog is the stable landing page for analyzer and compiler diagnostics. E
 | <a id="nc4058"></a>[NC4058](#nc4058) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4059"></a>[NC4059](#nc4059) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4060"></a>[NC4060](#nc4060) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
-| <a id="nc4061"></a>[NC4061](#nc4061) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4062"></a>[NC4062](#nc4062) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4063"></a>[NC4063](#nc4063) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4065"></a>[NC4065](#nc4065) | String accumulation inside a loop (`+=`, `s = s + x`, interpolation, `string.Concat`/`Format`, or `StringBuilder` appends) extends the accumulated value on every iteration. Bound the accumulated length and iteration count, or move the accumulation outside the loop. |
