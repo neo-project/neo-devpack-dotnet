@@ -712,14 +712,18 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task FileLocalType_IsFlagged()
+    public async Task FileLocalType_IsAllowed()
     {
         var test = """
-                   {|#0:file|} class LocalType {}
+                   file class LocalClass {}
+                   file struct LocalStruct {}
+                   file enum LocalEnum { First, Second }
+                   file interface ILocalInterface { int GetValue(); }
+                   file record LocalRecord { public int Value; }
+                   file record struct LocalRecordStruct { public int Value; }
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.FileLocalTypeRuleId).WithLocation(0);
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
     [TestMethod]

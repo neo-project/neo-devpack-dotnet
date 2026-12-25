@@ -41,7 +41,6 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["top_level_statements"] = ["NC4047"],
             ["function_pointer"] = ["NC4048"],
             ["extended_property_pattern"] = ["NC4061"],
-            ["file_local_types"] = ["NC4053"],
             ["numeric_intptr_and_uintptr"] = ["NC4046"],
             ["collection_expression_spread_elements"] = ["NC4062"],
             ["ref_readonly_parameters"] = ["NC4054"],
