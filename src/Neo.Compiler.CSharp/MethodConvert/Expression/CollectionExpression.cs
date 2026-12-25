@@ -638,10 +638,27 @@ internal partial class MethodConvert
         if (!conversion.IsUserDefined || conversion.MethodSymbol is not IMethodSymbol method)
             return null;
 
-        if (IsNoOpConversion(method) || !IsDeclaredByCurrentCompilation(spreadModel, method))
+        if (IsNoOpConversion(method) || IsBuiltInNoOpSpreadConversion(method))
             return null;
 
-        return method;
+        if (IsDeclaredByCurrentCompilation(spreadModel, method))
+            return method;
+
+        throw CompilationException.UnsupportedSyntax(
+            spreadElement,
+            $"Collection spread element conversion '{method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' is not supported.");
+    }
+
+    private static bool IsBuiltInNoOpSpreadConversion(IMethodSymbol method)
+    {
+        return method.Parameters.Length == 1
+            && method.ContainingType.ToDisplayString() == "System.Numerics.BigInteger"
+            && method.ReturnType.ToDisplayString() == "System.Numerics.BigInteger"
+            && method.Parameters[0].Type.SpecialType is
+                SpecialType.System_Byte or SpecialType.System_SByte or
+                SpecialType.System_Int16 or SpecialType.System_UInt16 or
+                SpecialType.System_Int32 or SpecialType.System_UInt32 or
+                SpecialType.System_Int64 or SpecialType.System_UInt64;
     }
 
     private void EmitSpreadElementConversion(

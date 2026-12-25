@@ -597,6 +597,48 @@ public class UnitTest_CollectionSpread
         StringAssert.Contains(
             string.Join(Environment.NewLine, targetContext.Diagnostics.Select(p => p.ToString())),
             "Collection expression with spread elements is not supported for target type");
+
+        const string unsupportedExternalConversionSource = """
+            using Neo.SmartContract.Framework;
+
+            public class BadExternalConversionContract : SmartContract
+            {
+                public static UInt160[] SpreadStringsToHash(string[] values) => [.. values];
+            }
+            """;
+
+        var conversionContext = TestHelper.CompileSingleContract(unsupportedExternalConversionSource);
+        Assert.IsFalse(conversionContext.Success);
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, conversionContext.Diagnostics.Select(p => p.ToString())),
+            "Collection spread element conversion");
+
+        const string builtInBigIntegerConversionSource = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class BigIntegerSpreadContract : SmartContract
+            {
+                public static BigInteger SumFromInts(int[] values)
+                {
+                    BigInteger[] widened = [.. values, 10];
+                    return widened[0] + widened[1] + widened[2];
+                }
+            }
+            """;
+
+        var bigIntContext = TestHelper.CompileSingleContract(builtInBigIntegerConversionSource);
+        Assert.IsTrue(bigIntContext.Success, string.Join(Environment.NewLine, bigIntContext.Diagnostics.Select(p => p.ToString())));
+        var bigIntEngine = new TestEngine(true);
+        var bigIntContract = bigIntEngine.Deploy<BigIntegerSpreadProxy>(bigIntContext.CreateExecutable(), bigIntContext.CreateManifest());
+        Assert.AreEqual(new BigInteger(17), bigIntContract.SumFromInts([new BigInteger(3), new BigInteger(4)]));
+    }
+
+    public abstract class BigIntegerSpreadProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("sumFromInts")]
+        public abstract BigInteger? SumFromInts(IList<object> values);
     }
 
     public abstract class SpreadContract(SmartContractInitialize initialize)
