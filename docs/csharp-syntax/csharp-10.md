@@ -100,9 +100,9 @@ public static bool IsValid(object value, [System.Runtime.CompilerServices.Caller
 
 ### extended_property_pattern - Extended property patterns
 
-Status: unsupported
+Status: supported
 Scope: class
-Notes: Nested property patterns using dot notation trigger compiler exceptions. Roslyn would lower nested property patterns into helper checks, but Neo currently rejects the generated syntax.
+Notes: Extended property patterns traverse nested property and field access chains with null-safe short-circuiting and delegate leaf checks to pattern matching.
 ```csharp
 public class Inner { public int Value { get; set; } = 5; }
 public class Holder { public Inner Inner { get; set; } = new Inner(); }

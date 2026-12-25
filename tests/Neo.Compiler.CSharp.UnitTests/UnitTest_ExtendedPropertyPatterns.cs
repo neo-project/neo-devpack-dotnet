@@ -1,0 +1,398 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UnitTest_ExtendedPropertyPatterns.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.SmartContract.Testing;
+using System;
+using System.ComponentModel;
+using System.Linq;
+using System.Numerics;
+
+namespace Neo.Compiler.CSharp.UnitTests;
+
+[TestClass]
+public class UnitTest_ExtendedPropertyPatterns
+{
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    [TestMethod]
+    public void ExtendedPropertyPatterns_MatchDotNetSemantics(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using System;
+            using System.ComponentModel;
+            using Neo.SmartContract.Framework;
+
+            public class Contract : SmartContract
+            {
+                public struct Point
+                {
+                    public int X;
+                    public int Y { get; set; }
+
+                    public Point(int x, int y)
+                    {
+                        X = x;
+                        Y = y;
+                    }
+                }
+
+                public struct Bounds
+                {
+                    public Point Origin;
+                    public Point Size;
+                }
+
+                public class Leaf
+                {
+                    public string? Tag { get; set; }
+                    public int Code;
+                    public int? OptionalCode { get; set; }
+                }
+
+                public class Middle
+                {
+                    public Leaf? C { get; set; }
+                    public int Value { get; set; }
+                    public string? Text { get; set; }
+                    public int[]? Items { get; set; }
+                    public Point Pos;
+                    public Point? NullablePos { get; set; }
+                    public Bounds Box;
+                }
+
+                public class Outer
+                {
+                    public Middle? Inner { get; set; }
+                    public Middle? Other { get; set; }
+                    public (int Left, int Right)? Pair { get; set; }
+                }
+
+                public class BaseMetric
+                {
+                    public virtual int Score => 1;
+                }
+
+                public class BoostedMetric : BaseMetric
+                {
+                    public override int Score => 42;
+                }
+
+                public class MetricHolder
+                {
+                    public BaseMetric? Metric { get; set; }
+                }
+
+                public class ShortCircuitHolder
+                {
+                    public Middle? First { get; set; }
+                    public Middle Second => throw new Exception("Second property must not be evaluated.");
+                }
+
+                private static Outer? BuildSample(int id) => id switch
+                {
+                    0 => null,
+                    1 => new Outer { Inner = null },
+                    2 => new Outer { Inner = new Middle { Value = 42, C = null, Text = null, Items = null, Pos = new Point(5, 8), NullablePos = null } },
+                    3 => new Outer { Inner = new Middle { Value = 42, C = new Leaf { Tag = "hi", Code = 7, OptionalCode = 11 }, Text = "neo", Items = new[] { 1, 2, 4 }, Pos = new Point(5, 8), NullablePos = new Point(5, 9), Box = new Bounds { Origin = new Point(3, 4), Size = new Point(10, 20) } }, Other = new Middle { Pos = new Point(1, 2) }, Pair = (10, 20) },
+                    4 => new Outer { Inner = new Middle { Value = 0, C = new Leaf { Tag = null, Code = 0, OptionalCode = null }, Text = "ab", Items = new[] { 1, 9 }, Pos = new Point(10, 8), NullablePos = new Point(4, 9), Box = new Bounds { Origin = new Point(-1, 4), Size = new Point(10, 20) } }, Other = new Middle { Pos = new Point(1, 9) }, Pair = (10, 99) },
+                    _ => new Outer { Inner = new Middle { Value = 7, C = new Leaf { Tag = "other", Code = 3, OptionalCode = 0 }, Text = "abcd", Items = new[] { 2, 3, 4 }, Pos = new Point(0, 8), NullablePos = new Point(9, 1) }, Pair = null },
+                };
+
+                [DisplayName("matchTwoLevel")]
+                public static bool MatchTwoLevel(int id) => BuildSample(id) is Outer { Inner.Value: 42 };
+
+                [DisplayName("matchThreeLevel")]
+                public static bool MatchThreeLevel(int id) => BuildSample(id) is { Inner.C.Tag: "hi" };
+
+                [DisplayName("matchNullLeaf")]
+                public static bool MatchNullLeaf(int id) => BuildSample(id) is { Inner.C.Tag: null };
+
+                [DisplayName("matchStructFieldRange")]
+                public static bool MatchStructFieldRange(int id) => BuildSample(id) is { Inner.Pos.X: > 0 and < 10 };
+
+                [DisplayName("matchNestedStructField")]
+                public static bool MatchNestedStructField(int id) => BuildSample(id) is { Inner.Box.Origin.X: >= 0 };
+
+                [DisplayName("matchNullableStruct")]
+                public static bool MatchNullableStruct(int id) => BuildSample(id) is { Inner.NullablePos.X: 5 };
+
+                [DisplayName("matchNullableStructRange")]
+                public static bool MatchNullableStructRange(int id) => BuildSample(id) is { Inner.NullablePos.X: > 4 and < 10 };
+
+                [DisplayName("matchNotZero")]
+                public static bool MatchNotZero(int id) => BuildSample(id) is not { Inner.Value: 0 };
+
+                [DisplayName("matchBuiltInLength")]
+                public static bool MatchBuiltInLength(int id) => BuildSample(id) is { Inner.Text.Length: 3, Inner.Items.Length: 3 };
+
+                [DisplayName("matchNestedPatterns")]
+                public static bool MatchNestedPatterns(int id) => BuildSample(id) is { Inner.C: { Code: 7 }, Inner.Items: [1, .., 4] };
+
+                [DisplayName("matchMultipleBranches")]
+                public static bool MatchMultipleBranches(int id) => BuildSample(id) is { Inner.Pos.X: 5, Other.Pos.Y: 2 };
+
+                [DisplayName("matchNullableTuple")]
+                public static bool MatchNullableTuple(int id) => BuildSample(id) is { Pair.Left: 10, Pair.Right: 20 };
+
+                [DisplayName("captureVar")]
+                public static int CaptureVar(int id)
+                {
+                    if (BuildSample(id) is { Inner.Value: var v })
+                        return v;
+                    return -1;
+                }
+
+                [DisplayName("captureTypedInt")]
+                public static int CaptureTypedInt(int id)
+                {
+                    if (BuildSample(id) is { Inner.Value: int v } && v > 0)
+                        return v;
+                    return -1;
+                }
+
+                [DisplayName("captureNullableLeafDecl")]
+                public static int CaptureNullableLeafDecl(int id)
+                {
+                    if (BuildSample(id) is { Inner.C.OptionalCode: int code, Inner.C.Tag: string tag })
+                        return code * 10 + tag.Length;
+                    return -1;
+                }
+
+                [DisplayName("captureNullLeafWithVar")]
+                public static int CaptureNullLeafWithVar(int id)
+                {
+                    if (BuildSample(id) is { Inner.C.Tag: var tag })
+                        return tag is null ? 0 : tag.Length;
+                    return -1;
+                }
+
+                [DisplayName("captureWithOuterDesignation")]
+                public static int CaptureWithOuterDesignation(int id)
+                {
+                    if (BuildSample(id) is Outer { Inner.C.Code: int code, Inner.Text: _ } whole)
+                        return code * 10 + (whole.Inner!.Value);
+                    return -1;
+                }
+
+                [DisplayName("captureStructCopiesValue")]
+                public static int CaptureStructCopiesValue(int id)
+                {
+                    Outer? sample = BuildSample(id);
+                    if (sample is { Inner.Pos: var copy })
+                    {
+                        copy.X = 999;
+                        return sample.Inner!.Pos.X;
+                    }
+                    return -1;
+                }
+
+                [DisplayName("switchExpression")]
+                public static int SwitchExpression(int id) => BuildSample(id) switch
+                {
+                    null => -10,
+                    { Inner.C.Tag: "hi", Inner.Value: int v } => v + 100,
+                    { Inner.Value: 0 } => 0,
+                    { Inner.NullablePos.X: > 5 } => 50,
+                    { Inner.Value: var v } => v,
+                    _ => -1,
+                };
+
+                [DisplayName("switchStatement")]
+                public static int SwitchStatement(int id)
+                {
+                    switch (BuildSample(id))
+                    {
+                        case { Inner.C.Code: int code } when code > 5:
+                            return code;
+                        case { Inner.Text.Length: 2 }:
+                            return 22;
+                        case { Inner.Value: var v }:
+                            return v;
+                        default:
+                            return -1;
+                    }
+                }
+
+                [DisplayName("virtualProperty")]
+                public static bool VirtualProperty(bool boosted, bool isNull)
+                {
+                    MetricHolder holder = new MetricHolder
+                    {
+                        Metric = isNull ? null : (boosted ? new BoostedMetric() : new BaseMetric())
+                    };
+                    return holder is { Metric.Score: 42 };
+                }
+
+                [DisplayName("shortCircuitOnNull")]
+                public static bool ShortCircuitOnNull(bool nullFirst)
+                {
+                    ShortCircuitHolder holder = new ShortCircuitHolder
+                    {
+                        First = nullFirst ? null : new Middle { Value = 1 }
+                    };
+                    return holder is { First.Value: 42, Second.Value: 1 };
+                }
+
+                [DisplayName("stackBalanceLoop")]
+                public static int StackBalanceLoop()
+                {
+                    int hits = 0;
+                    for (int i = 0; i <= 5; i++)
+                    {
+                        if (BuildSample(i) is { Inner.NullablePos.X: > 0 })
+                            hits++;
+                        if (BuildSample(i) is { Inner.C.Tag: "hi" })
+                            hits += 10;
+                    }
+                    return hits;
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<ExtendedPropertyPatternsContract>(context.CreateExecutable(), context.CreateManifest());
+
+        // id: 0=null outer, 1=null inner, 2=inner(Value=42, C=null, Text=null, NullablePos=null),
+        //     3=full match, 4=inner(Value=0, C.Tag=null, Text="ab", Pos.X=10, NullablePos.X=4, Box.Origin.X=-1, Other.Pos.Y=9, Pair=(10,99)),
+        //     5=inner(Value=7, C.Tag="other", Text="abcd", Pos.X=0, NullablePos.X=9, Pair=null)
+        bool[] expectedTwoLevel = [false, false, true, true, false, false];
+        bool[] expectedThreeLevel = [false, false, false, true, false, false];
+        bool[] expectedNullLeaf = [false, false, false, false, true, false];
+        bool[] expectedStructFieldRange = [false, false, true, true, false, false];
+        bool[] expectedNestedStructField = [false, false, true, true, false, true];
+        bool[] expectedNullableStruct = [false, false, false, true, false, false];
+        bool[] expectedNullableStructRange = [false, false, false, true, false, true];
+        bool[] expectedNotZero = [true, true, true, true, false, true];
+        bool[] expectedBuiltInLength = [false, false, false, true, false, false];
+        bool[] expectedNestedPatterns = [false, false, false, true, false, false];
+        bool[] expectedMultipleBranches = [false, false, false, true, false, false];
+        bool[] expectedNullableTuple = [false, false, false, true, false, false];
+        int[] expectedCaptureVar = [-1, -1, 42, 42, 0, 7];
+        int[] expectedCaptureTypedInt = [-1, -1, 42, 42, -1, 7];
+        int[] expectedCaptureNullableLeafDecl = [-1, -1, -1, 112, -1, 5];
+        int[] expectedCaptureNullLeafWithVar = [-1, -1, -1, 2, 0, 5];
+        int[] expectedCaptureWithOuter = [-1, -1, -1, 112, 0, 37];
+        int[] expectedCaptureStructCopy = [-1, -1, 5, 5, 10, 0];
+        int[] expectedSwitchExpr = [-10, -1, 42, 142, 0, 50];
+        int[] expectedSwitchStmt = [-1, -1, 42, 7, 22, 7];
+
+        for (int id = 0; id <= 5; id++)
+        {
+            Assert.AreEqual(expectedTwoLevel[id], contract.MatchTwoLevel(id), $"matchTwoLevel({id}) [{optimization}]");
+            Assert.AreEqual(expectedThreeLevel[id], contract.MatchThreeLevel(id), $"matchThreeLevel({id}) [{optimization}]");
+            Assert.AreEqual(expectedNullLeaf[id], contract.MatchNullLeaf(id), $"matchNullLeaf({id}) [{optimization}]");
+            Assert.AreEqual(expectedStructFieldRange[id], contract.MatchStructFieldRange(id), $"matchStructFieldRange({id}) [{optimization}]");
+            Assert.AreEqual(expectedNestedStructField[id], contract.MatchNestedStructField(id), $"matchNestedStructField({id}) [{optimization}]");
+            Assert.AreEqual(expectedNullableStruct[id], contract.MatchNullableStruct(id), $"matchNullableStruct({id}) [{optimization}]");
+            Assert.AreEqual(expectedNullableStructRange[id], contract.MatchNullableStructRange(id), $"matchNullableStructRange({id}) [{optimization}]");
+            Assert.AreEqual(expectedNotZero[id], contract.MatchNotZero(id), $"matchNotZero({id}) [{optimization}]");
+            Assert.AreEqual(expectedBuiltInLength[id], contract.MatchBuiltInLength(id), $"matchBuiltInLength({id}) [{optimization}]");
+            Assert.AreEqual(expectedNestedPatterns[id], contract.MatchNestedPatterns(id), $"matchNestedPatterns({id}) [{optimization}]");
+            Assert.AreEqual(expectedMultipleBranches[id], contract.MatchMultipleBranches(id), $"matchMultipleBranches({id}) [{optimization}]");
+            Assert.AreEqual(expectedNullableTuple[id], contract.MatchNullableTuple(id), $"matchNullableTuple({id}) [{optimization}]");
+            Assert.AreEqual(expectedCaptureVar[id], (int)contract.CaptureVar(id)!, $"captureVar({id}) [{optimization}]");
+            Assert.AreEqual(expectedCaptureTypedInt[id], (int)contract.CaptureTypedInt(id)!, $"captureTypedInt({id}) [{optimization}]");
+            Assert.AreEqual(expectedCaptureNullableLeafDecl[id], (int)contract.CaptureNullableLeafDecl(id)!, $"captureNullableLeafDecl({id}) [{optimization}]");
+            Assert.AreEqual(expectedCaptureNullLeafWithVar[id], (int)contract.CaptureNullLeafWithVar(id)!, $"captureNullLeafWithVar({id}) [{optimization}]");
+            Assert.AreEqual(expectedCaptureWithOuter[id], (int)contract.CaptureWithOuterDesignation(id)!, $"captureWithOuter({id}) [{optimization}]");
+            Assert.AreEqual(expectedCaptureStructCopy[id], (int)contract.CaptureStructCopiesValue(id)!, $"captureStructCopy({id}) [{optimization}]");
+            Assert.AreEqual(expectedSwitchExpr[id], (int)contract.SwitchExpression(id)!, $"switchExpression({id}) [{optimization}]");
+            Assert.AreEqual(expectedSwitchStmt[id], (int)contract.SwitchStatement(id)!, $"switchStatement({id}) [{optimization}]");
+        }
+
+        Assert.IsTrue(contract.VirtualProperty(true, false));
+        Assert.IsFalse(contract.VirtualProperty(false, false));
+        Assert.IsFalse(contract.VirtualProperty(true, true));
+        Assert.IsFalse(contract.ShortCircuitOnNull(true));
+        Assert.IsFalse(contract.ShortCircuitOnNull(false));
+        Assert.AreEqual(13, (int)contract.StackBalanceLoop()!);
+    }
+
+    public abstract class ExtendedPropertyPatternsContract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("matchTwoLevel")]
+        public abstract bool MatchTwoLevel(BigInteger id);
+
+        [DisplayName("matchThreeLevel")]
+        public abstract bool MatchThreeLevel(BigInteger id);
+
+        [DisplayName("matchNullLeaf")]
+        public abstract bool MatchNullLeaf(BigInteger id);
+
+        [DisplayName("matchStructFieldRange")]
+        public abstract bool MatchStructFieldRange(BigInteger id);
+
+        [DisplayName("matchNestedStructField")]
+        public abstract bool MatchNestedStructField(BigInteger id);
+
+        [DisplayName("matchNullableStruct")]
+        public abstract bool MatchNullableStruct(BigInteger id);
+
+        [DisplayName("matchNullableStructRange")]
+        public abstract bool MatchNullableStructRange(BigInteger id);
+
+        [DisplayName("matchNotZero")]
+        public abstract bool MatchNotZero(BigInteger id);
+
+        [DisplayName("matchBuiltInLength")]
+        public abstract bool MatchBuiltInLength(BigInteger id);
+
+        [DisplayName("matchNestedPatterns")]
+        public abstract bool MatchNestedPatterns(BigInteger id);
+
+        [DisplayName("matchMultipleBranches")]
+        public abstract bool MatchMultipleBranches(BigInteger id);
+
+        [DisplayName("matchNullableTuple")]
+        public abstract bool MatchNullableTuple(BigInteger id);
+
+        [DisplayName("captureVar")]
+        public abstract BigInteger? CaptureVar(BigInteger id);
+
+        [DisplayName("captureTypedInt")]
+        public abstract BigInteger? CaptureTypedInt(BigInteger id);
+
+        [DisplayName("captureNullableLeafDecl")]
+        public abstract BigInteger? CaptureNullableLeafDecl(BigInteger id);
+
+        [DisplayName("captureNullLeafWithVar")]
+        public abstract BigInteger? CaptureNullLeafWithVar(BigInteger id);
+
+        [DisplayName("captureWithOuterDesignation")]
+        public abstract BigInteger? CaptureWithOuterDesignation(BigInteger id);
+
+        [DisplayName("captureStructCopiesValue")]
+        public abstract BigInteger? CaptureStructCopiesValue(BigInteger id);
+
+        [DisplayName("switchExpression")]
+        public abstract BigInteger? SwitchExpression(BigInteger id);
+
+        [DisplayName("switchStatement")]
+        public abstract BigInteger? SwitchStatement(BigInteger id);
+
+        [DisplayName("virtualProperty")]
+        public abstract bool VirtualProperty(bool boosted, bool isNull);
+
+        [DisplayName("shortCircuitOnNull")]
+        public abstract bool ShortCircuitOnNull(bool nullFirst);
+
+        [DisplayName("stackBalanceLoop")]
+        public abstract BigInteger? StackBalanceLoop();
+    }
+}

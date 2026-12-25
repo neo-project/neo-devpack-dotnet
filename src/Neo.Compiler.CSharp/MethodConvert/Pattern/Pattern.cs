@@ -87,17 +87,19 @@ internal partial class MethodConvert
             case ListPatternSyntax listPattern:
                 ConvertListPattern(model, listPattern, localIndex);
                 break;
+            // Convert a var pattern to OpCodes.
+            //Example: if (greeting is var message)
+            case VarPatternSyntax varPattern:
+                ConvertVarPattern(model, varPattern, localIndex);
+                break;
             default:
-                //Example:
-                //object greeting = "Hello, World!";
-                //if (greeting3 is var message) { }
                 //Example:
                 //public static void M(object o1, object o2)
                 //{
                 //  var t = (o1, o2);
                 //  if (t is (int, string)) { }
                 //}
-                throw CompilationException.UnsupportedSyntax(pattern, $"Pattern type '{pattern.GetType().Name}' is not supported. Supported patterns are: binary (and/or), constant, declaration, discard (_), relational, type, unary (not), parenthesized, recursive, and list patterns.");
+                throw CompilationException.UnsupportedSyntax(pattern, $"Pattern type '{pattern.GetType().Name}' is not supported. Supported patterns are: binary (and/or), constant, declaration, discard (_), relational, type, unary (not), parenthesized, recursive, list, and var patterns.");
         }
     }
 }

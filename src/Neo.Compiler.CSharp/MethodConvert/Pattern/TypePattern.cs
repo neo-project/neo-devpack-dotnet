@@ -13,6 +13,7 @@ extern alias scfx;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 
 namespace Neo.Compiler;
@@ -46,7 +47,63 @@ internal partial class MethodConvert
     private void ConvertTypePattern(SemanticModel model, TypePatternSyntax pattern, byte localIndex)
     {
         ITypeSymbol type = model.GetTypeInfo(pattern.Type).Type!;
-        AccessSlot(OpCode.LDLOC, localIndex);
-        IsType(type.GetPatternType());
+        EmitPatternTypeCheck(model, pattern, type, localIndex);
     }
+
+    private void EmitPatternTypeCheck(SemanticModel model, PatternSyntax pattern, ITypeSymbol targetType, byte localIndex)
+    {
+        ITypeSymbol? inputType = (model.GetOperation(pattern) as IPatternOperation)?.InputType;
+        if (inputType is not null && IsStaticallyGuaranteedPatternType(inputType, targetType))
+        {
+            if (CanPatternTypeBeNull(inputType))
+            {
+                AccessSlot(OpCode.LDLOC, localIndex);
+                AddInstruction(OpCode.ISNULL);
+                AddInstruction(OpCode.NOT);
+            }
+            else
+            {
+                Push(true);
+            }
+            return;
+        }
+
+        AccessSlot(OpCode.LDLOC, localIndex);
+        IsType(targetType.GetPatternType());
+    }
+
+    private static bool IsStaticallyGuaranteedPatternType(ITypeSymbol inputType, ITypeSymbol targetType)
+    {
+        ITypeSymbol unwrappedInput = GetNonNullableValueType(inputType);
+        ITypeSymbol unwrappedTarget = GetNonNullableValueType(targetType);
+
+        if (SymbolEqualityComparer.Default.Equals(unwrappedInput, unwrappedTarget))
+            return true;
+
+        if (unwrappedTarget.SpecialType == SpecialType.System_Object)
+            return true;
+
+        if (unwrappedInput.IsReferenceType && unwrappedTarget.IsReferenceType)
+        {
+            for (INamedTypeSymbol? baseType = unwrappedInput.BaseType; baseType is not null; baseType = baseType.BaseType)
+            {
+                if (SymbolEqualityComparer.Default.Equals(baseType, unwrappedTarget))
+                    return true;
+            }
+        }
+
+        if (unwrappedTarget.TypeKind == TypeKind.Interface)
+        {
+            foreach (INamedTypeSymbol iface in unwrappedInput.AllInterfaces)
+            {
+                if (SymbolEqualityComparer.Default.Equals(iface, unwrappedTarget))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CanPatternTypeBeNull(ITypeSymbol? type) =>
+        type is null || !type.IsValueType || IsNullableValueType(type);
 }

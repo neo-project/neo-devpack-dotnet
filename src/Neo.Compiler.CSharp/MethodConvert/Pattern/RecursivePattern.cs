@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 extern alias scfx;
+using System.Collections.Generic;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -22,124 +23,266 @@ internal partial class MethodConvert
 {
     private void ConvertRecursivePattern(SemanticModel model, RecursivePatternSyntax pattern, byte localIndex)
     {
+        if (pattern.PositionalPatternClause is not null)
+        {
+            throw CompilationException.UnsupportedSyntax(pattern, "Positional recursive patterns are not supported. Use property pattern syntax like 'Type { Property: value }' or '{ Property: value }'.");
+        }
+
         if (pattern.PropertyPatternClause is not { } propertyClause)
         {
             throw CompilationException.UnsupportedSyntax(pattern, "Recursive patterns must include a property pattern clause. Use syntax like 'Type { Property: value }' or '{ Property: value }'.");
         }
 
-        bool hasPredicate = false;
-        if (pattern.Type is not null)
+        if (pattern.Designation is not (null or DiscardDesignationSyntax or SingleVariableDesignationSyntax))
         {
-            ITypeSymbol type = model.GetTypeInfo(pattern.Type).Type!;
-            AccessSlot(OpCode.LDLOC, localIndex);
-            IsType(type.GetPatternType());
-            hasPredicate = true;
-        }
-        else if (propertyClause.Subpatterns.Count > 0)
-        {
-            // A typeless property pattern such as `obj is { Prop: value }` must first
-            // null-check the scrutinee: in C# a null value never matches, and invoking the
-            // property getter on null would fault the VM. Seed a not-null predicate so the
-            // first subpattern short-circuits to false when the scrutinee is null. The `{ }`
-            // empty-pattern case is handled separately below.
-            AccessSlot(OpCode.LDLOC, localIndex);
-            AddInstruction(OpCode.ISNULL);
-            AddInstruction(OpCode.NOT);
-            hasPredicate = true;
+            throw CompilationException.UnsupportedSyntax(pattern, $"Recursive pattern designation type '{pattern.Designation.GetType().Name}' is not supported. Only single variable and discard designations are allowed.");
         }
 
-        foreach (var subpattern in propertyClause.Subpatterns)
+        IRecursivePatternOperation? patternOperation = model.GetOperation(pattern) as IRecursivePatternOperation;
+        ITypeSymbol? inputType = patternOperation?.InputType;
+        ITypeSymbol? matchedType = patternOperation?.MatchedType;
+        if (matchedType is null && pattern.Type is not null)
+            matchedType = model.GetTypeInfo(pattern.Type).Type;
+
+        if (propertyClause.Subpatterns.Count == 0)
         {
-            if (subpattern is not { Pattern: ConstantPatternSyntax constantPattern })
+            if (pattern.Type is not null)
             {
-                throw CompilationException.UnsupportedSyntax(subpattern, $"Recursive patterns currently only support constant pattern matching. Found: {subpattern.Pattern?.GetType().Name ?? "null"}. Use syntax like '{{ PropertyName: constantValue }}'.");
+                ITypeSymbol targetType = model.GetTypeInfo(pattern.Type).Type!;
+                EmitPatternTypeCheck(model, pattern, targetType, localIndex);
             }
-
-            if (hasPredicate)
+            else if (CanPatternTypeBeNull(inputType))
             {
-                JumpTarget evaluateNextPattern = new();
-                JumpTarget endPattern = new();
-                Jump(OpCode.JMPIF_L, evaluateNextPattern);
-                Push(false);
-                Jump(OpCode.JMP_L, endPattern);
-                evaluateNextPattern.Instruction = AddInstruction(OpCode.NOP);
-                EmitRecursivePropertyConstantPatternCheck(model, subpattern, constantPattern, localIndex);
-                endPattern.Instruction = AddInstruction(OpCode.NOP);
+                // `{ }` matches any non-null value.
+                AccessSlot(OpCode.LDLOC, localIndex);
+                AddInstruction(OpCode.ISNULL);
+                AddInstruction(OpCode.NOT);
             }
             else
             {
-                EmitRecursivePropertyConstantPatternCheck(model, subpattern, constantPattern, localIndex);
+                Push(true);
             }
 
-            hasPredicate = true;
-        }
-
-        if (!hasPredicate)
-        {
-            // `{ }` should match any non-null value.
-            AccessSlot(OpCode.LDLOC, localIndex);
-            AddInstruction(OpCode.ISNULL);
-            AddInstruction(OpCode.NOT);
-        }
-
-        switch (pattern.Designation)
-        {
-            case null:
-            case DiscardDesignationSyntax:
-                break;
-            case SingleVariableDesignationSyntax variable:
-                ILocalSymbol local = (ILocalSymbol)model.GetDeclaredSymbol(variable)!;
+            if (pattern.Designation is SingleVariableDesignationSyntax emptyVariable)
+            {
+                ILocalSymbol local = (ILocalSymbol)model.GetDeclaredSymbol(emptyVariable)!;
                 AddLocalVariable(local);
                 AddInstruction(OpCode.DUP);
                 JumpTarget skipAssignment = new();
-                Jump(OpCode.JMPIFNOT, skipAssignment);
+                Jump(GetNonNullableValueType(local.Type).IsStructArray() ? OpCode.JMPIFNOT_L : OpCode.JMPIFNOT, skipAssignment);
                 AccessSlot(OpCode.LDLOC, localIndex);
+                CopyStructPatternValue(local.Type);
                 StLocSlot(local);
                 skipAssignment.Instruction = AddInstruction(OpCode.NOP);
-                break;
-            default:
-                throw CompilationException.UnsupportedSyntax(pattern, $"Recursive pattern designation type '{pattern.Designation.GetType().Name}' is not supported. Only single variable and discard designations are allowed.");
+            }
+            return;
+        }
+
+        JumpTarget noMatch = new();
+        JumpTarget endPattern = new();
+        bool hasNoMatchBranch = false;
+
+        void JumpToNoMatch(OpCode jumpOp)
+        {
+            Jump(jumpOp, noMatch);
+            hasNoMatchBranch = true;
+        }
+
+        if (pattern.Type is not null)
+        {
+            ITypeSymbol targetType = model.GetTypeInfo(pattern.Type).Type!;
+            if (inputType is not null && IsStaticallyGuaranteedPatternType(inputType, targetType))
+            {
+                if (CanPatternTypeBeNull(inputType))
+                {
+                    AccessSlot(OpCode.LDLOC, localIndex);
+                    AddInstruction(OpCode.ISNULL);
+                    JumpToNoMatch(OpCode.JMPIF_L);
+                }
+            }
+            else
+            {
+                AccessSlot(OpCode.LDLOC, localIndex);
+                IsType(targetType.GetPatternType());
+                JumpToNoMatch(OpCode.JMPIFNOT_L);
+            }
+        }
+        else if (CanPatternTypeBeNull(inputType))
+        {
+            // A typeless property pattern such as `obj is { Prop: value }` must first
+            // null-check the scrutinee: in C# a null value never matches, and dereferencing
+            // a member on null would fault the VM.
+            AccessSlot(OpCode.LDLOC, localIndex);
+            AddInstruction(OpCode.ISNULL);
+            JumpToNoMatch(OpCode.JMPIF_L);
+        }
+
+        ITypeSymbol? rootReceiverType = matchedType is not null
+            ? GetNonNullableValueType(matchedType)
+            : (inputType is not null ? GetNonNullableValueType(inputType) : null);
+
+        bool hasVariableDesignation = pattern.Designation is SingleVariableDesignationSyntax;
+
+        for (int subIndex = 0; subIndex < propertyClause.Subpatterns.Count; subIndex++)
+        {
+            SubpatternSyntax subpattern = propertyClause.Subpatterns[subIndex];
+            bool isLast = subIndex == propertyClause.Subpatterns.Count - 1;
+            ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
+            if (memberExpression is null)
+            {
+                throw CompilationException.UnsupportedSyntax(subpattern, "Recursive property patterns must specify a property or field name. Use syntax like '{ PropertyName: pattern }' or '{ Inner.PropertyName: pattern }'.");
+            }
+
+            List<ExpressionSyntax> memberChain = FlattenSubpatternMemberChain(subpattern, memberExpression);
+            ITypeSymbol? currentReceiverType = rootReceiverType;
+
+            AccessSlot(OpCode.LDLOC, localIndex);
+            for (int i = 0; i < memberChain.Count; i++)
+            {
+                ITypeSymbol memberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
+                if (i < memberChain.Count - 1)
+                {
+                    if (CanPatternTypeBeNull(memberType))
+                    {
+                        JumpTarget notNull = new();
+                        AddInstruction(OpCode.DUP);
+                        AddInstruction(OpCode.ISNULL);
+                        Jump(OpCode.JMPIFNOT_L, notNull);
+                        AddInstruction(OpCode.DROP);
+                        JumpToNoMatch(OpCode.JMP_L);
+                        notNull.Instruction = AddInstruction(OpCode.NOP);
+                    }
+
+                    currentReceiverType = GetNonNullableValueType(memberType);
+                }
+            }
+
+            if (subpattern.Pattern is DiscardPatternSyntax)
+            {
+                AddInstruction(OpCode.DROP);
+                continue;
+            }
+
+            if (subpattern.Pattern is ConstantPatternSyntax constantPattern)
+            {
+                ConvertExpression(model, constantPattern.Expression);
+                AddInstruction(OpCode.EQUAL);
+            }
+            else
+            {
+                byte memberSlot = AddAnonymousVariable();
+                AccessSlot(OpCode.STLOC, memberSlot);
+                ConvertPattern(model, subpattern.Pattern, memberSlot);
+                RemoveAnonymousVariable(memberSlot);
+            }
+
+            if (isLast && !hasVariableDesignation)
+            {
+                if (hasNoMatchBranch)
+                {
+                    Jump(OpCode.JMP_L, endPattern);
+                    noMatch.Instruction = AddInstruction(OpCode.NOP);
+                    Push(false);
+                    endPattern.Instruction = AddInstruction(OpCode.NOP);
+                }
+                return;
+            }
+
+            JumpToNoMatch(OpCode.JMPIFNOT_L);
+        }
+
+        if (pattern.Designation is SingleVariableDesignationSyntax variable)
+        {
+            ILocalSymbol local = (ILocalSymbol)model.GetDeclaredSymbol(variable)!;
+            AddLocalVariable(local);
+            AccessSlot(OpCode.LDLOC, localIndex);
+            CopyStructPatternValue(local.Type);
+            StLocSlot(local);
+        }
+
+        Push(true);
+        if (hasNoMatchBranch)
+        {
+            Jump(OpCode.JMP_L, endPattern);
+            noMatch.Instruction = AddInstruction(OpCode.NOP);
+            Push(false);
+            endPattern.Instruction = AddInstruction(OpCode.NOP);
         }
     }
 
-    private void EmitRecursivePropertyConstantPatternCheck(SemanticModel model, SubpatternSyntax subpattern, ConstantPatternSyntax constantPattern, byte localIndex)
+    private static List<ExpressionSyntax> FlattenSubpatternMemberChain(SubpatternSyntax subpattern, ExpressionSyntax memberExpression)
     {
-        // Example:
-        // if (newOwner is { IsValid: true, IsZero:false})
-        // {
-        // }
-        if (subpattern.NameColon is null)
+        List<ExpressionSyntax> chain = [];
+        ExpressionSyntax current = memberExpression;
+        while (true)
         {
-            throw CompilationException.UnsupportedSyntax(subpattern, "Recursive property patterns must specify a property name. Use syntax like '{ PropertyName: constantValue }'.");
+            switch (current)
+            {
+                case MemberAccessExpressionSyntax memberAccess when memberAccess.IsKind(SyntaxKind.SimpleMemberAccessExpression):
+                    chain.Add(memberAccess);
+                    current = memberAccess.Expression;
+                    break;
+                case SimpleNameSyntax simpleName:
+                    chain.Add(simpleName);
+                    chain.Reverse();
+                    return chain;
+                default:
+                    throw CompilationException.UnsupportedSyntax(subpattern, $"Unsupported member expression '{memberExpression}' in recursive property pattern.");
+            }
         }
+    }
 
-        var propertySymbol = model.GetSymbolInfo(subpattern.NameColon.Name).Symbol!;
-        if (propertySymbol is not IPropertySymbol property)
-        {
-            throw CompilationException.UnsupportedSyntax(subpattern, $"Recursive pattern can only match properties, not '{propertySymbol.GetType().Name}'. Ensure '{subpattern.NameColon.Name.ToString()}' is a property with a getter.");
-        }
+    private ITypeSymbol EmitRecursiveSubpatternMemberAccess(
+        SemanticModel model,
+        SubpatternSyntax subpattern,
+        ExpressionSyntax segment,
+        ITypeSymbol? receiverType)
+    {
+        ISymbol? memberSymbol = model.GetSymbolInfo(segment).Symbol;
+        if (memberSymbol is null && segment is MemberAccessExpressionSyntax memberAccess)
+            memberSymbol = model.GetSymbolInfo(memberAccess.Name).Symbol;
 
-        if (property.GetMethod is null)
+        switch (memberSymbol)
         {
-            throw CompilationException.UnsupportedSyntax(subpattern, $"Property '{property.Name}' must have a getter to be used in a recursive pattern.");
-        }
+            case IPropertySymbol property:
+                if (property.IsStatic || property.IsIndexer)
+                {
+                    throw CompilationException.UnsupportedSyntax(subpattern, $"Property '{property.Name}' cannot be used in a recursive property pattern.");
+                }
 
-        AccessSlot(OpCode.LDLOC, localIndex);
-        IRecursivePatternOperation? patternOperation = subpattern.Parent?.Parent is RecursivePatternSyntax recursivePattern
-            ? model.GetOperation(recursivePattern) as IRecursivePatternOperation
-            : null;
-        if (property.ContainingType.SpecialType == SpecialType.System_Array &&
-            property.Name == nameof(System.Array.Length) &&
-            patternOperation is { MatchedType: IArrayTypeSymbol { Rank: > 1 } arrayType })
-        {
-            EmitMultiDimensionalArrayLength(this, arrayType.Rank);
+                if (property.GetMethod is null)
+                {
+                    throw CompilationException.UnsupportedSyntax(subpattern, $"Property '{property.Name}' must have a getter to be used in a recursive pattern.");
+                }
+
+                if (property.ContainingType.SpecialType == SpecialType.System_Array &&
+                    property.Name == nameof(System.Array.Length) &&
+                    receiverType is IArrayTypeSymbol { Rank: > 1 } arrayType)
+                {
+                    EmitMultiDimensionalArrayLength(this, arrayType.Rank);
+                }
+                else
+                {
+                    if (!property.GetMethod.IsStatic && !property.GetMethod.IsVirtualMethod() && !NeedInstanceConstructor(property.GetMethod))
+                        AddInstruction(OpCode.DROP);
+                    CallMethodWithConvention(model, property.GetMethod, receiverType: receiverType);
+                }
+
+                return property.Type;
+
+            case IFieldSymbol field:
+                if (field.IsStatic || field.IsConst)
+                {
+                    throw CompilationException.UnsupportedSyntax(subpattern, $"Field '{field.Name}' cannot be used in a recursive property pattern.");
+                }
+
+                int fieldIndex = GetFieldIndex(receiverType, field);
+                Push(fieldIndex);
+                AddInstruction(OpCode.PICKITEM);
+                return field.Type;
+
+            default:
+                throw CompilationException.UnsupportedSyntax(subpattern, $"Recursive pattern can only match instance properties and fields, not '{memberSymbol?.GetType().Name ?? "null"}'. Ensure '{segment}' is a readable property or field.");
         }
-        else
-        {
-            CallMethodWithConvention(model, property.GetMethod, receiverType: patternOperation?.MatchedType);
-        }
-        object? constantValue = model.GetConstantValue(constantPattern.Expression).Value;
-        Push(constantValue);
-        AddInstruction(OpCode.EQUAL);
     }
 }
