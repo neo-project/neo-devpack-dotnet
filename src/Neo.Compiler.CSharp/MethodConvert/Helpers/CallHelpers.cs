@@ -1088,7 +1088,7 @@ internal partial class MethodConvert
             "Neo.SmartContract.Framework.ByteStringExtension" => target.Name == "Concat",
             "Neo.SmartContract.Framework.Helper" => target.Name == "Concat",
             "Neo.SmartContract.Framework.Services.Storage" => target.Name is "Get" or "Put" or "Delete" or "Find" or "FindWithStart",
-            "Neo.SmartContract.Framework.Services.StorageMap" => true,
+            "Neo.SmartContract.Framework.Services.StorageMap" => target.MethodKind != MethodKind.Constructor,
             _ => false
         };
     }

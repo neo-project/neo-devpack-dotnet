@@ -462,6 +462,36 @@ public class Contract : SmartContract
         return map.Get((ByteString)new byte[] { key });
     }
 
+    [DisplayName("storageMapInlinePrefixIsByteString")]
+    public static bool StorageMapInlinePrefixIsByteString(byte key)
+    {
+        var map = new StorageMap(Storage.CurrentContext, (ByteString)new byte[] { key });
+        return ((object[])(object)map)[1] is string;
+    }
+
+    [DisplayName("storageMapLocalPrefixIsByteString")]
+    public static bool StorageMapLocalPrefixIsByteString(byte key)
+    {
+        ByteString prefix = (ByteString)new byte[] { key };
+        var map = new StorageMap(Storage.CurrentContext, prefix);
+        return ((object[])(object)map)[1] is string;
+    }
+
+    [DisplayName("storageMapDefaultContextInlinePrefixIsByteString")]
+    public static bool StorageMapDefaultContextInlinePrefixIsByteString(byte key)
+    {
+        var map = new StorageMap((ByteString)new byte[] { key });
+        return ((object[])(object)map)[1] is string;
+    }
+
+    [DisplayName("storageMapDefaultContextLocalPrefixIsByteString")]
+    public static bool StorageMapDefaultContextLocalPrefixIsByteString(byte key)
+    {
+        ByteString prefix = (ByteString)new byte[] { key };
+        var map = new StorageMap(prefix);
+        return ((object[])(object)map)[1] is string;
+    }
+
     private static byte NextByte(ref string log, string tag, byte value)
     {
         log += tag;
@@ -527,6 +557,10 @@ public class Contract : SmartContract
                 byte[] stored = [0x42, key];
                 CollectionAssert.AreEqual(stored, contract.StorageRoundTrip(key, suffix, stored), $"StorageRoundTrip({key:x2}) / {level}");
                 CollectionAssert.AreEqual(stored, contract.StorageMapRoundTrip(key, 0xfe, stored), $"StorageMapRoundTrip({key:x2}) / {level}");
+                Assert.IsTrue(contract.StorageMapInlinePrefixIsByteString(key), $"StorageMapInlinePrefixIsByteString({key:x2}) / {level}");
+                Assert.IsTrue(contract.StorageMapLocalPrefixIsByteString(key), $"StorageMapLocalPrefixIsByteString({key:x2}) / {level}");
+                Assert.IsTrue(contract.StorageMapDefaultContextInlinePrefixIsByteString(key), $"StorageMapDefaultContextInlinePrefixIsByteString({key:x2}) / {level}");
+                Assert.IsTrue(contract.StorageMapDefaultContextLocalPrefixIsByteString(key), $"StorageMapDefaultContextLocalPrefixIsByteString({key:x2}) / {level}");
             }
         }
     }
@@ -667,6 +701,18 @@ public class Contract : SmartContract
 
         [DisplayName("storageMapRoundTrip")]
         public abstract byte[]? StorageMapRoundTrip(byte prefix, byte key, byte[] val);
+
+        [DisplayName("storageMapInlinePrefixIsByteString")]
+        public abstract bool? StorageMapInlinePrefixIsByteString(byte key);
+
+        [DisplayName("storageMapLocalPrefixIsByteString")]
+        public abstract bool? StorageMapLocalPrefixIsByteString(byte key);
+
+        [DisplayName("storageMapDefaultContextInlinePrefixIsByteString")]
+        public abstract bool? StorageMapDefaultContextInlinePrefixIsByteString(byte key);
+
+        [DisplayName("storageMapDefaultContextLocalPrefixIsByteString")]
+        public abstract bool? StorageMapDefaultContextLocalPrefixIsByteString(byte key);
 
         [DisplayName("evalOrder")]
         public abstract string? EvalOrder();
