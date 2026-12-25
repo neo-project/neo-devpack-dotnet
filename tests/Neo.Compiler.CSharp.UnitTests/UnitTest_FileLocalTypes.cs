@@ -416,9 +416,12 @@ public class UnitTest_FileLocalTypes
                 }
             }
 
+            file struct Tag { public int V; }
+            internal class Holder<T> { public static int Size(T _) => 1; }
+
             public partial class GenericFileContract : SmartContract
             {
-                public static int CallA(int x) => Box<int>.Eval(x);
+                public static int CallA(int x = 1) => Box<int>.Eval(x) + Holder<Tag>.Size(new Tag { V = x });
             }
             """;
 
