@@ -398,6 +398,14 @@ public class UnitTest_FileLocalTypes
         public abstract BigInteger? GetValue();
     }
 
+    public abstract class SharedGenericFileLocalContract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        public abstract BigInteger? RunA(BigInteger? x);
+        public abstract BigInteger? RunB(BigInteger? x);
+        public abstract BigInteger? CallWithBias(BigInteger? x);
+    }
+
     [TestMethod]
     public void GenericFileLocalTypeAndAssemblyOutputHaveDistinctDebugIds()
     {
@@ -411,7 +419,7 @@ public class UnitTest_FileLocalTypes
             {
                 public static int Eval(int x)
                 {
-                    Func<int, int> fn = v => v + 1;
+                    Func<int, int> fn = v => (int)v + 1;
                     return fn(x);
                 }
             }
@@ -426,11 +434,17 @@ public class UnitTest_FileLocalTypes
             """;
 
         const string sourceB = """
+            using System;
+
             namespace SharedNs;
 
             file class Box<T>
             {
-                public static int Eval(int x) => x + 10;
+                public static int Eval(int x)
+                {
+                    Func<int, int> fn = v => (int)v + 10;
+                    return fn(x);
+                }
             }
 
             public partial class GenericFileContract
@@ -456,13 +470,152 @@ public class UnitTest_FileLocalTypes
 
             var debugInfo = context.CreateDebugInformation();
             var ids = ((Neo.Json.JArray)debugInfo["methods"]!).Select(m => m!["id"]!.GetString()!).ToArray();
-            Assert.AreEqual(ids.Length, ids.Distinct().Count());
+            Assert.AreEqual(ids.Length, ids.Distinct().Count(), "Duplicate debug method IDs: " + string.Join(", ", ids));
+            Assert.IsTrue(ids.Any(id => id.Contains(" in ", StringComparison.Ordinal)), "Expected contextual lambda debug IDs.");
             var asm = context.CreateAssembly();
             Assert.IsTrue(asm.Contains("<int>.Eval", StringComparison.Ordinal));
+            Assert.IsTrue(asm.Contains(" in ", StringComparison.Ordinal));
         }
         finally
         {
             Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void FileLocalTypes_SharedGenericMethodArraysGlobalNamespaceAndContextualLambdas()
+    {
+        const string sourceA = """
+            using Neo.SmartContract.Framework;
+            using System;
+            using System.ComponentModel;
+
+            file class GlobalItem
+            {
+                public static int BaseValue() => 3;
+            }
+
+            namespace Demo
+            {
+                file class Item
+                {
+                    public int Value;
+                    public int Read() => Value + 1;
+                }
+
+                public partial class SharedGenericContract : SmartContract
+                {
+                    private int _bias = 100;
+
+                    private static T Echo<T>(T x) => x;
+
+                    private static T EchoWithLambda<T>(T x)
+                    {
+                        Func<T, T> fn = v => (T)v;
+                        return fn(x);
+                    }
+
+                    private static int ArrayLen<T>(T[] items) => items.Length;
+
+                    [DisplayName("RunA")]
+                    public static int RunA(int x)
+                    {
+                        static int SumItems(Item[] items, int[] weights)
+                            => items[0].Read() * weights[0];
+
+                        var item = Echo(new Item { Value = x });
+                        var echoed = EchoWithLambda(item);
+                        var items = new[] { echoed };
+                        return SumItems(items, new[] { 2 }) + ArrayLen(items) + GlobalItem.BaseValue();
+                    }
+
+                    [DisplayName("CallWithBias")]
+                    public int CallWithBias(int x)
+                        => _bias + Echo(new Item { Value = x }).Read();
+                }
+            }
+            """;
+
+        const string sourceB = """
+            using System.ComponentModel;
+
+            file class GlobalItem
+            {
+                public static int BaseValue() => 7;
+            }
+
+            namespace Demo
+            {
+                file class Item
+                {
+                    public int Value;
+                    public int Read() => Value + 10;
+                }
+
+                public partial class SharedGenericContract
+                {
+                    [DisplayName("RunB")]
+                    public static int RunB(int x)
+                    {
+                        static int SumItems(Item[] items, int[] weights)
+                            => items[0].Read() * weights[0];
+
+                        var item = Echo(new Item { Value = x });
+                        var echoed = EchoWithLambda(item);
+                        var items = new[] { echoed };
+                        return SumItems(items, new[] { 3 }) + ArrayLen(items) + GlobalItem.BaseValue();
+                    }
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"neo-file-local-shared-generic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var fileA = Path.Combine(tempDir, "ItemA.cs");
+            var fileB = Path.Combine(tempDir, "ItemB.cs");
+            File.WriteAllText(fileA, sourceA);
+            File.WriteAllText(fileB, sourceB);
+
+            var contexts = new CompilationEngine(options).CompileSources(fileA, fileB);
+            Assert.AreEqual(1, contexts.Count);
+            var context = contexts[0];
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+            var debugInfo = context.CreateDebugInformation();
+            var ids = ((JArray)debugInfo["methods"]!).Select(m => m!["id"]!.GetString()!).ToArray();
+            Assert.AreEqual(ids.Length, ids.Distinct(StringComparer.Ordinal).Count(),
+                "Duplicate debug method IDs: " + string.Join(", ", ids));
+            Assert.AreEqual(2, ids.Count(id => id.StartsWith("Demo.SharedGenericContract.Echo<Demo.", StringComparison.Ordinal)),
+                "Expected distinct Echo<Item> debug IDs for both files.");
+            Assert.AreEqual(2, ids.Count(id => id.Contains(" in Demo.SharedGenericContract.EchoWithLambda<Demo.", StringComparison.Ordinal)),
+                "Expected distinct contextual lambda debug IDs for both files.");
+            Assert.IsNotNull(NeoDebugInfo.FromDebugInfoJson(debugInfo));
+
+            var asm = context.CreateAssembly();
+            Assert.IsTrue(asm.Contains("(Forward)", StringComparison.Ordinal), "Expected forward method in assembly output.");
+            Assert.IsTrue(asm.Contains(" in Demo.SharedGenericContract.EchoWithLambda<", StringComparison.Ordinal),
+                "Expected contextual lambda in assembly output.");
+            Assert.IsTrue(asm.Contains("Item[]", StringComparison.Ordinal), "Expected file-local array type in assembly output.");
+
+            var (nef, manifest, _) = context.CreateResults();
+            var testEngine = new TestEngine(true);
+            var contract = testEngine.Deploy<SharedGenericFileLocalContract>(nef, manifest);
+
+            // RunA(4): Read() = 4 + 1 = 5; 5 * 2 + 1 + 3 = 14
+            Assert.AreEqual(new BigInteger(14), contract.RunA(4));
+            // RunB(4): Read() = 4 + 10 = 14; 14 * 3 + 1 + 7 = 50
+            Assert.AreEqual(new BigInteger(50), contract.RunB(4));
+            // CallWithBias(4): 100 + (4 + 1) = 105
+            Assert.AreEqual(new BigInteger(105), contract.CallWithBias(4));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
         }
     }
 }

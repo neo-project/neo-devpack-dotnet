@@ -608,22 +608,29 @@ namespace Neo.Compiler
             return ret;
         }
 
-        private static bool ContainsFileLocalType(ITypeSymbol? type)
-            => type is INamedTypeSymbol named &&
-               (named.IsFileLocal || ContainsFileLocalType(named.ContainingType) || named.TypeArguments.Any(ContainsFileLocalType));
+        private static bool ContainsFileLocalType(ITypeSymbol? type) => type switch
+        {
+            INamedTypeSymbol named => named.IsFileLocal
+                || ContainsFileLocalType(named.ContainingType)
+                || named.TypeArguments.Any(ContainsFileLocalType),
+            IArrayTypeSymbol array => ContainsFileLocalType(array.ElementType),
+            _ => false
+        };
 
-        private static string FormatDebugTypeName(ITypeSymbol type)
-            => type is INamedTypeSymbol named && ContainsFileLocalType(named)
-                ? FormatDebugNamedTypeName(named)
-                : type.ToString()!;
+        private static string FormatDebugTypeName(ITypeSymbol type) => type switch
+        {
+            INamedTypeSymbol named when ContainsFileLocalType(named) => FormatDebugNamedTypeName(named),
+            IArrayTypeSymbol array when ContainsFileLocalType(array.ElementType) => $"{FormatDebugTypeName(array.ElementType)}[{new string(',', array.Rank - 1)}]",
+            _ => type.ToString()!
+        };
 
         private static string FormatDebugNamedTypeName(INamedTypeSymbol type)
         {
             string prefix = type.ContainingType is not null
                 ? $"{FormatDebugNamedTypeName(type.ContainingType)}."
-                : type.ContainingNamespace is { IsGlobalNamespace: false } ns
-                    ? $"{ns}."
-                    : string.Empty;
+                : type.ContainingNamespace.IsGlobalNamespace
+                    ? string.Empty
+                    : $"{type.ContainingNamespace}.";
 
             string name = type.IsFileLocal
                 ? type.MetadataName.Split('`')[0]
@@ -637,18 +644,25 @@ namespace Neo.Compiler
 
         private static string FormatDebugMethodId(IMethodSymbol symbol, ISymbol? typeOfContext = null)
         {
-            string methodId = symbol.ToString()!;
-            if (symbol.ContainingType is { } containingType && ContainsFileLocalType(containingType))
+            string methodId;
+            if (ContainsFileLocalType(symbol.ContainingType)
+                || symbol.TypeArguments.Any(ContainsFileLocalType)
+                || symbol.Parameters.Any(p => ContainsFileLocalType(p.Type)))
             {
-                string displayType = containingType.ToString()!;
-                string debugType = FormatDebugNamedTypeName(containingType);
-                if (methodId.StartsWith(displayType + ".", StringComparison.Ordinal))
-                    methodId = debugType + methodId[displayType.Length..];
+                string typeArgs = symbol.TypeArguments.Length > 0
+                    ? $"<{string.Join(", ", symbol.TypeArguments.Select(FormatDebugTypeName))}>"
+                    : string.Empty;
+                string parameters = string.Join(", ", symbol.Parameters.Select(p => FormatDebugTypeName(p.Type)));
+                methodId = $"{FormatDebugTypeName(symbol.ContainingType)}.{symbol.Name}{typeArgs}({parameters})";
+            }
+            else
+            {
+                methodId = symbol.ToString()!;
             }
 
-            return typeOfContext is null
-                ? methodId
-                : $"{methodId} in {(typeOfContext is INamedTypeSymbol ctxType ? FormatDebugTypeName(ctxType) : typeOfContext)}";
+            return typeOfContext is IMethodSymbol contextMethod
+                ? $"{methodId} in {FormatDebugMethodId(contextMethod)}"
+                : methodId;
         }
 
         private void ProcessCompilationUnit(HashSet<INamedTypeSymbol> processed, SemanticModel model, CompilationUnitSyntax syntax)
