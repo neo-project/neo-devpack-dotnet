@@ -94,6 +94,12 @@ public class UnitTest_CollectionSpread
 
             private static T[] GenericMerge<T>(T[] a, T[] b) => [..a, ..b];
 
+            private static T[] GenericSpreadThroughSpan<T>(T[]? source, T prefix, T suffix)
+            {
+                ReadOnlySpan<T> span = source;
+                return [prefix, ..span, suffix];
+            }
+
             private static int SpanRoundTripHelper(int[] a)
             {
                 ReadOnlySpan<int> span = [..a, 5];
@@ -441,6 +447,87 @@ public class UnitTest_CollectionSpread
                     i3[1]
                 ];
             }
+
+            [DisplayName("spanOfByteCollectionExpressions")]
+            public static byte[] SpanOfByteCollectionExpressions(byte[] input)
+            {
+                Span<byte> span = [..input];
+                ReadOnlySpan<byte> ro = span;
+                byte[] r1 = [0, ..ro, 9];
+
+                Span<byte> s = [1, 2, 3];
+                ReadOnlySpan<byte> ro2 = s;
+                byte[] r2 = [..ro2];
+
+                Span<byte> sDyn = [input[0], 7];
+                byte[] r3 = [..sDyn];
+
+                ReadOnlySpan<byte> roCast = (ReadOnlySpan<byte>)span;
+                byte[] r4 = [..roCast];
+
+                return [..r1, ..r2, ..r3, ..r4];
+            }
+
+            [DisplayName("nullArrayToSpanByteConversions")]
+            public static byte[] NullArrayToSpanByteConversions()
+            {
+                byte[]? source = null;
+                ReadOnlySpan<byte> ros = source;
+                byte[] b1 = [1, ..ros, 2];
+
+                Span<byte> sp = source;
+                byte[] b2 = [1, ..sp, 2];
+
+                ReadOnlySpan<byte> fromCastNull = (byte[]?)null;
+                byte[] b3 = [3, ..fromCastNull, 4];
+
+                ReadOnlySpan<byte> fromNullLiteral = (null);
+                byte[] b4 = [5, ..fromNullLiteral, 6];
+
+                ReadOnlySpan<byte> explicitNull = (ReadOnlySpan<byte>)null;
+                ReadOnlySpan<byte> explicitNullArr = (ReadOnlySpan<byte>)source;
+                byte[] b5 = [7, ..explicitNull, ..explicitNullArr, 8];
+
+                byte[]? nonNullSource = [4, 5];
+                ReadOnlySpan<byte> nonNullRos = nonNullSource;
+                byte[] b6 = [1, ..nonNullRos, 2];
+
+                Span<byte> nonNullSp = nonNullSource;
+                byte[] b7 = [1, ..nonNullSp, 2];
+
+                byte[] b8 = GenericSpreadThroughSpan<byte>(null, 9, 10);
+
+                byte flags = (byte)(
+                    (ros.Length == 0 && ros.IsEmpty ? 1 : 0) +
+                    (sp.Length == 0 && sp.IsEmpty ? 2 : 0) +
+                    (fromCastNull.Length == 0 && fromNullLiteral.IsEmpty ? 4 : 0) +
+                    (explicitNull.IsEmpty && explicitNullArr.Length == 0 ? 8 : 0));
+
+                return [flags, ..b1, ..b2, ..b3, ..b4, ..b5, ..b6, ..b7, ..b8];
+            }
+
+            [DisplayName("nullArrayToSpanIntConversions")]
+            public static int[] NullArrayToSpanIntConversions()
+            {
+                int[]? intSource = null;
+                ReadOnlySpan<int> intRos = intSource;
+                int[] i1 = [1, ..intRos, 2];
+
+                Span<int> intSp = intSource;
+                int[] i2 = [1, ..intSp, 2];
+
+                int[]? nonNullInts = [4, 5];
+                ReadOnlySpan<int> nonNullIntRos = nonNullInts;
+                int[] i3 = [1, ..nonNullIntRos, 2];
+
+                int[] i4 = GenericSpreadThroughSpan<int>(null, 11, 12);
+
+                int flags =
+                    (intRos.Length == 0 && intRos.IsEmpty ? 1 : 0) +
+                    (intSp.Length == 0 && intSp.IsEmpty ? 2 : 0);
+
+                return [flags, ..i1, ..i2, ..i3, ..i4];
+            }
         }
         """;
 
@@ -531,6 +618,19 @@ public class UnitTest_CollectionSpread
         CollectionAssert.AreEqual(
             new BigInteger[] { 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2, 0, 0, 2, 10, 20 },
             contract.DefaultSpans()!.Cast<BigInteger>().ToArray());
+
+        // Span<byte> collection expressions (spread and non-spread) converted to ReadOnlySpan<byte> and spread
+        CollectionAssert.AreEqual(
+            new byte[] { 0, 4, 5, 9, 1, 2, 3, 4, 7, 4, 5 },
+            contract.SpanOfByteCollectionExpressions([4, 5]));
+
+        // Null and non-null array / null literal conversions to Span<T> / ReadOnlySpan<T>
+        CollectionAssert.AreEqual(
+            new byte[] { 15, 1, 2, 1, 2, 3, 4, 5, 6, 7, 8, 1, 4, 5, 2, 1, 4, 5, 2, 9, 10 },
+            contract.NullArrayToSpanByteConversions());
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 3, 1, 2, 1, 2, 1, 4, 5, 2, 11, 12 },
+            contract.NullArrayToSpanIntConversions()!.Cast<BigInteger>().ToArray());
     }
 
     [TestMethod]
@@ -727,5 +827,14 @@ public class UnitTest_CollectionSpread
 
         [DisplayName("defaultSpans")]
         public abstract IList<object>? DefaultSpans();
+
+        [DisplayName("spanOfByteCollectionExpressions")]
+        public abstract byte[]? SpanOfByteCollectionExpressions(byte[] input);
+
+        [DisplayName("nullArrayToSpanByteConversions")]
+        public abstract byte[]? NullArrayToSpanByteConversions();
+
+        [DisplayName("nullArrayToSpanIntConversions")]
+        public abstract IList<object>? NullArrayToSpanIntConversions();
     }
 }

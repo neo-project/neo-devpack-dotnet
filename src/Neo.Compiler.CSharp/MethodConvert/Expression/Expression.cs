@@ -75,7 +75,13 @@ internal partial class MethodConvert
 
         model = model.GetModelForNode(syntax);
         var conversion = model.GetConversion(syntax);
-        if (!conversion.IsImplicit || !conversion.IsUserDefined ||
+        if (!conversion.IsImplicit)
+            return;
+
+        if (TryApplyNullToEmptySpanConversion(model, syntax))
+            return;
+
+        if (!conversion.IsUserDefined ||
             conversion.MethodSymbol is not IMethodSymbol method ||
             !IsDeclaredByCurrentCompilation(model, method))
             return;
@@ -94,6 +100,34 @@ internal partial class MethodConvert
             EmitLiftedUnaryOperation(sourceType, EmitConversion);
         else
             EmitConversion();
+    }
+
+    private bool TryApplyNullToEmptySpanConversion(SemanticModel model, ExpressionSyntax syntax)
+    {
+        var typeInfo = model.GetTypeInfo(syntax);
+        ITypeSymbol? targetType = typeInfo.ConvertedType is null ? null : ResolveTypeParameters(model, typeInfo.ConvertedType);
+        if (targetType is null || !targetType.IsSpanType())
+            return false;
+
+        ITypeSymbol? sourceType = typeInfo.Type is null ? null : ResolveTypeParameters(model, typeInfo.Type);
+        if (sourceType is IArrayTypeSymbol || UnwrapParentheses(syntax).IsKind(SyntaxKind.NullLiteralExpression))
+        {
+            EmitNullToEmptySpan(targetType);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void EmitNullToEmptySpan(ITypeSymbol targetSpanType)
+    {
+        JumpTarget notNullTarget = new();
+        AddInstruction(OpCode.DUP);
+        AddInstruction(OpCode.ISNULL);
+        Jump(OpCode.JMPIFNOT_L, notNullTarget);
+        AddInstruction(OpCode.DROP);
+        PushDefault(targetSpanType);
+        notNullTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
     private bool TryConvertConstant(SemanticModel model, ExpressionSyntax syntax, SyntaxNode? syntaxNode)

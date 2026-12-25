@@ -61,6 +61,28 @@ internal partial class MethodConvert
         if (sType is not null && IsByteArrayToByteStringCast(sType, tType) && TryConvertConstantByteArrayToByteString(model, expression.Expression))
             return;
 
+        if (tType.IsSpanType())
+        {
+            if (UnwrapParentheses(expression.Expression).IsKind(SyntaxKind.NullLiteralExpression))
+            {
+                PushDefault(tType);
+                return;
+            }
+
+            if (sType is IArrayTypeSymbol)
+            {
+                ConvertExpression(model, expression.Expression);
+                EmitNullToEmptySpan(tType);
+                return;
+            }
+
+            if (sType is not null && sType.IsSpanType())
+            {
+                ConvertExpression(model, expression.Expression);
+                return;
+            }
+        }
+
         IMethodSymbol? method = model.GetSymbolInfo(expression).Symbol as IMethodSymbol
             ?? (rawSourceType is not null ? model.ClassifyConversion(expression.Expression, rawTargetType).MethodSymbol : null);
         if (method is not null)

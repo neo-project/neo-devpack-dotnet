@@ -43,9 +43,10 @@ internal partial class MethodConvert
             (model.GetTypeInfo(expression).ConvertedType ?? model.GetOperation(expression)?.Type)!);
         bool hasSpread = expression.Elements.Any(static p => p is SpreadElementSyntax);
         bool isReadOnlySpanOfByte = typeSymbol.IsReadOnlySpanOfByte();
+        bool isSpanOfByte = typeSymbol.IsSpanOfByte();
 
-        // Byte array is considered Buffer type in NeoVM
-        if (IsArrayOfBytes(typeSymbol) || isReadOnlySpanOfByte)
+        // Byte array and Span<byte> are lowered to Buffer in NeoVM; ReadOnlySpan<byte> is ByteString.
+        if (IsArrayOfBytes(typeSymbol) || isReadOnlySpanOfByte || isSpanOfByte)
         {
             if (hasSpread)
                 ConvertByteArrayWithSpreads(model, expression);
@@ -564,7 +565,7 @@ internal partial class MethodConvert
                 return namedType.TypeArguments[0];
             }
 
-            if (namedType.IsReadOnlySpanOfByte())
+            if (namedType.IsReadOnlySpanOfByte() || namedType.IsSpanOfByte())
             {
                 requiresNullCheck = false;
                 supportsMemcpy = true;
