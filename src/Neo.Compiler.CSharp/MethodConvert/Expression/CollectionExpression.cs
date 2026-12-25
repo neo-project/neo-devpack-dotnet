@@ -343,18 +343,23 @@ internal partial class MethodConvert
 
     private void EmitByteBufferSnapshot(byte targetSlot)
     {
+        EmitByteBufferCopy(targetSlot);
         AccessSlot(OpCode.STLOC, targetSlot);
-        AccessSlot(OpCode.LDLOC, targetSlot);
+    }
+
+    private void EmitByteBufferCopy(byte sourceSlot)
+    {
+        AccessSlot(OpCode.STLOC, sourceSlot);
+        AccessSlot(OpCode.LDLOC, sourceSlot);
         AddInstruction(OpCode.SIZE);
         AddInstruction(OpCode.NEWBUFFER);
         AddInstruction(OpCode.DUP);
         Push(0);
-        AccessSlot(OpCode.LDLOC, targetSlot);
+        AccessSlot(OpCode.LDLOC, sourceSlot);
         Push(0);
-        AccessSlot(OpCode.LDLOC, targetSlot);
+        AccessSlot(OpCode.LDLOC, sourceSlot);
         AddInstruction(OpCode.SIZE);
         AddInstruction(OpCode.MEMCPY);
-        AccessSlot(OpCode.STLOC, targetSlot);
     }
 
     private void EmitByteSpreadSnapshotWithLoop(

@@ -503,10 +503,14 @@ internal partial class MethodConvert
                 Push(0);
                 AddInstruction(OpCode.NUMEQUAL);
                 return true;
-            case "ToArray" when symbol.Parameters.Length == 0 && symbol.ContainingType.IsReadOnlySpanOfByte():
-                ConvertExpression(model, instanceExpression);
-                ChangeType(VM.Types.StackItemType.Buffer);
-                return true;
+            case "ToArray" when symbol.Parameters.Length == 0 && (symbol.ContainingType.IsReadOnlySpanOfByte() || symbol.ContainingType.IsSpanOfByte()):
+                {
+                    ConvertExpression(model, instanceExpression);
+                    byte sourceSlot = AddAnonymousVariable();
+                    EmitByteBufferCopy(sourceSlot);
+                    RemoveAnonymousVariable(sourceSlot);
+                    return true;
+                }
             case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg] && symbol.ContainingType.IsReadOnlySpanOfByte():
                 ConvertExpression(model, instanceExpression);
                 ConvertExpression(model, ExtractExpression(indexArg));

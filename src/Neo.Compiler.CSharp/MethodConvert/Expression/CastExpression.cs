@@ -69,7 +69,7 @@ internal partial class MethodConvert
                 return;
             }
 
-            if (sType is IArrayTypeSymbol)
+            if (sType is IArrayTypeSymbol || sType?.SpecialType == SpecialType.System_String)
             {
                 ConvertExpression(model, expression.Expression);
                 EmitNullToEmptySpan(tType);

@@ -528,6 +528,73 @@ public class UnitTest_CollectionSpread
 
                 return [flags, ..i1, ..i2, ..i3, ..i4];
             }
+
+            [DisplayName("stringToReadOnlySpanCharConversions")]
+            public static int[] StringToReadOnlySpanCharConversions()
+            {
+                string? nullText = null;
+                ReadOnlySpan<char> nullChars = nullText;
+                char[] a1 = ['a', ..nullChars, 'b'];
+
+                ReadOnlySpan<char> explicitNullChars = (ReadOnlySpan<char>)nullText;
+                char[] a2 = ['a', ..explicitNullChars, 'b'];
+
+                string? nonNullText = "xy";
+                ReadOnlySpan<char> nonNullChars = nonNullText;
+                char[] a3 = ['a', ..nonNullChars, 'b'];
+
+                ReadOnlySpan<char> explicitNonNullChars = (ReadOnlySpan<char>)nonNullText;
+                char[] a4 = ['a', ..explicitNonNullChars, 'b'];
+
+                return [
+                    a1.Length,
+                    a2.Length,
+                    a3.Length,
+                    a3[0],
+                    a3[1],
+                    a3[2],
+                    a3[3],
+                    a4.Length,
+                    a4[1],
+                    a4[2],
+                    nullChars.IsEmpty && explicitNullChars.Length == 0 ? 1 : 0
+                ];
+            }
+
+            [DisplayName("spanToArrayIsolation")]
+            public static byte[] SpanToArrayIsolation()
+            {
+                byte[] input = [1];
+                Span<byte> span = [..input];
+                ReadOnlySpan<byte> ro = span;
+                byte[] copy = ro.ToArray();
+                copy[0] = 42;
+                byte[] fromRo = [..ro];
+
+                byte[] spanCopy = span.ToArray();
+                spanCopy[0] = 77;
+                byte[] fromSpan = [..span];
+
+                ReadOnlySpan<byte> utf8 = "ab"u8;
+                byte[] utf8Copy = utf8.ToArray();
+                utf8Copy[0] = (byte)'z';
+                byte[] fromUtf8 = [..utf8];
+
+                byte[] emptyCopy = ReadOnlySpan<byte>.Empty.ToArray();
+                byte[] emptySpanCopy = Span<byte>.Empty.ToArray();
+
+                return [
+                    fromRo[0],
+                    fromSpan[0],
+                    copy[0],
+                    spanCopy[0],
+                    fromUtf8[0],
+                    fromUtf8[1],
+                    utf8Copy[0],
+                    (byte)emptyCopy.Length,
+                    (byte)emptySpanCopy.Length
+                ];
+            }
         }
         """;
 
@@ -631,6 +698,16 @@ public class UnitTest_CollectionSpread
         CollectionAssert.AreEqual(
             new BigInteger[] { 3, 1, 2, 1, 2, 1, 4, 5, 2, 11, 12 },
             contract.NullArrayToSpanIntConversions()!.Cast<BigInteger>().ToArray());
+
+        // Null and non-null string -> ReadOnlySpan<char> conversions (implicit and explicit) and spread
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 2, 2, 4, 'a', 'x', 'y', 'b', 4, 'x', 'y', 1 },
+            contract.StringToReadOnlySpanCharConversions()!.Cast<BigInteger>().ToArray());
+
+        // ReadOnlySpan<byte>.ToArray() and Span<byte>.ToArray() always allocate a fresh Buffer copy
+        CollectionAssert.AreEqual(
+            new byte[] { 1, 1, 42, 77, (byte)'a', (byte)'b', (byte)'z', 0, 0 },
+            contract.SpanToArrayIsolation());
     }
 
     [TestMethod]
@@ -836,5 +913,11 @@ public class UnitTest_CollectionSpread
 
         [DisplayName("nullArrayToSpanIntConversions")]
         public abstract IList<object>? NullArrayToSpanIntConversions();
+
+        [DisplayName("stringToReadOnlySpanCharConversions")]
+        public abstract IList<object>? StringToReadOnlySpanCharConversions();
+
+        [DisplayName("spanToArrayIsolation")]
+        public abstract byte[]? SpanToArrayIsolation();
     }
 }
