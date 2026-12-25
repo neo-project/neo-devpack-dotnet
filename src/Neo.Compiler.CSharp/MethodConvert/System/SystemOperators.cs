@@ -20,13 +20,15 @@ namespace Neo.Compiler;
 internal partial class MethodConvert
 {
 
-    private void CatIfTopNotNull(SemanticModel model, ExpressionSyntax? operand)
+    private void CatIfTopNotNull(SemanticModel model, ExpressionSyntax? operand, bool leftIsBuffer = false)
     {
         if (operand is not null && model.GetConstantValue(operand) is { HasValue: true, Value: var value })
         {
             if (value is null)
             {
                 Drop();
+                if (leftIsBuffer)
+                    ChangeType(VM.Types.StackItemType.ByteString);
             }
             else
             {
@@ -43,8 +45,11 @@ internal partial class MethodConvert
         Drop();
         JumpAlways(endTarget);
         catTarget.Instruction = Cat();
-        ChangeType(VM.Types.StackItemType.ByteString);
-        endTarget.Instruction = Nop();
+        if (!leftIsBuffer)
+            ChangeType(VM.Types.StackItemType.ByteString);
+        endTarget.Instruction = leftIsBuffer
+            ? ChangeType(VM.Types.StackItemType.ByteString)
+            : Nop();
     }
 
     /// <summary>
@@ -73,33 +78,61 @@ internal partial class MethodConvert
                 return true;
             //Handles cases of string concatenation operator (+), concatenating two strings into one.
             case "string.operator +(string, string)":
-                ConvertExpression(model, arguments[0]);
-                CoalesceNullStringToEmpty(model, arguments[0]);
-                ConvertExpression(model, arguments[1]);
-                CatIfTopNotNull(model, arguments[1]);
-                return true;
+                {
+                    bool leftIsFreshByteArray = TryConvertFreshByteArrayCastForByteConsumer(model, arguments[0], out bool leftIsBuffer);
+                    if (!leftIsFreshByteArray)
+                    {
+                        ConvertExpression(model, arguments[0]);
+                        CoalesceNullStringToEmpty(model, arguments[0]);
+                    }
+                    if (TryConvertFreshByteArrayCastForByteConsumer(model, arguments[1], out _))
+                    {
+                        Cat();
+                        ChangeType(VM.Types.StackItemType.ByteString);
+                    }
+                    else
+                    {
+                        ConvertExpression(model, arguments[1]);
+                        CatIfTopNotNull(model, arguments[1], leftIsBuffer);
+                    }
+                    return true;
+                }
             //Handles cases of string concatenation operator (+), concatenating a string with an object.
             //Unsupported interpolation: object
             case "string.operator +(string, object)":
-                ConvertExpression(model, arguments[0]);
-                CoalesceNullStringToEmpty(model, arguments[0]);
-                if (ConvertObjectToString(model, arguments[1]))
                 {
-                    CatIfTopNotNull(model, arguments[1]);
+                    bool leftIsFreshByteArray = TryConvertFreshByteArrayCastForByteConsumer(model, arguments[0], out bool leftIsBuffer);
+                    if (!leftIsFreshByteArray)
+                    {
+                        ConvertExpression(model, arguments[0]);
+                        CoalesceNullStringToEmpty(model, arguments[0]);
+                    }
+                    if (ConvertObjectToString(model, arguments[1]))
+                    {
+                        CatIfTopNotNull(model, arguments[1], leftIsBuffer);
+                    }
+                    else
+                    {
+                        Cat();
+                        ChangeType(VM.Types.StackItemType.ByteString);
+                    }
+                    return true;
                 }
-                else
-                {
-                    Cat();
-                    ChangeType(VM.Types.StackItemType.ByteString);
-                }
-                return true;
             //Handles cases of string concatenation operator (+), concatenating an object with a string.
             //Unsupported interpolation: object
             case "string.operator +(object, string)":
                 if (ConvertObjectToString(model, arguments[0]))
                     CoalesceNullStringToEmpty(model, arguments[0]);
-                ConvertExpression(model, arguments[1]);
-                CatIfTopNotNull(model, arguments[1]);
+                if (TryConvertFreshByteArrayCastForByteConsumer(model, arguments[1], out _))
+                {
+                    Cat();
+                    ChangeType(VM.Types.StackItemType.ByteString);
+                }
+                else
+                {
+                    ConvertExpression(model, arguments[1]);
+                    CatIfTopNotNull(model, arguments[1]);
+                }
                 return true;
             default:
                 return false;

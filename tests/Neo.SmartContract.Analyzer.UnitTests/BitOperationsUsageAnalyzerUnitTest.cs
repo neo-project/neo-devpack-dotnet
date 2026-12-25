@@ -9,6 +9,8 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Microsoft.CodeAnalysis.CSharp.Testing;
+using Microsoft.CodeAnalysis.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System.Threading.Tasks;
 using VerifyCS = Microsoft.CodeAnalysis.CSharp.Testing.MSTest.AnalyzerVerifier<
@@ -31,6 +33,8 @@ namespace Neo.SmartContract.Analyzer.UnitTests
                     {
                         var trailing32 = {|#0:BitOperations.TrailingZeroCount(1u)|};
                         var trailing64 = {|#1:BitOperations.TrailingZeroCount(1ul)|};
+                        var nativeSigned = {|#2:BitOperations.IsPow2((nint)1)|};
+                        var nativeUnsigned = {|#3:BitOperations.IsPow2((nuint)1)|};
                     }
                 }
                 """;
@@ -41,7 +45,13 @@ namespace Neo.SmartContract.Analyzer.UnitTests
             var expected1 = VerifyCS.Diagnostic(BitOperationsUsageAnalyzer.DiagnosticId)
                 .WithLocation(1)
                 .WithArguments("BitOperations.TrailingZeroCount(ulong)");
-            await VerifyCS.VerifyAnalyzerAsync(test, expected0, expected1);
+            var expected2 = VerifyCS.Diagnostic(BitOperationsUsageAnalyzer.DiagnosticId)
+                .WithLocation(2)
+                .WithArguments("BitOperations.IsPow2(nint)");
+            var expected3 = VerifyCS.Diagnostic(BitOperationsUsageAnalyzer.DiagnosticId)
+                .WithLocation(3)
+                .WithArguments("BitOperations.IsPow2(nuint)");
+            await VerifyNet80AnalyzerAsync(test, expected0, expected1, expected2, expected3);
         }
 
         [TestMethod]
@@ -52,8 +62,12 @@ namespace Neo.SmartContract.Analyzer.UnitTests
 
                 class TestClass
                 {
-                    void TestMethod(uint value32, ulong value64, int offset)
+                    void TestMethod(uint value32, ulong value64, int offset, int signed32, long signed64)
                     {
+                        _ = BitOperations.IsPow2(signed32);
+                        _ = BitOperations.IsPow2(value32);
+                        _ = BitOperations.IsPow2(signed64);
+                        _ = BitOperations.IsPow2(value64);
                         _ = BitOperations.Log2(value32);
                         _ = BitOperations.Log2(value64);
                         _ = BitOperations.PopCount(value32);
@@ -68,7 +82,7 @@ namespace Neo.SmartContract.Analyzer.UnitTests
                 }
                 """;
 
-            await VerifyCS.VerifyAnalyzerAsync(test);
+            await VerifyNet80AnalyzerAsync(test);
         }
 
         [TestMethod]
@@ -117,6 +131,19 @@ namespace Neo.SmartContract.Analyzer.UnitTests
                 """;
 
             await VerifyCS.VerifyAnalyzerAsync(test);
+        }
+
+        // The verifier's default reference assemblies do not declare BitOperations.IsPow2.
+        private static async Task VerifyNet80AnalyzerAsync(string source, params DiagnosticResult[] expected)
+        {
+            var analyzerTest = new CSharpAnalyzerTest<BitOperationsUsageAnalyzer, DefaultVerifier>
+            {
+                TestCode = source,
+                ReferenceAssemblies = ReferenceAssemblies.Net.Net80
+            };
+            analyzerTest.ExpectedDiagnostics.AddRange(expected);
+
+            await analyzerTest.RunAsync();
         }
     }
 }

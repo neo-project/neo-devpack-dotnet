@@ -1374,7 +1374,7 @@ internal partial class MethodConvert
     }
 
     // Helper method to convert instance expression
-    private void ConvertInstanceExpression(SemanticModel model, ExpressionSyntax? instanceExpression, IMethodSymbol symbol)
+    private void ConvertInstanceExpression(SemanticModel model, ExpressionSyntax? instanceExpression, IMethodSymbol? targetMethod = null)
     {
         if (instanceExpression is null ||
             (!NeedInstanceConstructor(Symbol) && UnwrapIdentityReceiver(model, instanceExpression) is ThisExpressionSyntax))
@@ -1386,15 +1386,22 @@ internal partial class MethodConvert
             else
                 AddInstruction(OpCode.LDARG0);
         }
+        else if (targetMethod is not null &&
+            AcceptsFreshByteArrayBufferReceiver(targetMethod) &&
+            TryConvertFreshByteArrayCastForByteConsumer(model, instanceExpression, out _))
+        {
+            return;
+        }
         else
         {
             ConvertExpression(model, instanceExpression);
-            if (!symbol.IsReadOnly &&
-                !symbol.ContainingType.IsReadOnly &&
-                symbol.ContainingType.IsStructArray() &&
+            if (targetMethod is not null &&
+                !targetMethod.IsReadOnly &&
+                !targetMethod.ContainingType.IsReadOnly &&
+                targetMethod.ContainingType.IsStructArray() &&
                 IsReadOnlyStructReceiver(model, instanceExpression))
             {
-                CopyStructValue(symbol.ContainingType);
+                CopyStructValue(targetMethod.ContainingType);
             }
         }
     }
@@ -1412,6 +1419,35 @@ internal partial class MethodConvert
                 model.GetSymbolInfo(member).Symbol is IFieldSymbol { IsStatic: false } &&
                 model.GetTypeInfo(member.Expression).Type?.IsValueType == true &&
                 IsReadOnlyStructReceiver(model, member.Expression),
+            _ => false
+        };
+    }
+
+    private static bool AcceptsFreshByteArrayBufferReceiver(IMethodSymbol symbol)
+    {
+        return symbol.ReducedFrom is { Parameters.Length: > 0 } original
+            && AcceptsFreshByteArrayBuffer(original, original.Parameters[0]);
+    }
+
+    private static bool AcceptsFreshByteArrayBuffer(IMethodSymbol symbol, IParameterSymbol parameter)
+    {
+        IMethodSymbol target = symbol.ReducedFrom ?? symbol;
+        int ordinal = symbol.ReducedFrom is not null ? parameter.Ordinal + 1 : parameter.Ordinal;
+        if (ordinal < 0 || ordinal >= target.Parameters.Length)
+            return false;
+
+        if (!HasDeclarativeLowering(target))
+            return false;
+
+        if (target.Parameters[ordinal].Type.ToDisplayString() != "Neo.SmartContract.Framework.ByteString")
+            return false;
+
+        return target.ContainingType.ToDisplayString() switch
+        {
+            "Neo.SmartContract.Framework.ByteStringExtension" => target.Name == "Concat",
+            "Neo.SmartContract.Framework.Helper" => target.Name == "Concat",
+            "Neo.SmartContract.Framework.Services.Storage" => target.Name is "Get" or "Put" or "Delete" or "Find" or "FindWithStart",
+            "Neo.SmartContract.Framework.Services.StorageMap" => target.MethodKind != MethodKind.Constructor,
             _ => false
         };
     }

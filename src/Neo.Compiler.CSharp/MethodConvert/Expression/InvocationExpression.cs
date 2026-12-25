@@ -55,9 +55,9 @@ internal partial class MethodConvert
             case IEventSymbol @event:
                 ConvertEventInvocationExpression(model, @event, arguments);
                 break;
-            // ((Func<int, int>)Method)(x) invokes the delegate created by the cast, although
-            // Roslyn reports Method itself as the symbol of the cast.
-            case IMethodSymbol method when UnwrapParentheses(expression.Expression) is not CastExpressionSyntax:
+            // For ((Func<int>)Method)() and Factory()(), Roslyn reports the underlying
+            // method, but the outer call invokes the resulting delegate.
+            case IMethodSymbol method when UnwrapParentheses(expression.Expression) is not (CastExpressionSyntax or InvocationExpressionSyntax):
                 ConvertMethodInvocationExpression(model, method, expression.Expression, arguments);
                 break;
             default:
