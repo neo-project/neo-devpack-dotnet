@@ -105,13 +105,12 @@ internal partial class MethodConvert
     private bool TryApplyNullToEmptySpanConversion(SemanticModel model, ExpressionSyntax syntax)
     {
         var typeInfo = model.GetTypeInfo(syntax);
-        ITypeSymbol? targetType = typeInfo.ConvertedType is null ? null : ResolveTypeParameters(model, typeInfo.ConvertedType);
-        if (targetType is null || !targetType.IsSpanType())
+        if (typeInfo.ConvertedType is null || !typeInfo.ConvertedType.IsSpanType())
             return false;
 
-        ITypeSymbol? sourceType = typeInfo.Type is null ? null : ResolveTypeParameters(model, typeInfo.Type);
-        if (sourceType is IArrayTypeSymbol || UnwrapParentheses(syntax).IsKind(SyntaxKind.NullLiteralExpression))
+        if (typeInfo.Type is IArrayTypeSymbol || UnwrapParentheses(syntax).IsKind(SyntaxKind.NullLiteralExpression))
         {
+            ITypeSymbol targetType = ResolveTypeParameters(model, typeInfo.ConvertedType);
             EmitNullToEmptySpan(targetType);
             return true;
         }
