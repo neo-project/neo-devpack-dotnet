@@ -11,6 +11,7 @@
 
 extern alias scfx;
 
+using System.Collections.Generic;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
@@ -28,6 +29,8 @@ internal partial class MethodConvert
     /// <param name="model">The semantic model providing context and information about "not" pattern.</param>
     /// <param name="pattern">The "not" pattern to be converted.</param>
     /// <param name="localIndex">The index of the local variable.</param>
+    /// <param name="prefixNode">Optional shared property-pattern prefix node for the current scrutinee.</param>
+    /// <param name="cachedPrefixSlots">Optional list tracking allocated prefix cache slots.</param>
     /// <example>
     /// The following example shows how you can negate a constant null pattern to check if an expression is non-null:
     /// <code>
@@ -37,9 +40,18 @@ internal partial class MethodConvert
     /// }
     /// </code>
     /// </example>
-    private void ConvertNotPattern(SemanticModel model, UnaryPatternSyntax pattern, byte localIndex)
+    private void ConvertNotPattern(
+        SemanticModel model,
+        UnaryPatternSyntax pattern,
+        byte localIndex,
+        SubpatternPrefixNode? prefixNode,
+        List<byte>? cachedPrefixSlots)
     {
-        ConvertPattern(model, pattern.Pattern, localIndex);
+        PatternPrefixSnapshot? snapshot = prefixNode is not null && cachedPrefixSlots is not null
+            ? PatternPrefixSnapshot.Capture(prefixNode, cachedPrefixSlots)
+            : null;
+        ConvertPattern(model, pattern.Pattern, localIndex, prefixNode, cachedPrefixSlots);
+        snapshot?.Restore(this, cachedPrefixSlots!);
         AddInstruction(OpCode.NOT);
     }
 }

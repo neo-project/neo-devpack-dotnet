@@ -11,6 +11,7 @@
 
 extern alias scfx;
 
+using System.Collections.Generic;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -30,13 +31,39 @@ internal partial class MethodConvert
     /// </seealso>
     private void ConvertPattern(SemanticModel model, PatternSyntax pattern, byte localIndex)
     {
+        SubpatternPrefixNode? prefixRoot = TryBuildPatternPrefixTrie(model, pattern);
+        if (prefixRoot is null)
+        {
+            ConvertPattern(model, pattern, localIndex, prefixNode: null, cachedPrefixSlots: null);
+            return;
+        }
+
+        List<byte> cachedPrefixSlots = [];
+        try
+        {
+            ConvertPattern(model, pattern, localIndex, prefixRoot, cachedPrefixSlots);
+        }
+        finally
+        {
+            for (int i = cachedPrefixSlots.Count - 1; i >= 0; i--)
+                RemoveAnonymousVariable(cachedPrefixSlots[i]);
+        }
+    }
+
+    private void ConvertPattern(
+        SemanticModel model,
+        PatternSyntax pattern,
+        byte localIndex,
+        SubpatternPrefixNode? prefixNode,
+        List<byte>? cachedPrefixSlots)
+    {
         switch (pattern)
         {
             // Convert "and" / "or" patterns to OpCodes.
             //Example: return value is > 1 and < 100;
             //Example: return value is >= 80 or <= 20;
             case BinaryPatternSyntax binaryPattern:
-                ConvertBinaryPattern(model, binaryPattern, localIndex);
+                ConvertBinaryPattern(model, binaryPattern, localIndex, prefixNode, cachedPrefixSlots);
                 break;
             // Convert a constant pattern to OpCodes.
             //Example: return value is > 1;
@@ -72,15 +99,15 @@ internal partial class MethodConvert
             // Convert a "not" pattern to OpCodes.
             //Example: return value is not null;
             case UnaryPatternSyntax unaryPattern when unaryPattern.OperatorToken.ValueText == "not":
-                ConvertNotPattern(model, unaryPattern, localIndex);
+                ConvertNotPattern(model, unaryPattern, localIndex, prefixNode, cachedPrefixSlots);
                 break;
             // Convert a parenthesized pattern to OpCodes.
             //Example: return value is (> 1 and < 100);
             case ParenthesizedPatternSyntax parenthesizedPattern:
-                ConvertParenthesizedPatternSyntax(model, parenthesizedPattern, localIndex);
+                ConvertParenthesizedPatternSyntax(model, parenthesizedPattern, localIndex, prefixNode, cachedPrefixSlots);
                 break;
             case RecursivePatternSyntax recursivePattern:
-                ConvertRecursivePattern(model, recursivePattern, localIndex);
+                ConvertRecursivePattern(model, recursivePattern, localIndex, prefixNode, cachedPrefixSlots);
                 break;
             // Convert a list pattern on an array to OpCodes.
             //Example: return values is [1, .., > 3];

@@ -22,7 +22,12 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
-    private void ConvertRecursivePattern(SemanticModel model, RecursivePatternSyntax pattern, byte localIndex)
+    private void ConvertRecursivePattern(
+        SemanticModel model,
+        RecursivePatternSyntax pattern,
+        byte localIndex,
+        SubpatternPrefixNode? prefixNode,
+        List<byte>? cachedPrefixSlots)
     {
         if (pattern.PositionalPatternClause is not null)
         {
@@ -45,14 +50,16 @@ internal partial class MethodConvert
         if (matchedType is null && pattern.Type is not null)
             matchedType = model.GetTypeInfo(pattern.Type).Type;
 
+        bool alreadyNonNull = prefixNode?.NullChecked == true;
+
         if (propertyClause.Subpatterns.Count == 0)
         {
             if (pattern.Type is not null)
             {
                 ITypeSymbol targetType = model.GetTypeInfo(pattern.Type).Type!;
-                EmitPatternTypeCheck(model, pattern, targetType, localIndex);
+                EmitPatternTypeCheck(model, pattern, targetType, localIndex, alreadyNonNull);
             }
-            else if (CanPatternTypeBeNull(inputType))
+            else if (CanPatternTypeBeNull(inputType) && !alreadyNonNull)
             {
                 // `{ }` matches any non-null value.
                 AccessSlot(OpCode.LDLOC, localIndex);
@@ -63,6 +70,9 @@ internal partial class MethodConvert
             {
                 Push(true);
             }
+
+            if (prefixNode is not null)
+                prefixNode.NullChecked = true;
 
             if (pattern.Designation is SingleVariableDesignationSyntax emptyVariable)
             {
@@ -94,7 +104,7 @@ internal partial class MethodConvert
             ITypeSymbol targetType = model.GetTypeInfo(pattern.Type).Type!;
             if (inputType is not null && IsStaticallyGuaranteedPatternType(inputType, targetType))
             {
-                if (CanPatternTypeBeNull(inputType))
+                if (CanPatternTypeBeNull(inputType) && !alreadyNonNull)
                 {
                     AccessSlot(OpCode.LDLOC, localIndex);
                     AddInstruction(OpCode.ISNULL);
@@ -108,7 +118,7 @@ internal partial class MethodConvert
                 JumpToNoMatch(OpCode.JMPIFNOT_L);
             }
         }
-        else if (CanPatternTypeBeNull(inputType))
+        else if (CanPatternTypeBeNull(inputType) && !alreadyNonNull)
         {
             // A typeless property pattern such as `obj is { Prop: value }` must first
             // null-check the scrutinee: in C# a null value never matches, and dereferencing
@@ -118,71 +128,84 @@ internal partial class MethodConvert
             JumpToNoMatch(OpCode.JMPIF_L);
         }
 
+        if (prefixNode is not null)
+            prefixNode.NullChecked = true;
+
         ITypeSymbol? rootReceiverType = matchedType is not null
             ? GetNonNullableValueType(matchedType)
             : (inputType is not null ? GetNonNullableValueType(inputType) : null);
 
         bool hasVariableDesignation = pattern.Designation is SingleVariableDesignationSyntax;
-        SubpatternPrefixNode prefixRoot = BuildSubpatternPrefixTrie(model, propertyClause.Subpatterns);
-        List<byte> cachedPrefixSlots = [];
 
-        try
+        for (int subIndex = 0; subIndex < propertyClause.Subpatterns.Count; subIndex++)
         {
-            for (int subIndex = 0; subIndex < propertyClause.Subpatterns.Count; subIndex++)
+            SubpatternSyntax subpattern = propertyClause.Subpatterns[subIndex];
+            bool isLast = subIndex == propertyClause.Subpatterns.Count - 1;
+            ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
+            if (memberExpression is null)
             {
-                SubpatternSyntax subpattern = propertyClause.Subpatterns[subIndex];
-                bool isLast = subIndex == propertyClause.Subpatterns.Count - 1;
-                ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
-                if (memberExpression is null)
-                {
-                    throw CompilationException.UnsupportedSyntax(subpattern, "Recursive property patterns must specify a property or field name. Use syntax like '{ PropertyName: pattern }' or '{ Inner.PropertyName: pattern }'.");
-                }
+                throw CompilationException.UnsupportedSyntax(subpattern, "Recursive property patterns must specify a property or field name. Use syntax like '{ PropertyName: pattern }' or '{ Inner.PropertyName: pattern }'.");
+            }
 
-                List<ExpressionSyntax> memberChain = FlattenSubpatternMemberChain(subpattern, memberExpression);
-                SubpatternPrefixNode?[] prefixNodes = new SubpatternPrefixNode?[memberChain.Count];
-                SubpatternPrefixNode? walk = prefixRoot;
-                SubpatternPrefixNode? cachedNode = null;
-                int startIndex = 0;
+            List<ExpressionSyntax> memberChain = FlattenSubpatternMemberChain(subpattern, memberExpression);
+            SubpatternPrefixNode?[] prefixNodes = new SubpatternPrefixNode?[memberChain.Count];
+            SubpatternPrefixNode? walk = prefixNode;
+            SubpatternPrefixNode? cachedNode = null;
+            int startIndex = 0;
 
-                for (int i = 0; i < memberChain.Count; i++)
+            for (int i = 0; i < memberChain.Count; i++)
+            {
+                ISymbol? memberSymbol = GetCanonicalSubpatternMemberSymbol(model, memberChain[i]);
+                if (walk is not null && memberSymbol is not null && walk.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? nextNode))
                 {
-                    ISymbol? memberSymbol = model.GetSymbolInfo(memberChain[i]).Symbol;
-                    if (walk is not null && memberSymbol is not null && walk.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? nextNode))
+                    prefixNodes[i] = nextNode;
+                    walk = nextNode;
+                    if (nextNode.Slot.HasValue)
                     {
-                        prefixNodes[i] = nextNode;
-                        walk = nextNode;
-                        if (nextNode.Slot.HasValue)
-                        {
-                            cachedNode = nextNode;
-                            startIndex = i + 1;
-                        }
-                    }
-                    else
-                    {
-                        walk = null;
+                        cachedNode = nextNode;
+                        startIndex = i + 1;
                     }
                 }
+                else
+                {
+                    walk = null;
+                }
+            }
 
+            SubpatternPrefixNode? leafNode = prefixNodes[memberChain.Count - 1];
+            byte? existingLeafSlot = startIndex == memberChain.Count ? cachedNode!.Slot : null;
+
+            if (subpattern.Pattern is DiscardPatternSyntax && existingLeafSlot.HasValue)
+                continue;
+
+            byte? directPatternSlot = null;
+            if (existingLeafSlot.HasValue)
+            {
+                if (subpattern.Pattern is ConstantPatternSyntax)
+                    AccessSlot(OpCode.LDLOC, existingLeafSlot.Value);
+                else
+                    directPatternSlot = existingLeafSlot.Value;
+            }
+            else
+            {
                 ITypeSymbol? currentReceiverType = rootReceiverType;
                 if (cachedNode is not null)
                 {
                     AccessSlot(OpCode.LDLOC, cachedNode.Slot!.Value);
-                    if (startIndex < memberChain.Count)
+                    ITypeSymbol? cachedSegmentType = GetSubpatternMemberType(model, memberChain[startIndex - 1]) ?? cachedNode.MemberType;
+                    if (!cachedNode.NullChecked && (CanPatternTypeBeNull(cachedSegmentType) || CanPatternTypeBeNull(cachedNode.MemberType)))
                     {
-                        if (!cachedNode.NullChecked && CanPatternTypeBeNull(cachedNode.MemberType))
-                        {
-                            EmitSubpatternIntermediateNullCheck(JumpToNoMatch);
-                            cachedNode.NullChecked = true;
-                        }
-                        currentReceiverType = GetNonNullableValueType(cachedNode.MemberType!);
+                        EmitSubpatternIntermediateNullCheck(JumpToNoMatch);
+                        cachedNode.NullChecked = true;
                     }
+                    currentReceiverType = GetNonNullableValueType(cachedSegmentType!);
                 }
                 else
                 {
                     AccessSlot(OpCode.LDLOC, localIndex);
                 }
 
-                bool cachedLeafDiscarded = false;
+                bool leafConsumedByCache = false;
                 for (int i = startIndex; i < memberChain.Count; i++)
                 {
                     ITypeSymbol memberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
@@ -195,14 +218,15 @@ internal partial class MethodConvert
                         nullChecked = true;
                     }
 
-                    if (prefixNodes[i] is { Slot: null } node && node.ShouldCache())
+                    if (cachedPrefixSlots is not null && prefixNodes[i] is { Slot: null } node && node.ShouldCache())
                     {
                         byte cacheSlot = AddAnonymousVariable();
                         cachedPrefixSlots.Add(cacheSlot);
-                        if (!isIntermediate && subpattern.Pattern is DiscardPatternSyntax)
+                        if (!isIntermediate && subpattern.Pattern is not ConstantPatternSyntax)
                         {
                             AccessSlot(OpCode.STLOC, cacheSlot);
-                            cachedLeafDiscarded = true;
+                            leafConsumedByCache = true;
+                            directPatternSlot = cacheSlot;
                         }
                         else
                         {
@@ -220,43 +244,42 @@ internal partial class MethodConvert
 
                 if (subpattern.Pattern is DiscardPatternSyntax)
                 {
-                    if (!cachedLeafDiscarded)
+                    if (!leafConsumedByCache)
                         AddInstruction(OpCode.DROP);
                     continue;
                 }
-
-                if (subpattern.Pattern is ConstantPatternSyntax constantPattern)
-                {
-                    ConvertExpression(model, constantPattern.Expression);
-                    AddInstruction(OpCode.EQUAL);
-                }
-                else
-                {
-                    byte memberSlot = AddAnonymousVariable();
-                    AccessSlot(OpCode.STLOC, memberSlot);
-                    ConvertPattern(model, subpattern.Pattern, memberSlot);
-                    RemoveAnonymousVariable(memberSlot);
-                }
-
-                if (isLast && !hasVariableDesignation)
-                {
-                    if (hasNoMatchBranch)
-                    {
-                        Jump(OpCode.JMP_L, endPattern);
-                        noMatch.Instruction = AddInstruction(OpCode.NOP);
-                        Push(false);
-                        endPattern.Instruction = AddInstruction(OpCode.NOP);
-                    }
-                    return;
-                }
-
-                JumpToNoMatch(OpCode.JMPIFNOT_L);
             }
-        }
-        finally
-        {
-            for (int i = cachedPrefixSlots.Count - 1; i >= 0; i--)
-                RemoveAnonymousVariable(cachedPrefixSlots[i]);
+
+            if (subpattern.Pattern is ConstantPatternSyntax constantPattern)
+            {
+                ConvertExpression(model, constantPattern.Expression);
+                AddInstruction(OpCode.EQUAL);
+            }
+            else if (directPatternSlot.HasValue)
+            {
+                ConvertPattern(model, subpattern.Pattern, directPatternSlot.Value, leafNode, cachedPrefixSlots);
+            }
+            else
+            {
+                byte memberSlot = AddAnonymousVariable();
+                AccessSlot(OpCode.STLOC, memberSlot);
+                ConvertPattern(model, subpattern.Pattern, memberSlot, leafNode, cachedPrefixSlots);
+                RemoveAnonymousVariable(memberSlot);
+            }
+
+            if (isLast && !hasVariableDesignation)
+            {
+                if (hasNoMatchBranch)
+                {
+                    Jump(OpCode.JMP_L, endPattern);
+                    noMatch.Instruction = AddInstruction(OpCode.NOP);
+                    Push(false);
+                    endPattern.Instruction = AddInstruction(OpCode.NOP);
+                }
+                return;
+            }
+
+            JumpToNoMatch(OpCode.JMPIFNOT_L);
         }
 
         if (pattern.Designation is SingleVariableDesignationSyntax variable)
@@ -282,6 +305,7 @@ internal partial class MethodConvert
     {
         public Dictionary<ISymbol, SubpatternPrefixNode> Children { get; } = new(SymbolEqualityComparer.Default);
         public int UseCount;
+        public bool HasDirectUse;
         public byte? Slot;
         public ITypeSymbol? MemberType;
         public bool NullChecked;
@@ -290,43 +314,151 @@ internal partial class MethodConvert
         {
             if (UseCount < 2)
                 return false;
-            return Children.Count != 1 || Children.Values.First().UseCount < UseCount;
+            return HasDirectUse || Children.Count != 1 || Children.Values.First().UseCount < UseCount;
         }
     }
 
-    private static SubpatternPrefixNode BuildSubpatternPrefixTrie(
-        SemanticModel model,
-        SeparatedSyntaxList<SubpatternSyntax> subpatterns)
+    private readonly struct PatternPrefixSnapshot
     {
-        SubpatternPrefixNode root = new();
-        if (subpatterns.Count < 2)
-            return root;
+        private readonly List<(SubpatternPrefixNode Node, byte? Slot, ITypeSymbol? MemberType, bool NullChecked)> _states;
+        private readonly int _cachedSlotCount;
 
-        foreach (SubpatternSyntax subpattern in subpatterns)
+        private PatternPrefixSnapshot(
+            List<(SubpatternPrefixNode Node, byte? Slot, ITypeSymbol? MemberType, bool NullChecked)> states,
+            int cachedSlotCount)
         {
-            ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
-            if (memberExpression is null || !TryFlattenSubpatternMemberChain(memberExpression, out List<ExpressionSyntax> chain))
-                continue;
+            _states = states;
+            _cachedSlotCount = cachedSlotCount;
+        }
 
-            SubpatternPrefixNode current = root;
-            for (int i = 0; i < chain.Count; i++)
+        public static PatternPrefixSnapshot Capture(SubpatternPrefixNode root, List<byte> cachedPrefixSlots)
+        {
+            List<(SubpatternPrefixNode, byte?, ITypeSymbol?, bool)> states = [];
+            CaptureNode(root, states);
+            return new PatternPrefixSnapshot(states, cachedPrefixSlots.Count);
+        }
+
+        private static void CaptureNode(
+            SubpatternPrefixNode node,
+            List<(SubpatternPrefixNode, byte?, ITypeSymbol?, bool)> states)
+        {
+            states.Add((node, node.Slot, node.MemberType, node.NullChecked));
+            foreach (SubpatternPrefixNode child in node.Children.Values)
+                CaptureNode(child, states);
+        }
+
+        public void Restore(MethodConvert convert, List<byte> cachedPrefixSlots)
+        {
+            foreach (var (node, slot, memberType, nullChecked) in _states)
             {
-                ISymbol? memberSymbol = model.GetSymbolInfo(chain[i]).Symbol;
-                if (memberSymbol is not (IPropertySymbol or IFieldSymbol))
-                    break;
+                node.Slot = slot;
+                node.MemberType = memberType;
+                node.NullChecked = nullChecked;
+            }
 
-                if (!current.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? child))
-                {
-                    child = new SubpatternPrefixNode();
-                    current.Children[memberSymbol] = child;
-                }
-                child.UseCount++;
-                current = child;
+            for (int i = cachedPrefixSlots.Count - 1; i >= _cachedSlotCount; i--)
+            {
+                convert.RemoveAnonymousVariable(cachedPrefixSlots[i]);
+                cachedPrefixSlots.RemoveAt(i);
             }
         }
-
-        return root;
     }
+
+    private static SubpatternPrefixNode? TryBuildPatternPrefixTrie(SemanticModel model, PatternSyntax pattern)
+    {
+        SubpatternPrefixNode root = new();
+        PopulatePatternPrefixTrie(model, pattern, root);
+        return HasCacheableNode(root) ? root : null;
+    }
+
+    private static bool HasCacheableNode(SubpatternPrefixNode node)
+    {
+        if (node.ShouldCache())
+            return true;
+        foreach (SubpatternPrefixNode child in node.Children.Values)
+        {
+            if (HasCacheableNode(child))
+                return true;
+        }
+        return false;
+    }
+
+    private static void PopulatePatternPrefixTrie(
+        SemanticModel model,
+        PatternSyntax pattern,
+        SubpatternPrefixNode currentNode)
+    {
+        switch (pattern)
+        {
+            case ParenthesizedPatternSyntax parenthesized:
+                PopulatePatternPrefixTrie(model, parenthesized.Pattern, currentNode);
+                break;
+
+            case BinaryPatternSyntax binary when binary.OperatorToken.ValueText is "and" or "or":
+                PopulatePatternPrefixTrie(model, binary.Left, currentNode);
+                PopulatePatternPrefixTrie(model, binary.Right, currentNode);
+                break;
+
+            case UnaryPatternSyntax unary when unary.OperatorToken.ValueText == "not":
+                PopulatePatternPrefixTrie(model, unary.Pattern, currentNode);
+                break;
+
+            case RecursivePatternSyntax { PropertyPatternClause: { } propertyClause }:
+                foreach (SubpatternSyntax subpattern in propertyClause.Subpatterns)
+                {
+                    ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
+                    if (memberExpression is null || !TryFlattenSubpatternMemberChain(memberExpression, out List<ExpressionSyntax> chain))
+                        continue;
+
+                    SubpatternPrefixNode node = currentNode;
+                    bool complete = true;
+                    for (int i = 0; i < chain.Count; i++)
+                    {
+                        ISymbol? memberSymbol = GetCanonicalSubpatternMemberSymbol(model, chain[i]);
+                        if (memberSymbol is null)
+                        {
+                            complete = false;
+                            break;
+                        }
+
+                        if (!node.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? child))
+                        {
+                            child = new SubpatternPrefixNode();
+                            node.Children[memberSymbol] = child;
+                        }
+                        child.UseCount++;
+                        node = child;
+                    }
+
+                    if (complete)
+                    {
+                        node.HasDirectUse = true;
+                        PopulatePatternPrefixTrie(model, subpattern.Pattern, node);
+                    }
+                }
+                break;
+        }
+    }
+
+    private static ISymbol? GetCanonicalSubpatternMemberSymbol(SemanticModel model, ExpressionSyntax segment)
+    {
+        ISymbol? symbol = model.GetSymbolInfo(segment).Symbol;
+        if (symbol is IPropertySymbol property)
+        {
+            while (property.OverriddenProperty is not null)
+                property = property.OverriddenProperty;
+            return property;
+        }
+        return symbol is IFieldSymbol ? symbol : null;
+    }
+
+    private static ITypeSymbol? GetSubpatternMemberType(SemanticModel model, ExpressionSyntax segment) =>
+        model.GetSymbolInfo(segment).Symbol switch
+        {
+            IPropertySymbol property => property.Type,
+            IFieldSymbol field => field.Type,
+            _ => null
+        };
 
     private void EmitSubpatternIntermediateNullCheck(System.Action<OpCode> jumpToNoMatch)
     {

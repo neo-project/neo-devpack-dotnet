@@ -458,6 +458,123 @@ public class UnitTest_ExtendedPropertyPatterns
                     int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
                     return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
                 }
+
+                [DisplayName("deepMixedNestedThenDotted")]
+                public static int DeepMixedNestedThenDotted()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: { Inner.A: 1 }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepMixedDottedThenNested")]
+                public static int DeepMixedDottedThenNested()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.B: 1, Mid: { Inner.A: 1 } };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deeplyNestedThenDotted")]
+                public static int DeeplyNestedThenDotted()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: { Inner: { A: 1 } }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepDottedThenDeeplyNested")]
+                public static int DeepDottedThenDeeplyNested()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.B: 1, Mid: { Inner: { A: 1 } } };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepTypedNestedWithDesignation")]
+                public static int DeepTypedNestedWithDesignation()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: CountingMid { Inner.A: 1 } m, Mid.Inner.B: 1 } && m.Tag == 1;
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepParenthesizedAndCombinator")]
+                public static int DeepParenthesizedAndCombinator()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: ({ Inner.A: 1 }) and { Tag: 1 }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepTopLevelAndCombinator")]
+                public static int DeepTopLevelAndCombinator()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: { Inner.A: 1 } } and { Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepOrSkippedBranchDoesNotLeak")]
+                public static int DeepOrSkippedBranchDoesNotLeak()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: { Tag: 1 } or { Inner.A: 2 }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepOrReusesPriorCachedInner")]
+                public static int DeepOrReusesPriorCachedInner()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.B: 1, Mid: { Inner.A: 2 } or { Inner.A: 1 } };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepNotNullMidDoesNotLeak")]
+                public static int DeepNotNullMidDoesNotLeak()
+                {
+                    var o = new DeepOuter { ReturnNullMid = true };
+                    bool matched = o is { Mid: not { Inner.A: 2 }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepNotReusesPriorCachedInner")]
+                public static int DeepNotReusesPriorCachedInner()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.B: 1, Mid: not { Inner.A: 2 } };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepNestedDiscardThenDottedNullInner")]
+                public static int DeepNestedDiscardThenDottedNullInner()
+                {
+                    var o = new DeepOuter { ReturnNullInner = true };
+                    bool matched = o is { Mid: { Inner: _ }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepDottedThenEmptyNested")]
+                public static int DeepDottedThenEmptyNested()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.B: 1, Mid: { } m } && m.Tag == 1;
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
             }
             """;
 
@@ -477,6 +594,19 @@ public class UnitTest_ExtendedPropertyPatterns
         Assert.AreEqual(new BigInteger(111), contract.DeepSharedPrefix(), $"deepSharedPrefix [{optimization}]");
         Assert.AreEqual(new BigInteger(111), contract.DeepSharedPrefixWithSibling(), $"deepSharedPrefixWithSibling [{optimization}]");
         Assert.AreEqual(new BigInteger(11), contract.DeepSharedPrefixNullInner(), $"deepSharedPrefixNullInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepMixedNestedThenDotted(), $"deepMixedNestedThenDotted [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepMixedDottedThenNested(), $"deepMixedDottedThenNested [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeeplyNestedThenDotted(), $"deeplyNestedThenDotted [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepDottedThenDeeplyNested(), $"deepDottedThenDeeplyNested [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepTypedNestedWithDesignation(), $"deepTypedNestedWithDesignation [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepParenthesizedAndCombinator(), $"deepParenthesizedAndCombinator [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepTopLevelAndCombinator(), $"deepTopLevelAndCombinator [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepOrSkippedBranchDoesNotLeak(), $"deepOrSkippedBranchDoesNotLeak [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepOrReusesPriorCachedInner(), $"deepOrReusesPriorCachedInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(10), contract.DeepNotNullMidDoesNotLeak(), $"deepNotNullMidDoesNotLeak [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepNotReusesPriorCachedInner(), $"deepNotReusesPriorCachedInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.DeepNestedDiscardThenDottedNullInner(), $"deepNestedDiscardThenDottedNullInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepDottedThenEmptyNested(), $"deepDottedThenEmptyNested [{optimization}]");
     }
 
     public abstract class SharedPrefixProxy(SmartContractInitialize initialize)
@@ -505,6 +635,45 @@ public class UnitTest_ExtendedPropertyPatterns
 
         [DisplayName("deepSharedPrefixNullInner")]
         public abstract BigInteger DeepSharedPrefixNullInner();
+
+        [DisplayName("deepMixedNestedThenDotted")]
+        public abstract BigInteger DeepMixedNestedThenDotted();
+
+        [DisplayName("deepMixedDottedThenNested")]
+        public abstract BigInteger DeepMixedDottedThenNested();
+
+        [DisplayName("deeplyNestedThenDotted")]
+        public abstract BigInteger DeeplyNestedThenDotted();
+
+        [DisplayName("deepDottedThenDeeplyNested")]
+        public abstract BigInteger DeepDottedThenDeeplyNested();
+
+        [DisplayName("deepTypedNestedWithDesignation")]
+        public abstract BigInteger DeepTypedNestedWithDesignation();
+
+        [DisplayName("deepParenthesizedAndCombinator")]
+        public abstract BigInteger DeepParenthesizedAndCombinator();
+
+        [DisplayName("deepTopLevelAndCombinator")]
+        public abstract BigInteger DeepTopLevelAndCombinator();
+
+        [DisplayName("deepOrSkippedBranchDoesNotLeak")]
+        public abstract BigInteger DeepOrSkippedBranchDoesNotLeak();
+
+        [DisplayName("deepOrReusesPriorCachedInner")]
+        public abstract BigInteger DeepOrReusesPriorCachedInner();
+
+        [DisplayName("deepNotNullMidDoesNotLeak")]
+        public abstract BigInteger DeepNotNullMidDoesNotLeak();
+
+        [DisplayName("deepNotReusesPriorCachedInner")]
+        public abstract BigInteger DeepNotReusesPriorCachedInner();
+
+        [DisplayName("deepNestedDiscardThenDottedNullInner")]
+        public abstract BigInteger DeepNestedDiscardThenDottedNullInner();
+
+        [DisplayName("deepDottedThenEmptyNested")]
+        public abstract BigInteger DeepDottedThenEmptyNested();
     }
 
     public abstract class ExtendedPropertyPatternsContract(SmartContractInitialize initialize)

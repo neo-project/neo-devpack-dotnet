@@ -50,12 +50,17 @@ internal partial class MethodConvert
         EmitPatternTypeCheck(model, pattern, type, localIndex);
     }
 
-    private void EmitPatternTypeCheck(SemanticModel model, PatternSyntax pattern, ITypeSymbol targetType, byte localIndex)
+    private void EmitPatternTypeCheck(
+        SemanticModel model,
+        PatternSyntax pattern,
+        ITypeSymbol targetType,
+        byte localIndex,
+        bool alreadyNonNull = false)
     {
         ITypeSymbol? inputType = (model.GetOperation(pattern) as IPatternOperation)?.InputType;
         if (inputType is not null && IsStaticallyGuaranteedPatternType(inputType, targetType))
         {
-            if (CanPatternTypeBeNull(inputType))
+            if (CanPatternTypeBeNull(inputType) && !alreadyNonNull)
             {
                 AccessSlot(OpCode.LDLOC, localIndex);
                 AddInstruction(OpCode.ISNULL);
