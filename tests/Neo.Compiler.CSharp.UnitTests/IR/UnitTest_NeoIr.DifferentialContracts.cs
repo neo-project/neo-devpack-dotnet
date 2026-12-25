@@ -352,12 +352,22 @@ public partial class UnitTest_NeoIr
         string testProj = Path.Combine(testContractsDir, "Neo.Compiler.CSharp.TestContracts.csproj");
         Assert.IsTrue(File.Exists(testProj), $"Missing TestContracts csproj: {testProj}");
 
-        CompilationOptions opts = TestHelper.CreateDefaultOptions();
-        opts.Optimize = CompilationOptions.OptimizationType.Basic;
-        opts.UseNeoIr = true;
+        List<CompilationContext> Compile(bool useNeoIr)
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = CompilationOptions.OptimizationType.Basic;
+            options.UseNeoIr = useNeoIr;
+            return new CompilationEngine(options).CompileProject(testProj);
+        }
 
-        List<CompilationContext> contexts = new CompilationEngine(opts).CompileProject(testProj);
-        int verified = 0;
+        static string[] SuccessfulContracts(List<CompilationContext> contexts) => contexts
+            .Where(static ctx => ctx.Success)
+            .Select(static ctx => ctx.TargetContract.ToDisplayString())
+            .ToArray();
+
+        var expected = SuccessfulContracts(Compile(false));
+        Assert.IsNotEmpty(expected, "Classic compilation returned no test contracts.");
+        var contexts = Compile(true);
         foreach (CompilationContext ctx in contexts)
         {
             string name = ctx.ContractName ?? "unknown";
@@ -371,10 +381,10 @@ public partial class UnitTest_NeoIr
             Assert.IsFalse(ctx.LastIrOptimizationReport?.RolledBackOnVerificationFailure ?? false, $"{name} rolled back!");
             var diags = ctx.CreateIrModule().VerifyStack();
             Assert.AreEqual(0, diags.Count, $"{name} NC5002:\n{string.Join(Environment.NewLine, diags)}");
-            verified++;
         }
 
-        Assert.IsGreaterThanOrEqualTo(80, verified, $"Expected >= 80 TestContracts verified in single batch, got {verified}.");
+        CollectionAssert.AreEquivalent(expected, SuccessfulContracts(contexts),
+            "The two pipelines must compile the same test contracts.");
     }
 
     private static List<StackItem[]> BuildMethodVectors(int paramCount, StackItem[][] pairVectors)

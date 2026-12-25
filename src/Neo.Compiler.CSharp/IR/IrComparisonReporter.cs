@@ -133,7 +133,7 @@ public static class IrComparisonReporter
             NefFile.Parse(basicIrNef.ToArray(), true),
             ContractManifest.Parse(basicIrManifest.ToJson().ToString(false)),
             (JObject?)basicIrDebug.Clone(),
-            CompilationOptions.OptimizationType.All);
+            CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr);
 
         (int basicInstrs, long basicGas) = MeasureScript(basicNef);
         (int basicIrInstrs, long basicIrGas) = MeasureScript(basicIrNef);

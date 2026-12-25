@@ -49,6 +49,16 @@ public partial class UnitTest_NeoIr
             using var engine = RunBounded(nef.Script.AsMemory().ToArray(), [], manifest.Abi.GetMethod("run", 0)!.Offset);
             Assert.AreEqual(VMState.HALT, engine.State);
             Assert.AreEqual(BigInteger.One << 240, engine.ResultStack.Peek().GetInteger());
+            if (useIr)
+            {
+                var comparison = context.CompareWithNeoIr();
+                var (count, gas) = IrComparisonReporter.MeasureScript(nef);
+                bool all = mode == CompilationOptions.OptimizationType.All;
+                Assert.AreEqual(nef.Script.Length, all ? comparison.AllNeoIrBytes : comparison.BasicNeoIrBytes);
+                Assert.AreEqual(count, all ? comparison.AllNeoIrInstructions : comparison.BasicNeoIrInstructions);
+                Assert.AreEqual(gas, all ? comparison.AllNeoIrOpcodeGas : comparison.BasicNeoIrOpcodeGas);
+                Assert.AreEqual(nef.Tokens.Length, all ? comparison.AllNeoIrTokens : comparison.BasicNeoIrTokens);
+            }
             return nef.Script.Length;
         }
 
