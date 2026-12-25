@@ -344,6 +344,7 @@ public class UnitTest_ExtendedPropertyPatterns
                 public class CountingOuter
                 {
                     public int Reads;
+                    public int Flag;
                     public bool ReturnNull;
 
                     public Leaf? Inner
@@ -575,6 +576,107 @@ public class UnitTest_ExtendedPropertyPatterns
                     int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
                     return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
                 }
+
+                [DisplayName("orReusesFailedLeftInner")]
+                public static int OrReusesFailedLeftInner()
+                {
+                    var o = new CountingOuter();
+                    bool matched = o is { Inner.A: 0 } or { Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("orNullOuter")]
+                public static int OrNullOuter()
+                {
+                    CountingOuter? o = null;
+                    bool matched = o is { Inner.A: 0 } or { Inner.B: 1 };
+                    return matched ? 10 : 0;
+                }
+
+                [DisplayName("orReusesNullInner")]
+                public static int OrReusesNullInner()
+                {
+                    var o = new CountingOuter { ReturnNull = true };
+                    bool matched = o is { Inner.A: 0 } or { Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("orReusesNullInnerMatchesNull")]
+                public static int OrReusesNullInnerMatchesNull()
+                {
+                    var o = new CountingOuter { ReturnNull = true };
+                    bool matched = o is { Inner.A: 0 } or { Inner: null };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("orShortCircuitedLeftEvaluatesRightInner")]
+                public static int OrShortCircuitedLeftEvaluatesRightInner()
+                {
+                    var o = new CountingOuter { Flag = 0 };
+                    bool matched = o is { Flag: 1, Inner.A: 0 } or { Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("orReachedLeftReusesRightInner")]
+                public static int OrReachedLeftReusesRightInner()
+                {
+                    var o = new CountingOuter { Flag = 1 };
+                    bool matched = o is { Flag: 1, Inner.A: 0 } or { Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("orNestedLeftReusesDottedRight")]
+                public static int OrNestedLeftReusesDottedRight()
+                {
+                    var o = new CountingOuter();
+                    bool matched = o is { Inner: { A: 0 } } or { Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("deepOrReusesFailedLeft")]
+                public static int DeepOrReusesFailedLeft()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.A: 0 } or { Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepOrReusesNullMid")]
+                public static int DeepOrReusesNullMid()
+                {
+                    var o = new DeepOuter { ReturnNullMid = true };
+                    bool matched = o is { Mid.Inner.A: 0 } or { Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepOrReusesNullInner")]
+                public static int DeepOrReusesNullInner()
+                {
+                    var o = new DeepOuter { ReturnNullInner = true };
+                    bool matched = o is { Mid.Inner.A: 0 } or { Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepNotReusesEvaluatedInner")]
+                public static int DeepNotReusesEvaluatedInner()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: not { Inner.A: 2 }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepOrRightBranchReusedBySibling")]
+                public static int DeepOrRightBranchReusedBySibling()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid: { Tag: 0 } or { Inner.A: 1 }, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
             }
             """;
 
@@ -607,6 +709,18 @@ public class UnitTest_ExtendedPropertyPatterns
         Assert.AreEqual(new BigInteger(111), contract.DeepNotReusesPriorCachedInner(), $"deepNotReusesPriorCachedInner [{optimization}]");
         Assert.AreEqual(new BigInteger(11), contract.DeepNestedDiscardThenDottedNullInner(), $"deepNestedDiscardThenDottedNullInner [{optimization}]");
         Assert.AreEqual(new BigInteger(111), contract.DeepDottedThenEmptyNested(), $"deepDottedThenEmptyNested [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.OrReusesFailedLeftInner(), $"orReusesFailedLeftInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(0), contract.OrNullOuter(), $"orNullOuter [{optimization}]");
+        Assert.AreEqual(new BigInteger(1), contract.OrReusesNullInner(), $"orReusesNullInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.OrReusesNullInnerMatchesNull(), $"orReusesNullInnerMatchesNull [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.OrShortCircuitedLeftEvaluatesRightInner(), $"orShortCircuitedLeftEvaluatesRightInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.OrReachedLeftReusesRightInner(), $"orReachedLeftReusesRightInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.OrNestedLeftReusesDottedRight(), $"orNestedLeftReusesDottedRight [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepOrReusesFailedLeft(), $"deepOrReusesFailedLeft [{optimization}]");
+        Assert.AreEqual(new BigInteger(10), contract.DeepOrReusesNullMid(), $"deepOrReusesNullMid [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.DeepOrReusesNullInner(), $"deepOrReusesNullInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepNotReusesEvaluatedInner(), $"deepNotReusesEvaluatedInner [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepOrRightBranchReusedBySibling(), $"deepOrRightBranchReusedBySibling [{optimization}]");
     }
 
     public abstract class SharedPrefixProxy(SmartContractInitialize initialize)
@@ -674,6 +788,42 @@ public class UnitTest_ExtendedPropertyPatterns
 
         [DisplayName("deepDottedThenEmptyNested")]
         public abstract BigInteger DeepDottedThenEmptyNested();
+
+        [DisplayName("orReusesFailedLeftInner")]
+        public abstract BigInteger OrReusesFailedLeftInner();
+
+        [DisplayName("orNullOuter")]
+        public abstract BigInteger OrNullOuter();
+
+        [DisplayName("orReusesNullInner")]
+        public abstract BigInteger OrReusesNullInner();
+
+        [DisplayName("orReusesNullInnerMatchesNull")]
+        public abstract BigInteger OrReusesNullInnerMatchesNull();
+
+        [DisplayName("orShortCircuitedLeftEvaluatesRightInner")]
+        public abstract BigInteger OrShortCircuitedLeftEvaluatesRightInner();
+
+        [DisplayName("orReachedLeftReusesRightInner")]
+        public abstract BigInteger OrReachedLeftReusesRightInner();
+
+        [DisplayName("orNestedLeftReusesDottedRight")]
+        public abstract BigInteger OrNestedLeftReusesDottedRight();
+
+        [DisplayName("deepOrReusesFailedLeft")]
+        public abstract BigInteger DeepOrReusesFailedLeft();
+
+        [DisplayName("deepOrReusesNullMid")]
+        public abstract BigInteger DeepOrReusesNullMid();
+
+        [DisplayName("deepOrReusesNullInner")]
+        public abstract BigInteger DeepOrReusesNullInner();
+
+        [DisplayName("deepNotReusesEvaluatedInner")]
+        public abstract BigInteger DeepNotReusesEvaluatedInner();
+
+        [DisplayName("deepOrRightBranchReusedBySibling")]
+        public abstract BigInteger DeepOrRightBranchReusedBySibling();
     }
 
     public abstract class ExtendedPropertyPatternsContract(SmartContractInitialize initialize)

@@ -160,7 +160,7 @@ internal partial class MethodConvert
                 {
                     prefixNodes[i] = nextNode;
                     walk = nextNode;
-                    if (nextNode.Slot.HasValue)
+                    if (nextNode.DefinitelyInitialized)
                     {
                         cachedNode = nextNode;
                         startIndex = i + 1;
@@ -208,8 +208,52 @@ internal partial class MethodConvert
                 bool leafConsumedByCache = false;
                 for (int i = startIndex; i < memberChain.Count; i++)
                 {
-                    ITypeSymbol memberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
                     bool isIntermediate = i < memberChain.Count - 1;
+                    if (prefixNodes[i] is { Slot: byte lazyCacheSlot, InitializedSlot: byte lazyInitSlot, DefinitelyInitialized: false } lazyNode)
+                    {
+                        bool consumeLeafIntoSlot = !isIntermediate && subpattern.Pattern is not ConstantPatternSyntax;
+                        JumpTarget alreadyInitialized = new();
+                        JumpTarget loadDone = new();
+                        AccessSlot(OpCode.LDLOC, lazyInitSlot);
+                        Jump(OpCode.JMPIF_L, alreadyInitialized);
+                        ITypeSymbol lazyMemberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
+                        if (consumeLeafIntoSlot)
+                        {
+                            AccessSlot(OpCode.STLOC, lazyCacheSlot);
+                        }
+                        else
+                        {
+                            AddInstruction(OpCode.DUP);
+                            AccessSlot(OpCode.STLOC, lazyCacheSlot);
+                        }
+                        Push(true);
+                        AccessSlot(OpCode.STLOC, lazyInitSlot);
+                        Jump(OpCode.JMP_L, loadDone);
+                        alreadyInitialized.Instruction = AddInstruction(OpCode.NOP);
+                        AddInstruction(OpCode.DROP);
+                        if (!consumeLeafIntoSlot)
+                            AccessSlot(OpCode.LDLOC, lazyCacheSlot);
+                        loadDone.Instruction = AddInstruction(OpCode.NOP);
+
+                        lazyNode.DefinitelyInitialized = true;
+                        lazyNode.MemberType = lazyMemberType;
+                        if (consumeLeafIntoSlot)
+                        {
+                            leafConsumedByCache = true;
+                            directPatternSlot = lazyCacheSlot;
+                        }
+
+                        if (isIntermediate)
+                        {
+                            if (CanPatternTypeBeNull(lazyMemberType))
+                                EmitSubpatternIntermediateNullCheck(JumpToNoMatch);
+                            lazyNode.NullChecked = true;
+                            currentReceiverType = GetNonNullableValueType(lazyMemberType);
+                        }
+                        continue;
+                    }
+
+                    ITypeSymbol memberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
                     bool nullChecked = false;
                     if (isIntermediate)
                     {
@@ -234,6 +278,7 @@ internal partial class MethodConvert
                             AccessSlot(OpCode.STLOC, cacheSlot);
                         }
                         node.Slot = cacheSlot;
+                        node.DefinitelyInitialized = true;
                         node.MemberType = memberType;
                         node.NullChecked = nullChecked;
                     }
@@ -306,7 +351,10 @@ internal partial class MethodConvert
         public Dictionary<ISymbol, SubpatternPrefixNode> Children { get; } = new(SymbolEqualityComparer.Default);
         public int UseCount;
         public bool HasDirectUse;
+        public bool UsedInBranch;
         public byte? Slot;
+        public byte? InitializedSlot;
+        public bool DefinitelyInitialized;
         public ITypeSymbol? MemberType;
         public bool NullChecked;
 
@@ -314,52 +362,66 @@ internal partial class MethodConvert
         {
             if (UseCount < 2)
                 return false;
-            return HasDirectUse || Children.Count != 1 || Children.Values.First().UseCount < UseCount;
+            return HasDirectUse || UsedInBranch || Children.Count != 1 || Children.Values.First().UseCount < UseCount;
         }
+    }
+
+    private void EnsureLazyPrefixSlotsAllocated(SubpatternPrefixNode root, List<byte> cachedPrefixSlots)
+    {
+        foreach (SubpatternPrefixNode child in root.Children.Values)
+            EnsureLazyPrefixSlotsAllocatedRecursive(child, cachedPrefixSlots);
+    }
+
+    private void EnsureLazyPrefixSlotsAllocatedRecursive(SubpatternPrefixNode node, List<byte> cachedPrefixSlots)
+    {
+        if (node.UsedInBranch && node.Slot is null && node.ShouldCache())
+        {
+            byte valueSlot = AddAnonymousVariable();
+            byte initSlot = AddAnonymousVariable();
+            cachedPrefixSlots.Add(valueSlot);
+            cachedPrefixSlots.Add(initSlot);
+            Push(false);
+            AccessSlot(OpCode.STLOC, initSlot);
+            node.Slot = valueSlot;
+            node.InitializedSlot = initSlot;
+        }
+
+        foreach (SubpatternPrefixNode child in node.Children.Values)
+            EnsureLazyPrefixSlotsAllocatedRecursive(child, cachedPrefixSlots);
     }
 
     private readonly struct PatternPrefixSnapshot
     {
-        private readonly List<(SubpatternPrefixNode Node, byte? Slot, ITypeSymbol? MemberType, bool NullChecked)> _states;
-        private readonly int _cachedSlotCount;
+        private readonly List<(SubpatternPrefixNode Node, bool DefinitelyInitialized, bool NullChecked)> _states;
 
         private PatternPrefixSnapshot(
-            List<(SubpatternPrefixNode Node, byte? Slot, ITypeSymbol? MemberType, bool NullChecked)> states,
-            int cachedSlotCount)
+            List<(SubpatternPrefixNode Node, bool DefinitelyInitialized, bool NullChecked)> states)
         {
             _states = states;
-            _cachedSlotCount = cachedSlotCount;
         }
 
-        public static PatternPrefixSnapshot Capture(SubpatternPrefixNode root, List<byte> cachedPrefixSlots)
+        public static PatternPrefixSnapshot Capture(SubpatternPrefixNode root)
         {
-            List<(SubpatternPrefixNode, byte?, ITypeSymbol?, bool)> states = [];
+            List<(SubpatternPrefixNode, bool, bool)> states = [];
             CaptureNode(root, states);
-            return new PatternPrefixSnapshot(states, cachedPrefixSlots.Count);
+            return new PatternPrefixSnapshot(states);
         }
 
         private static void CaptureNode(
             SubpatternPrefixNode node,
-            List<(SubpatternPrefixNode, byte?, ITypeSymbol?, bool)> states)
+            List<(SubpatternPrefixNode, bool, bool)> states)
         {
-            states.Add((node, node.Slot, node.MemberType, node.NullChecked));
+            states.Add((node, node.DefinitelyInitialized, node.NullChecked));
             foreach (SubpatternPrefixNode child in node.Children.Values)
                 CaptureNode(child, states);
         }
 
-        public void Restore(MethodConvert convert, List<byte> cachedPrefixSlots)
+        public void Restore()
         {
-            foreach (var (node, slot, memberType, nullChecked) in _states)
+            foreach (var (node, definitelyInitialized, nullChecked) in _states)
             {
-                node.Slot = slot;
-                node.MemberType = memberType;
+                node.DefinitelyInitialized = definitelyInitialized;
                 node.NullChecked = nullChecked;
-            }
-
-            for (int i = cachedPrefixSlots.Count - 1; i >= _cachedSlotCount; i--)
-            {
-                convert.RemoveAnonymousVariable(cachedPrefixSlots[i]);
-                cachedPrefixSlots.RemoveAt(i);
             }
         }
     }
@@ -367,7 +429,7 @@ internal partial class MethodConvert
     private static SubpatternPrefixNode? TryBuildPatternPrefixTrie(SemanticModel model, PatternSyntax pattern)
     {
         SubpatternPrefixNode root = new();
-        PopulatePatternPrefixTrie(model, pattern, root);
+        PopulatePatternPrefixTrie(model, pattern, root, inConditionalBranch: false);
         return HasCacheableNode(root) ? root : null;
     }
 
@@ -386,21 +448,27 @@ internal partial class MethodConvert
     private static void PopulatePatternPrefixTrie(
         SemanticModel model,
         PatternSyntax pattern,
-        SubpatternPrefixNode currentNode)
+        SubpatternPrefixNode currentNode,
+        bool inConditionalBranch)
     {
         switch (pattern)
         {
             case ParenthesizedPatternSyntax parenthesized:
-                PopulatePatternPrefixTrie(model, parenthesized.Pattern, currentNode);
+                PopulatePatternPrefixTrie(model, parenthesized.Pattern, currentNode, inConditionalBranch);
                 break;
 
-            case BinaryPatternSyntax binary when binary.OperatorToken.ValueText is "and" or "or":
-                PopulatePatternPrefixTrie(model, binary.Left, currentNode);
-                PopulatePatternPrefixTrie(model, binary.Right, currentNode);
+            case BinaryPatternSyntax binary when binary.OperatorToken.ValueText == "and":
+                PopulatePatternPrefixTrie(model, binary.Left, currentNode, inConditionalBranch);
+                PopulatePatternPrefixTrie(model, binary.Right, currentNode, inConditionalBranch);
+                break;
+
+            case BinaryPatternSyntax binary when binary.OperatorToken.ValueText == "or":
+                PopulatePatternPrefixTrie(model, binary.Left, currentNode, inConditionalBranch: true);
+                PopulatePatternPrefixTrie(model, binary.Right, currentNode, inConditionalBranch: true);
                 break;
 
             case UnaryPatternSyntax unary when unary.OperatorToken.ValueText == "not":
-                PopulatePatternPrefixTrie(model, unary.Pattern, currentNode);
+                PopulatePatternPrefixTrie(model, unary.Pattern, currentNode, inConditionalBranch: true);
                 break;
 
             case RecursivePatternSyntax { PropertyPatternClause: { } propertyClause }:
@@ -427,13 +495,15 @@ internal partial class MethodConvert
                             node.Children[memberSymbol] = child;
                         }
                         child.UseCount++;
+                        if (inConditionalBranch)
+                            child.UsedInBranch = true;
                         node = child;
                     }
 
                     if (complete)
                     {
                         node.HasDirectUse = true;
-                        PopulatePatternPrefixTrie(model, subpattern.Pattern, node);
+                        PopulatePatternPrefixTrie(model, subpattern.Pattern, node, inConditionalBranch);
                     }
                 }
                 break;

@@ -47,11 +47,14 @@ internal partial class MethodConvert
         SubpatternPrefixNode? prefixNode,
         List<byte>? cachedPrefixSlots)
     {
-        PatternPrefixSnapshot? snapshot = prefixNode is not null && cachedPrefixSlots is not null
-            ? PatternPrefixSnapshot.Capture(prefixNode, cachedPrefixSlots)
+        if (prefixNode is not null && cachedPrefixSlots is not null)
+            EnsureLazyPrefixSlotsAllocated(prefixNode, cachedPrefixSlots);
+
+        PatternPrefixSnapshot? snapshot = prefixNode is not null
+            ? PatternPrefixSnapshot.Capture(prefixNode)
             : null;
         ConvertPattern(model, pattern.Pattern, localIndex, prefixNode, cachedPrefixSlots);
-        snapshot?.Restore(this, cachedPrefixSlots!);
+        snapshot?.Restore();
         AddInstruction(OpCode.NOT);
     }
 }

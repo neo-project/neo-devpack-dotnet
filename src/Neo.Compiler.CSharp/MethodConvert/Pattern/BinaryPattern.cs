@@ -137,18 +137,22 @@ internal partial class MethodConvert
         SubpatternPrefixNode? prefixNode,
         List<byte>? cachedPrefixSlots)
     {
-        PatternPrefixSnapshot? snapshot = prefixNode is not null && cachedPrefixSlots is not null
-            ? PatternPrefixSnapshot.Capture(prefixNode, cachedPrefixSlots)
+        if (prefixNode is not null && cachedPrefixSlots is not null)
+            EnsureLazyPrefixSlotsAllocated(prefixNode, cachedPrefixSlots);
+
+        PatternPrefixSnapshot? snapshot = prefixNode is not null
+            ? PatternPrefixSnapshot.Capture(prefixNode)
             : null;
 
         // Define jump targets for the right pattern and the end of the conversion process
         JumpTarget rightTarget = new();
         JumpTarget endTarget = new();
 
-        // Convert the left pattern; roll back any slots populated only along this branch
-        // before emitting the right branch (which runs when the left branch short-circuits).
+        // Convert the left pattern; restore compile-time definite-init/null-check state
+        // before emitting the right branch while keeping lazy-cached member slots alive
+        // so failed-branch member reads are reused instead of re-evaluated.
         ConvertPattern(model, left, localIndex, prefixNode, cachedPrefixSlots);
-        snapshot?.Restore(this, cachedPrefixSlots!);
+        snapshot?.Restore();
 
         // Jump to the right pattern if the left pattern does not match
         Jump(OpCode.JMPIFNOT_L, rightTarget);
@@ -157,11 +161,11 @@ internal partial class MethodConvert
         Push(true);
         Jump(OpCode.JMP_L, endTarget);
 
-        // Define an instruction for the right pattern and convert it; roll back again so
-        // siblings after the 'or' only rely on slots definitely initialized before the 'or'.
+        // Define an instruction for the right pattern and convert it; restore flow state
+        // again so siblings after the 'or' only skip lazy/null checks when guaranteed.
         rightTarget.Instruction = AddInstruction(OpCode.NOP);
         ConvertPattern(model, right, localIndex, prefixNode, cachedPrefixSlots);
-        snapshot?.Restore(this, cachedPrefixSlots!);
+        snapshot?.Restore();
 
         // Define an instruction for the end of the conversion process
         endTarget.Instruction = AddInstruction(OpCode.NOP);
