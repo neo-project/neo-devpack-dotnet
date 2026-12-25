@@ -1079,12 +1079,7 @@ namespace Neo.Compiler
             {
                 SemanticModel model = _engine.Compilation.GetSemanticModel(tree);
                 SyntaxNode root = tree.GetRoot();
-                foreach (SyntaxNode node in root.DescendantNodes(descendIntoChildren: child =>
-                    child is not ClassDeclarationSyntax classDecl ||
-                    model.GetDeclaredSymbol(classDecl) is not INamedTypeSymbol classSymbol ||
-                    SymbolEqualityComparer.Default.Equals(classSymbol, _targetContract) ||
-                    _nonDependencies is null ||
-                    !_nonDependencies.Contains(classSymbol, SymbolEqualityComparer.Default)))
+                foreach (SyntaxNode node in root.DescendantNodes())
                 {
                     switch (node)
                     {
@@ -1174,7 +1169,7 @@ namespace Neo.Compiler
                 if (argSymbol is not (IFieldSymbol { IsStatic: true, IsConst: false } or IParameterSymbol or ILocalSymbol))
                     continue;
 
-                if (isDelegate)
+                if (isDelegate || targetMethod?.IsVirtualMethod() == true)
                 {
                     enqueue(argSymbol);
                 }

@@ -658,6 +658,68 @@ public class UnitTest_StaticFieldByRef
         }
         """;
 
+    private const string VirtualRecursiveAndForwardSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate void RefDelegate(ref int x);
+
+        public class VirtualHelper
+        {
+            public virtual void Sum(int n, ref int x)
+            {
+                if (n > 0)
+                {
+                    x += n;
+                    Sum(n - 1, ref x);
+                }
+            }
+
+            public virtual void Call(RefDelegate d, ref int x)
+            {
+                d(ref x);
+            }
+        }
+
+        public class NonVirtualHelper
+        {
+            public void Call(RefDelegate d, ref int x)
+            {
+                d(ref x);
+            }
+        }
+
+        public class VirtualRecursiveAndForwardContract : SmartContract
+        {
+            private static int F;
+            private static int G;
+            private static int H;
+
+            private static void SetG(ref int x) => G = 20;
+            private static void SetH(ref int x) => H = 30;
+
+            public static int Recursive()
+            {
+                F = 1;
+                new VirtualHelper().Sum(4, ref F);
+                return F;
+            }
+
+            public static int Forward()
+            {
+                G = 1;
+                new VirtualHelper().Call(SetG, ref G);
+                return G;
+            }
+
+            public static int NonVirtualForward()
+            {
+                H = 1;
+                new NonVirtualHelper().Call(SetH, ref H);
+                return H;
+            }
+        }
+        """;
+
     private const string TryParseSource = """
         using System;
         using System.Numerics;
@@ -934,6 +996,23 @@ public class UnitTest_StaticFieldByRef
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void VirtualRecursiveAndHelperDelegateForwarding(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(VirtualRecursiveAndForwardSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<VirtualRecursiveAndForwardTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(11), contract.Recursive());
+        Assert.AreEqual(new BigInteger(20), contract.Forward());
+        Assert.AreEqual(new BigInteger(30), contract.NonVirtualForward());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void TryParseWritesBackStaticAndInstanceFields(CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
@@ -1027,5 +1106,13 @@ public class UnitTest_StaticFieldByRef
         : SmartContract.Testing.SmartContract(initialize)
     {
         [DisplayName("getObserved")] public abstract BigInteger? GetObserved();
+    }
+
+    public abstract class VirtualRecursiveAndForwardTestContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("recursive")] public abstract BigInteger? Recursive();
+        [DisplayName("forward")] public abstract BigInteger? Forward();
+        [DisplayName("nonVirtualForward")] public abstract BigInteger? NonVirtualForward();
     }
 }
