@@ -1208,6 +1208,195 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(82), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnreachablePrivateMethodReadingHelperFieldDoesNotTriggerStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                public static int Value = 42;
+                private static readonly int Boot = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Unused() => Helper.Value;
+                public static BigInteger Get() => (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(BigInteger.Zero, contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ClosedGenericDependencyInsideGenericMethodRunsStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper<T>
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Call<T>() => Helper<T>.Ping();
+                public static BigInteger Get() =>
+                    Call<int>() - 42 + (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(99), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void NestedGenericForwardingAndGenericContainingTypeRunStaticInitializers(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class NestedHelper<T>
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 10;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "nested", 20);
+                    return 20;
+                }
+            }
+
+            public static class TypeHelper<T>
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 5;
+                public static int Prop => 7;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "typeHelper", 30);
+                    return 30;
+                }
+            }
+
+            public static class FieldHelper<T>
+            {
+                public static int Value = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "fieldHelper", 50);
+                    return 50;
+                }
+            }
+
+            public static class ArrayHelper<T>
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 3;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "arrayHelper", 40);
+                    return 40;
+                }
+            }
+
+            public class Box<T>
+            {
+                public static int Call()
+                {
+                    _ = FieldHelper<T>.Value;
+                    return TypeHelper<T>.Ping() + TypeHelper<T>.Prop;
+                }
+
+                public class Inner
+                {
+                    public static int Ping() => ArrayHelper<T[]>.Ping();
+                }
+            }
+
+            public class RecursiveNode<T>
+            {
+                private static readonly int Seed = 1;
+                public static int Depth(int n) => n <= 0 ? 1 : RecursiveNode<RecursiveNode<T>>.Depth(n - 1);
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Inner<T>() => NestedHelper<T>.Ping();
+                private static int Outer<T>() => Inner<T>();
+                private static int CallNestedType<T>() => Box<T>.Inner.Ping();
+
+                public static BigInteger Get() =>
+                    Outer<int>()
+                    + Box<int>.Call()
+                    + CallNestedType<int>()
+                    + RecursiveNode<int>.Depth(0)
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "nested")
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "typeHelper")
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "fieldHelper")
+                    + (BigInteger)Storage.Get(Storage.CurrentContext, "arrayHelper");
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        // 10 + (5 + 7) + 3 + 1 + 20 + 30 + 50 + 40 = 166
+        Assert.AreEqual(new BigInteger(166), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

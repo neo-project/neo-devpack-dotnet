@@ -86,6 +86,7 @@ internal partial class MethodConvert
 
     private void ProcessStaticFields(SemanticModel model)
     {
+        const int MaxGenericTypeDepth = 8;
         HashSet<INamedTypeSymbol> initializedClasses = new(SymbolEqualityComparer.Default);
         HashSet<INamedTypeSymbol> initializingClasses = new(SymbolEqualityComparer.Default);
         HashSet<IFieldSymbol> fieldsReadDuringInitialization = new(SymbolEqualityComparer.Default);
@@ -164,14 +165,7 @@ internal partial class MethodConvert
                 staticFieldInitializationStart += vTableInitialization.Count;
             }
 
-            foreach (INamedTypeSymbol @class in _context.StaticFieldSymbols
-                .Select(p => p.ContainingType)
-                .Append(_context.TargetContract)
-                .Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)
-                .ToArray())
-            {
-                InitializeClass(@class);
-            }
+            InitializeClass(_context.TargetContract);
 
             if (Symbol.MethodKind == MethodKind.StaticConstructor)
             {
@@ -229,7 +223,7 @@ internal partial class MethodConvert
         void InitializeClass(INamedTypeSymbol @class)
         {
             // Types from metadata (string, Math, ...) and open generic definitions have no concrete static slots.
-            if (@class.DeclaringSyntaxReferences.IsEmpty || ContainsTypeParameters(@class)) return;
+            if (@class.DeclaringSyntaxReferences.IsEmpty || ContainsTypeParameters(@class) || GetGenericTypeDepth(@class) > MaxGenericTypeDepth) return;
             if (initializedClasses.Contains(@class)) return;
 
             if (@class.BaseType is { } baseType)
@@ -292,10 +286,12 @@ internal partial class MethodConvert
             HashSet<IMethodSymbol> virtualMethods,
             HashSet<(IMethodSymbol, INamedTypeSymbol)> scannedOverrides,
             bool recordReadFields = true,
-            bool registerVTables = true)
+            bool registerVTables = true,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap = null)
         {
             if (assembly is not ISourceAssemblySymbol sourceAssembly) return;
             SemanticModel semanticModel = sourceAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
+            Compilation compilation = sourceAssembly.Compilation;
 
             bool ShouldDescend(SyntaxNode n) =>
                 n is not AttributeListSyntax &&
@@ -307,6 +303,7 @@ internal partial class MethodConvert
                 switch (semanticModel.GetSymbolInfo(node).Symbol)
                 {
                     case IFieldSymbol { IsStatic: true, IsConst: false } field:
+                        field = SubstituteField(field, typeMap, compilation);
                         if (recordReadFields && !ContainsTypeParameters(field.ContainingType))
                             fieldsReadDuringInitialization.Add(field);
                         InitializeClass(field.ContainingType);
@@ -321,15 +318,17 @@ internal partial class MethodConvert
                                  (node.Parent is MemberBindingExpressionSyntax mb && ReferenceEquals(mb.Name, node))))
                                 break;
 
+                            property = SubstituteProperty(property, typeMap, compilation);
                             var (readsGetter, writesSetter) = ClassifyPropertyAccess(node);
                             ScanPropertyAccess(property, readsGetter, writesSetter, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                             break;
                         }
                     case IMethodSymbol method:
+                        IMethodSymbol substitutedMethod = SubstituteMethod(method, typeMap, compilation)!;
                         // A base constructor runs on the same instance and needs no separate table.
                         if ((recordReadFields || registerVTables) && node is BaseObjectCreationExpressionSyntax)
-                            RegisterCreatedTypeVTable(method.ContainingType);
-                        ScanMethodAndOverrides(method, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                            RegisterCreatedTypeVTable(substitutedMethod.ContainingType);
+                        ScanMethodAndOverrides(substitutedMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                         break;
                 }
 
@@ -338,14 +337,14 @@ internal partial class MethodConvert
                     case ExpressionSyntax expr:
                         {
                             if (semanticModel.GetConversion(expr).MethodSymbol is { } conversionMethod)
-                                ScanMethodAndOverrides(conversionMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                                ScanMethodAndOverrides(SubstituteMethod(conversionMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
 
                             if (expr is CastExpressionSyntax cast &&
                                 semanticModel.GetTypeInfo(cast.Expression).Type is not null &&
                                 semanticModel.GetTypeInfo(cast.Type).Type is { } targetType &&
                                 semanticModel.ClassifyConversion(cast.Expression, targetType).MethodSymbol is { } castMethod)
                             {
-                                ScanMethodAndOverrides(castMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                                ScanMethodAndOverrides(SubstituteMethod(castMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                             }
                             else if (expr is InitializerExpressionSyntax initializer &&
                                 initializer.IsKind(SyntaxKind.CollectionInitializerExpression))
@@ -353,7 +352,7 @@ internal partial class MethodConvert
                                 foreach (ExpressionSyntax element in initializer.Expressions)
                                 {
                                     if (semanticModel.GetCollectionInitializerSymbolInfo(element).Symbol is IMethodSymbol addMethod)
-                                        ScanMethodAndOverrides(addMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                                        ScanMethodAndOverrides(SubstituteMethod(addMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                                 }
                             }
                             else if (expr is AssignmentExpressionSyntax assignment &&
@@ -366,13 +365,13 @@ internal partial class MethodConvert
                     case CommonForEachStatementSyntax forEachSyntax:
                         {
                             ForEachStatementInfo forEachInfo = semanticModel.GetForEachStatementInfo(forEachSyntax);
-                            ScanMethodAndOverrides(forEachInfo.GetEnumeratorMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
-                            ScanMethodAndOverrides(forEachInfo.MoveNextMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                            ScanMethodAndOverrides(SubstituteMethod(forEachInfo.GetEnumeratorMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                            ScanMethodAndOverrides(SubstituteMethod(forEachInfo.MoveNextMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                             if (forEachInfo.CurrentProperty is { } currentProperty)
-                                ScanPropertyAccess(currentProperty, readsGetter: true, writesSetter: false, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
-                            ScanMethodAndOverrides(forEachInfo.DisposeMethod, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
-                            ScanDisposeMethod(forEachInfo.GetEnumeratorMethod?.ReturnType);
-                            ScanMethodAndOverrides(forEachInfo.ElementConversion.MethodSymbol, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                                ScanPropertyAccess(SubstituteProperty(currentProperty, typeMap, compilation), readsGetter: true, writesSetter: false, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                            ScanMethodAndOverrides(SubstituteMethod(forEachInfo.DisposeMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                            ScanDisposeMethod(SubstituteType(forEachInfo.GetEnumeratorMethod?.ReturnType, typeMap, compilation));
+                            ScanMethodAndOverrides(SubstituteMethod(forEachInfo.ElementConversion.MethodSymbol, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                             if (forEachSyntax is ForEachVariableStatementSyntax forEachVariable)
                                 ScanDeconstructionInfo(semanticModel.GetDeconstructionInfo(forEachVariable));
                             break;
@@ -381,7 +380,7 @@ internal partial class MethodConvert
                         if (usingStmt.Declaration is { } usingDecl)
                             ScanUsingDeclaration(usingDecl);
                         else if (usingStmt.Expression is { } usingExpr)
-                            ScanDisposeMethod(semanticModel.GetTypeInfo(usingExpr).Type);
+                            ScanDisposeMethod(SubstituteType(semanticModel.GetTypeInfo(usingExpr).Type, typeMap, compilation));
                         break;
                     case LocalDeclarationStatementSyntax localDecl when !localDecl.UsingKeyword.IsKind(SyntaxKind.None):
                         ScanUsingDeclaration(localDecl.Declaration);
@@ -391,7 +390,7 @@ internal partial class MethodConvert
 
             void ScanDeconstructionInfo(DeconstructionInfo info)
             {
-                ScanMethodAndOverrides(info.Method, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                ScanMethodAndOverrides(SubstituteMethod(info.Method, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                 foreach (DeconstructionInfo nested in info.Nested)
                     ScanDeconstructionInfo(nested);
             }
@@ -400,9 +399,9 @@ internal partial class MethodConvert
             {
                 foreach (VariableDeclaratorSyntax declarator in declaration.Variables)
                 {
-                    ScanDisposeMethod((semanticModel.GetDeclaredSymbol(declarator) as ILocalSymbol)?.Type);
+                    ScanDisposeMethod(SubstituteType((semanticModel.GetDeclaredSymbol(declarator) as ILocalSymbol)?.Type, typeMap, compilation));
                     if (declarator.Initializer is { } initializer)
-                        ScanDisposeMethod(semanticModel.GetTypeInfo(initializer.Value).Type);
+                        ScanDisposeMethod(SubstituteType(semanticModel.GetTypeInfo(initializer.Value).Type, typeMap, compilation));
                 }
             }
 
@@ -466,7 +465,7 @@ internal partial class MethodConvert
                 _ => null
             };
             if (initializer is not null)
-                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                ScanDependencies(initializer.Value, field.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables, BuildTypeParameterMap(field.ContainingType));
         }
 
         void ScanMethodAndOverrides(
@@ -478,6 +477,8 @@ internal partial class MethodConvert
             bool registerVTables = false)
         {
             if (method is null) return;
+            method = method.ReducedFrom ?? method;
+            if (GetGenericDepth(method) > MaxGenericTypeDepth) return;
             InitializeClass(method.ContainingType);
             ScanMember(method, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
             if (!IsVirtualOrInterfaceDispatch(method))
@@ -564,8 +565,15 @@ internal partial class MethodConvert
             {
                 if (OverridesOrEqualsMethod(candidate, method))
                 {
-                    InitializeClass(candidate.ContainingType);
-                    ScanMember(candidate, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                    IMethodSymbol target = candidate;
+                    if (method.IsGenericMethod && target.IsGenericMethod &&
+                        target.TypeParameters.Length == method.TypeArguments.Length &&
+                        !method.TypeArguments.Any(ContainsTypeParameters))
+                    {
+                        target = target.ConstructedFrom.Construct(method.TypeArguments.ToArray());
+                    }
+                    InitializeClass(target.ContainingType);
+                    ScanMember(target, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
                 }
             }
         }
@@ -579,6 +587,9 @@ internal partial class MethodConvert
             bool registerVTables = false)
         {
             if (method is null) return;
+            method = method.ReducedFrom ?? method;
+            if (GetGenericDepth(method) > MaxGenericTypeDepth) return;
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap = BuildTypeParameterMap(method.ContainingType, method);
             bool wantVTables = recordReadFields || registerVTables;
             bool firstVisit = visitedMembers.Add(method);
             bool firstVTable = wantVTables && vtableVisited.Add(method);
@@ -611,13 +622,13 @@ internal partial class MethodConvert
                     if (typeDeclaration.BaseList is { } baseList)
                     {
                         hasExplicitInitializer = baseList.Types.Any(p => p is PrimaryConstructorBaseTypeSyntax);
-                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables, typeMap);
                     }
                 }
                 else
                 {
                     hasExplicitInitializer |= declaration is ConstructorDeclarationSyntax { Initializer: not null };
-                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables);
+                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, recordReadFields, registerVTables, typeMap);
                 }
             }
 
@@ -657,6 +668,214 @@ internal partial class MethodConvert
                 named.TypeArguments.Any(ContainsTypeParameters),
             _ => false
         };
+
+        static int GetGenericTypeDepth(ITypeSymbol type) => type switch
+        {
+            IArrayTypeSymbol array => 1 + GetGenericTypeDepth(array.ElementType),
+            INamedTypeSymbol named =>
+                Math.Max(
+                    named.ContainingType is { } containing ? GetGenericTypeDepth(containing) : 0,
+                    named.IsGenericType && named.TypeArguments.Length > 0
+                        ? 1 + named.TypeArguments.Max(GetGenericTypeDepth)
+                        : 0),
+            _ => 0
+        };
+
+        static int GetGenericDepth(IMethodSymbol method)
+        {
+            int depth = GetGenericTypeDepth(method.ContainingType);
+            if (method.IsGenericMethod && method.TypeArguments.Length > 0)
+                depth = Math.Max(depth, 1 + method.TypeArguments.Max(GetGenericTypeDepth));
+            return depth;
+        }
+
+        static Dictionary<ITypeParameterSymbol, ITypeSymbol>? BuildTypeParameterMap(
+            INamedTypeSymbol? containingType,
+            IMethodSymbol? method = null)
+        {
+            Dictionary<ITypeParameterSymbol, ITypeSymbol>? map = null;
+
+            void AddMapping(ITypeParameterSymbol param, ITypeSymbol arg)
+            {
+                if (SymbolEqualityComparer.Default.Equals(param, arg))
+                    return;
+                map ??= new Dictionary<ITypeParameterSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
+                map[param] = arg;
+                if (!SymbolEqualityComparer.Default.Equals(param.OriginalDefinition, param))
+                    map[param.OriginalDefinition] = arg;
+            }
+
+            for (INamedTypeSymbol? current = containingType; current is not null; current = current.ContainingType)
+            {
+                if (!current.IsGenericType) continue;
+                for (int i = 0; i < current.TypeParameters.Length && i < current.TypeArguments.Length; i++)
+                {
+                    AddMapping(current.OriginalDefinition.TypeParameters[i], current.TypeArguments[i]);
+                    AddMapping(current.TypeParameters[i], current.TypeArguments[i]);
+                }
+            }
+
+            if (method is { IsGenericMethod: true })
+            {
+                IMethodSymbol original = method.OriginalDefinition;
+                for (int i = 0; i < method.TypeParameters.Length && i < method.TypeArguments.Length; i++)
+                {
+                    AddMapping(original.TypeParameters[i], method.TypeArguments[i]);
+                    AddMapping(method.TypeParameters[i], method.TypeArguments[i]);
+                }
+            }
+
+            return map;
+        }
+
+        static ITypeSymbol? SubstituteType(
+            ITypeSymbol? type,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap,
+            Compilation compilation)
+        {
+            if (type is null || typeMap is null || typeMap.Count == 0)
+                return type;
+
+            return type switch
+            {
+                ITypeParameterSymbol typeParameter =>
+                    typeMap.TryGetValue(typeParameter, out ITypeSymbol? replacement) ||
+                    typeMap.TryGetValue(typeParameter.OriginalDefinition, out replacement)
+                        ? replacement
+                        : typeParameter,
+                IArrayTypeSymbol arrayType =>
+                    SubstituteType(arrayType.ElementType, typeMap, compilation) is { } substitutedElement &&
+                    !SymbolEqualityComparer.Default.Equals(substitutedElement, arrayType.ElementType)
+                        ? compilation.CreateArrayTypeSymbol(substitutedElement, arrayType.Rank)
+                        : arrayType,
+                INamedTypeSymbol namedType => SubstituteNamedType(namedType, typeMap, compilation),
+                _ => type
+            };
+        }
+
+        static INamedTypeSymbol SubstituteNamedType(
+            INamedTypeSymbol namedType,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap,
+            Compilation compilation)
+        {
+            if (typeMap is null || typeMap.Count == 0 || namedType.IsUnboundGenericType)
+                return namedType;
+
+            INamedTypeSymbol? template = null;
+            if (namedType.ContainingType is { } containingType)
+            {
+                INamedTypeSymbol substitutedContaining = SubstituteNamedType(containingType, typeMap, compilation);
+                if (!SymbolEqualityComparer.Default.Equals(substitutedContaining, containingType))
+                {
+                    template = substitutedContaining.GetTypeMembers(namedType.Name, namedType.Arity)
+                        .FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, namedType.OriginalDefinition));
+                }
+            }
+
+            if (namedType.IsGenericType && namedType.TypeArguments.Length > 0)
+            {
+                bool changed = template is not null;
+                ITypeSymbol[] substitutedArgs = new ITypeSymbol[namedType.TypeArguments.Length];
+                for (int i = 0; i < namedType.TypeArguments.Length; i++)
+                {
+                    ITypeSymbol arg = namedType.TypeArguments[i];
+                    ITypeSymbol substituted = SubstituteType(arg, typeMap, compilation)!;
+                    substitutedArgs[i] = substituted;
+                    if (!SymbolEqualityComparer.Default.Equals(substituted, arg))
+                        changed = true;
+                }
+                if (changed)
+                    return (template ?? namedType.OriginalDefinition).Construct(substitutedArgs);
+            }
+
+            return template ?? namedType;
+        }
+
+        static IFieldSymbol SubstituteField(
+            IFieldSymbol field,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap,
+            Compilation compilation)
+        {
+            if (typeMap is null || typeMap.Count == 0)
+                return field;
+
+            INamedTypeSymbol containingType = SubstituteNamedType(field.ContainingType, typeMap, compilation);
+            if (SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType))
+                return field;
+
+            return containingType.GetMembers(field.Name)
+                .OfType<IFieldSymbol>()
+                .FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, field.OriginalDefinition))
+                ?? field;
+        }
+
+        static IPropertySymbol SubstituteProperty(
+            IPropertySymbol property,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap,
+            Compilation compilation)
+        {
+            if (typeMap is null || typeMap.Count == 0)
+                return property;
+
+            INamedTypeSymbol containingType = SubstituteNamedType(property.ContainingType, typeMap, compilation);
+            if (SymbolEqualityComparer.Default.Equals(containingType, property.ContainingType))
+                return property;
+
+            return containingType.GetMembers(property.Name)
+                .OfType<IPropertySymbol>()
+                .FirstOrDefault(p => SymbolEqualityComparer.Default.Equals(p.OriginalDefinition, property.OriginalDefinition))
+                ?? property;
+        }
+
+        static IMethodSymbol? SubstituteMethod(
+            IMethodSymbol? method,
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap,
+            Compilation compilation)
+        {
+            if (method is null)
+                return null;
+            method = method.ReducedFrom ?? method;
+            if (typeMap is null || typeMap.Count == 0)
+                return method;
+
+            IMethodSymbol target = method;
+            bool containingChanged = false;
+            if (method.MethodKind is not (MethodKind.LocalFunction or MethodKind.AnonymousFunction))
+            {
+                INamedTypeSymbol containingType = SubstituteNamedType(method.ContainingType, typeMap, compilation);
+                if (!SymbolEqualityComparer.Default.Equals(containingType, method.ContainingType))
+                {
+                    IMethodSymbol? rebound = (method.MethodKind == MethodKind.Constructor
+                            ? containingType.Constructors
+                            : containingType.GetMembers(method.Name).OfType<IMethodSymbol>())
+                        .FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition));
+                    if (rebound is not null)
+                    {
+                        target = rebound;
+                        containingChanged = true;
+                    }
+                }
+            }
+
+            if (method.IsGenericMethod && method.TypeArguments.Length > 0 && target.IsGenericMethod &&
+                target.TypeParameters.Length == method.TypeArguments.Length)
+            {
+                bool argsChanged = containingChanged;
+                ITypeSymbol[] substitutedArgs = new ITypeSymbol[method.TypeArguments.Length];
+                for (int i = 0; i < method.TypeArguments.Length; i++)
+                {
+                    ITypeSymbol arg = method.TypeArguments[i];
+                    ITypeSymbol substituted = SubstituteType(arg, typeMap, compilation)!;
+                    substitutedArgs[i] = substituted;
+                    if (!SymbolEqualityComparer.Default.Equals(substituted, arg))
+                        argsChanged = true;
+                }
+                if (argsChanged)
+                    return target.ConstructedFrom.Construct(substitutedArgs);
+            }
+
+            return target;
+        }
 
         static (bool ReadsGetter, bool WritesSetter) ClassifyPropertyAccess(SyntaxNode node)
         {
