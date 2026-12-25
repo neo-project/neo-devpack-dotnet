@@ -881,7 +881,7 @@ namespace Neo.Compiler
             }
 
             MethodConvert convert = ConvertMethod(model, symbol);
-            if (export && NeedInstanceConstructor(symbol))
+            if (export && (NeedInstanceConstructor(symbol) || symbol.Parameters.Any(p => p.RefKind is RefKind.In or RefKind.RefReadOnlyParameter)))
             {
                 MethodConvert forward = new(this, symbol);
                 forward.ConvertForward(model, convert);
@@ -1096,7 +1096,7 @@ namespace Neo.Compiler
 
             // Lambdas reference parameters from the source definition, even when
             // their enclosing method is converted for a constructed generic type.
-            if (parameter.RefKind is not (RefKind.Ref or RefKind.Out))
+            if (parameter.RefKind is not (RefKind.Ref or RefKind.Out or RefKind.In or RefKind.RefReadOnlyParameter))
                 return parameter.OriginalDefinition;
 
             while (parameter.ContainingSymbol is IMethodSymbol { OverriddenMethod: not null } method)

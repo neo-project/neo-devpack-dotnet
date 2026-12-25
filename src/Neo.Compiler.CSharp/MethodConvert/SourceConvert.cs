@@ -27,7 +27,18 @@ internal partial class MethodConvert
     internal static readonly Regex s_pattern = new(@"^(Neo\.SmartContract\.Framework\.SmartContract|SmartContract\.Framework\.SmartContract|Framework\.SmartContract|SmartContract|Neo\.SmartContract\.Framework\.Nep17Token|Neo\.SmartContract\.Framework\.TokenContract|Neo.SmartContract.Framework.Nep11Token<.*>)$");
 
     private static bool IsByRef(RefKind refKind)
-        => refKind == RefKind.Ref || refKind == RefKind.Out;
+        => refKind is RefKind.Ref or RefKind.Out or RefKind.In or RefKind.RefReadOnlyParameter;
+
+    private static bool IsReadOnlyByRef(RefKind refKind)
+        => refKind is RefKind.In or RefKind.RefReadOnlyParameter;
+
+    private bool IsByRefCaptured(ISymbol symbol)
+        => _byRefCapturedSymbols.Contains(symbol) ||
+           _byRefCapturedSymbols.Contains(symbol.OriginalDefinition);
+
+    private bool IsLambdaCaptured(ISymbol symbol)
+        => _lambdaCapturedSymbols.Contains(symbol) ||
+           _lambdaCapturedSymbols.Contains(symbol.OriginalDefinition);
 
     private bool NeedInstanceConstructor(IMethodSymbol symbol)
         => _context.NeedInstanceConstructor(symbol);
@@ -84,21 +95,29 @@ internal partial class MethodConvert
             .OfType<ArgumentSyntax>();
         foreach (ArgumentSyntax argument in arguments)
         {
-            if (!argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) &&
-                !argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
+            if (model.GetOperation(argument) is IArgumentOperation { Parameter: { } targetParameter })
+            {
+                if (!IsByRef(targetParameter.RefKind))
+                    continue;
+                if (IsReadOnlyByRef(targetParameter.RefKind) &&
+                    !IsAddressableReadOnlyByRefArgument(model, targetParameter, argument.Expression))
+                    continue;
+            }
+            else if (!argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) &&
+                !argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword) &&
+                !argument.RefKindKeyword.IsKind(SyntaxKind.InKeyword))
+            {
                 continue;
+            }
 
-            if (model.GetOperation(argument) is IArgumentOperation { Parameter: { } targetParameter } &&
-                !IsByRef(targetParameter.RefKind))
-                continue;
-
-            ISymbol? symbol = argument.Expression is DeclarationExpressionSyntax
+            ExpressionSyntax expression = UnwrapParentheses(argument.Expression);
+            ISymbol? symbol = expression is DeclarationExpressionSyntax
             {
                 Designation: SingleVariableDesignationSyntax designation
             }
                 ? model.GetDeclaredSymbol(designation)
-                : model.GetSymbolInfo(argument.Expression).Symbol;
-            if (symbol is not ILocalSymbol and not IParameterSymbol)
+                : model.GetSymbolInfo(expression).Symbol;
+            if (symbol is not ILocalSymbol { IsConst: false } and not IParameterSymbol)
                 continue;
 
             _context.GetOrAddCapturedStaticField(symbol);
@@ -122,8 +141,9 @@ internal partial class MethodConvert
         foreach (IParameterSymbol parameter in Symbol.Parameters)
         {
             if (IsByRef(parameter.RefKind) ||
-                !_byRefCapturedSymbols.Contains(parameter) &&
-                !_context.TryGetCapturedStaticField(parameter, out _))
+                (!IsLambdaCaptured(parameter) &&
+                 (IsByRefCaptured(parameter) ||
+                  !_context.TryGetCapturedStaticField(parameter, out _))))
                 continue;
 
             AccessSlot(OpCode.LDARG, _parameters[parameter]);
@@ -138,7 +158,10 @@ internal partial class MethodConvert
             if (!IsByRef(parameter.RefKind))
                 continue;
             byte slot = AddPermanentAnonymousVariable();
-            _byRefInstanceBindingSlots.Add(parameter, slot);
+            _byRefInstanceBindingSlots.Add(parameter, (slot, parameter));
+            IParameterSymbol original = parameter.OriginalDefinition;
+            if (!SymbolEqualityComparer.Default.Equals(parameter, original))
+                _byRefInstanceBindingSlots.TryAdd(original, (slot, parameter));
             AccessSlot(OpCode.LDSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
             AccessSlot(OpCode.STLOC, slot);
         }

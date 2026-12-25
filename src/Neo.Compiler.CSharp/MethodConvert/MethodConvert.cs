@@ -51,7 +51,7 @@ namespace Neo.Compiler
         private readonly Dictionary<ILocalSymbol, byte> _localVariables = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _byRefCapturedSymbols = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _lambdaCapturedSymbols = new(SymbolEqualityComparer.Default);
-        private readonly Dictionary<IParameterSymbol, byte> _byRefInstanceBindingSlots = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IParameterSymbol, (byte Slot, IParameterSymbol Parameter)> _byRefInstanceBindingSlots = new(SymbolEqualityComparer.Default);
         private readonly List<byte> _anonymousVariables = new();
         private readonly HashSet<byte> _permanentAnonymousVariables = new();
         private int _localsCount;
@@ -397,13 +397,44 @@ namespace Neo.Compiler
 
         public void ConvertForward(SemanticModel model, MethodConvert target)
         {
-            INamedTypeSymbol type = Symbol.ContainingType.TypeKind == TypeKind.Interface
-                ? _context.TargetContract
-                : Symbol.ContainingType;
-            CreateObject(model, type);
-            IMethodSymbol? constructor = type.InstanceConstructors.FirstOrDefault(p => p.Parameters.Length == 0)
-                ?? throw new CompilationException(type, DiagnosticId.NoParameterlessConstructor, "The contract class requires a parameterless constructor.");
-            CallInstanceMethod(model, constructor, true, Array.Empty<ArgumentSyntax>());
+            bool needInstance = NeedInstanceConstructor(Symbol);
+            if (needInstance)
+            {
+                INamedTypeSymbol type = Symbol.ContainingType.TypeKind == TypeKind.Interface
+                    ? _context.TargetContract
+                    : Symbol.ContainingType;
+                CreateObject(model, type);
+                IMethodSymbol? constructor = type.InstanceConstructors.FirstOrDefault(p => p.Parameters.Length == 0)
+                    ?? throw new CompilationException(type, DiagnosticId.NoParameterlessConstructor, "The contract class requires a parameterless constructor.");
+                CallInstanceMethod(model, constructor, true, Array.Empty<ArgumentSyntax>());
+            }
+
+            int stackOffset = needInstance ? 1 : 0;
+            for (int i = 0; i < Symbol.Parameters.Length; i++)
+            {
+                IParameterSymbol parameter = Symbol.Parameters[i];
+                if (!IsReadOnlyByRef(parameter.RefKind))
+                    continue;
+
+                int depth = i + stackOffset;
+                switch (depth)
+                {
+                    case 0:
+                        AddInstruction(OpCode.DUP);
+                        break;
+                    case 1:
+                        AddInstruction(OpCode.OVER);
+                        break;
+                    default:
+                        Push(depth);
+                        AddInstruction(OpCode.PICK);
+                        break;
+                }
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                AddInstruction(OpCode.PUSHNULL);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+            }
+
             _returnTarget.Instruction = Jump(OpCode.JMP_L, target._startTarget);
             _startTarget.Instruction = _instructions[0];
         }

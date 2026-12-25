@@ -276,17 +276,31 @@ internal partial class MethodConvert
             && model.GetSymbolInfo(syntax).Symbol is IPropertySymbol);
     }
 
+    private static bool SharesByRefParameterChain(IMethodSymbol caller, IMethodSymbol callee)
+    {
+        IMethodSymbol callerRoot = GetOverriddenMethodRoot(caller).OriginalDefinition;
+        IMethodSymbol calleeRoot = GetOverriddenMethodRoot(callee).OriginalDefinition;
+        return SymbolEqualityComparer.Default.Equals(callerRoot, calleeRoot);
+    }
+
+    private static IMethodSymbol GetOverriddenMethodRoot(IMethodSymbol method)
+    {
+        while (method.OverriddenMethod is not null)
+            method = method.OverriddenMethod;
+        return method;
+    }
+
     private List<(byte FieldIndex, byte SavedSlot)> SaveRecursiveByRefParameters(
         SemanticModel model, IMethodSymbol callee, IReadOnlyList<SyntaxNode> arguments)
     {
         var saved = new List<(byte, byte)>();
-        if (!SymbolEqualityComparer.Default.Equals(Symbol.OriginalDefinition, callee.OriginalDefinition))
+        if (!SharesByRefParameterChain(Symbol, callee))
             return saved;
         // Passing any caller ref parameter may pass an alias shared with the other
         // parameters. Preserving those slots would discard writes through that alias.
         if (arguments.OfType<ArgumentSyntax>().Any(argument =>
             Symbol.Parameters.Any(parameter => IsByRef(parameter.RefKind) &&
-                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(argument.Expression).Symbol, parameter))))
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(UnwrapParentheses(argument.Expression)).Symbol, parameter))))
             return saved;
 
         foreach (IParameterSymbol parameter in Symbol.Parameters)
@@ -437,14 +451,14 @@ internal partial class MethodConvert
             {
                 if (skipBoundInstanceParams &&
                     sync.Symbol is IParameterSymbol boundParam &&
-                    _byRefInstanceBindingSlots.TryGetValue(boundParam, out byte bindingSlot))
+                    _byRefInstanceBindingSlots.TryGetValue(boundParam, out var boundInfo))
                 {
                     JumpTarget skipSync = new();
-                    AccessSlot(OpCode.LDLOC, bindingSlot);
+                    AccessSlot(OpCode.LDLOC, boundInfo.Slot);
                     AddInstruction(OpCode.ISNULL);
                     JumpIfFalseLong(skipSync);
                     AccessSlot(OpCode.LDSFLD, parameterStaticSlot);
-                    AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(boundParam));
+                    AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(boundInfo.Parameter));
                     skipSync.Instruction = AddInstruction(OpCode.NOP);
                     continue;
                 }
@@ -496,20 +510,84 @@ internal partial class MethodConvert
         return map;
     }
 
+    private static bool IsAddressableReadOnlyByRefArgument(SemanticModel model, IParameterSymbol parameter, ExpressionSyntax expression)
+    {
+        if (!model.GetConversion(expression).IsIdentity)
+            return false;
+
+        ExpressionSyntax unwrapped = UnwrapParentheses(expression);
+        if (!ReferenceEquals(unwrapped, expression) && !model.GetConversion(unwrapped).IsIdentity)
+            return false;
+
+        return unwrapped switch
+        {
+            IdentifierNameSyntax => model.GetSymbolInfo(unwrapped).Symbol switch
+            {
+                ILocalSymbol { IsConst: false } => true,
+                IParameterSymbol => true,
+                IFieldSymbol field => IsAddressableField(field),
+                _ => false
+            },
+            MemberAccessExpressionSyntax => model.GetSymbolInfo(unwrapped).Symbol is IFieldSymbol field &&
+                IsAddressableField(field),
+            _ => false
+        };
+    }
+
+    private static bool IsAddressableField(IFieldSymbol field)
+        => !field.IsConst &&
+           (!field.IsStatic
+               ? !field.ContainingType.DeclaringSyntaxReferences.IsEmpty || field.ContainingType.IsTupleType
+               : !field.ContainingType.DeclaringSyntaxReferences.IsEmpty);
+
+    private void ProcessReadOnlyByRefDefaultValue(IParameterSymbol parameter)
+    {
+        PushParameterDefaultValue(parameter);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+        AddInstruction(OpCode.PUSHNULL);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        AddInstruction(OpCode.PUSHNULL);
+    }
+
+    private void ProcessReadOnlyByRefRValue(SemanticModel model, IParameterSymbol parameter, ExpressionSyntax expression)
+    {
+        ConvertExpression(model, expression);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+        AddInstruction(OpCode.PUSHNULL);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        AddInstruction(OpCode.PUSHNULL);
+    }
+
     private Action CaptureByRefArgument(SemanticModel model, IMethodSymbol methodSymbol, IParameterSymbol parameter, SyntaxNode argument)
     {
-        var syntax = (ArgumentSyntax)argument;
+        ExpressionSyntax expression = ExtractExpression(argument);
+        if (IsReadOnlyByRef(parameter.RefKind) && !IsAddressableReadOnlyByRefArgument(model, parameter, expression))
+        {
+            ConvertExpression(model, expression);
+            byte valueSlot = AddAnonymousVariable();
+            AccessSlot(OpCode.STLOC, valueSlot);
+            return () =>
+            {
+                AccessSlot(OpCode.LDLOC, valueSlot);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                AddInstruction(OpCode.PUSHNULL);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+                AddInstruction(OpCode.PUSHNULL);
+            };
+        }
+
+        ExpressionSyntax unwrapped = UnwrapParentheses(expression);
 
         // Locals, parameters and static fields have stable locations. Delay their inbound
         // values until every argument has run; later arguments can change those values.
-        if (model.GetSymbolInfo(syntax.Expression).Symbol is not IFieldSymbol { IsStatic: false } field)
-            return () => ProcessByRefArgument(model, methodSymbol, parameter, syntax);
+        if (model.GetSymbolInfo(unwrapped).Symbol is not IFieldSymbol { IsStatic: false } field)
+            return () => ProcessByRefArgument(model, methodSymbol, parameter, argument);
 
         // An instance field's location includes its receiver. Capture it now so that
         // later arguments cannot redirect the reference by replacing that receiver.
         // The enclosing call scope keeps this slot alive through writeback.
         byte instanceSlot = AddAnonymousVariable();
-        if (syntax.Expression is MemberAccessExpressionSyntax member)
+        if (unwrapped is MemberAccessExpressionSyntax member)
             ConvertExpression(model, member.Expression);
         else
             AddInstruction(OpCode.LDARG0);
@@ -519,22 +597,41 @@ internal partial class MethodConvert
         AddInstruction(OpCode.PICKITEM);
         AddInstruction(OpCode.DROP);
 
-        return () => ProcessByRefField(model, parameter, field, parameter.RefKind == RefKind.Ref,
-            instanceExpression: null, syntax, captureOnly: false, instanceSlot, capturedInstanceSlotIsLocal: true);
+        return () => ProcessByRefField(model, parameter, field, parameter.RefKind != RefKind.Out,
+            instanceExpression: null, argument, captureOnly: false, instanceSlot, capturedInstanceSlotIsLocal: true);
     }
 
-    private void ProcessByRefArgument(SemanticModel model, IMethodSymbol methodSymbol, IParameterSymbol parameter, ArgumentSyntax argument, bool captureOnly = false)
+    private void ProcessByRefArgument(SemanticModel model, IMethodSymbol methodSymbol, IParameterSymbol parameter, SyntaxNode argument, bool captureOnly = false)
     {
-        bool isRef = parameter.RefKind == RefKind.Ref;
+        bool isReadOnly = IsReadOnlyByRef(parameter.RefKind);
+        bool isRef = parameter.RefKind == RefKind.Ref || isReadOnly;
         bool isOut = parameter.RefKind == RefKind.Out;
         if (!isRef && !isOut)
             throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Parameter '{parameter.Name}' is not by-ref.");
 
-        SyntaxKind expectedKeyword = isRef ? SyntaxKind.RefKeyword : SyntaxKind.OutKeyword;
-        if (!argument.RefKindKeyword.IsKind(expectedKeyword))
-            throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Argument for parameter '{parameter.Name}' must use the '{expectedKeyword.ToString().ToLowerInvariant()}' keyword.");
+        if (!isReadOnly)
+        {
+            if (argument is not ArgumentSyntax argumentSyntax)
+                throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Argument for parameter '{parameter.Name}' must use the '{(isRef ? "ref" : "out")}' keyword.");
 
-        switch (argument.Expression)
+            SyntaxKind expectedKeyword = isRef ? SyntaxKind.RefKeyword : SyntaxKind.OutKeyword;
+            if (!argumentSyntax.RefKindKeyword.IsKind(expectedKeyword))
+                throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Argument for parameter '{parameter.Name}' must use the '{expectedKeyword.ToString().ToLowerInvariant()}' keyword.");
+        }
+
+        ExpressionSyntax expression = ExtractExpression(argument);
+        if (isReadOnly && !IsAddressableReadOnlyByRefArgument(model, parameter, expression))
+        {
+            if (captureOnly)
+            {
+                _context.GetOrAddCapturedStaticField(parameter);
+                return;
+            }
+            ProcessReadOnlyByRefRValue(model, parameter, expression);
+            return;
+        }
+
+        switch (UnwrapParentheses(expression))
         {
             case DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax designation }:
                 if (!isOut)
@@ -580,9 +677,12 @@ internal partial class MethodConvert
                     LdLocSlot(local);
                 else
                     PushDefault(local.Type);
-                ProcessOutSymbol(parameter, local);
-                AddInstruction(OpCode.DUP);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                bool skipLocalStore = ProcessOutSymbol(parameter, local) && !isRef;
+                if (!skipLocalStore)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                }
                 break;
             case IParameterSymbol param:
                 if (captureOnly)
@@ -596,14 +696,17 @@ internal partial class MethodConvert
                 }
                 else
                     PushDefault(param.Type);
-                ProcessOutSymbol(parameter, param);
-                if (_byRefInstanceBindingSlots.TryGetValue(param, out byte bindingSlot))
+                bool skipParamStore = ProcessOutSymbol(parameter, param) && !isRef;
+                if (_byRefInstanceBindingSlots.TryGetValue(param, out var bindingInfo))
                 {
-                    AccessSlot(OpCode.LDLOC, bindingSlot);
+                    AccessSlot(OpCode.LDLOC, bindingInfo.Slot);
                     AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
                 }
-                AddInstruction(OpCode.DUP);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                if (!skipParamStore)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                }
                 break;
             case IFieldSymbol field:
                 ProcessByRefField(model, parameter, field, isRef, instanceExpression: null, identifierName, captureOnly);
@@ -653,11 +756,14 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.LDSFLD, fieldIndex);
             else
                 PushDefault(field.Type);
-            ProcessOutSymbol(parameter, field);
-            AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
-            AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STSFLD, fieldIndex);
+            bool skipInitialStore = ProcessOutSymbol(parameter, field) && !isRef;
+            if (!skipInitialStore)
+            {
+                AddInstruction(OpCode.DUP);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                AddInstruction(OpCode.DUP);
+                AccessSlot(OpCode.STSFLD, fieldIndex);
+            }
             return;
         }
 
@@ -689,11 +795,17 @@ internal partial class MethodConvert
         ExpressionSyntax? receiverExpression = instanceExpression ?? syntaxNode switch
         {
             MemberAccessExpressionSyntax member => member.Expression,
-            ArgumentSyntax { Expression: MemberAccessExpressionSyntax member } => member.Expression,
+            ArgumentSyntax { Expression: var argExpr } when UnwrapParentheses(argExpr) is MemberAccessExpressionSyntax member => member.Expression,
+            ParenthesizedExpressionSyntax parenthesized when UnwrapParentheses(parenthesized) is MemberAccessExpressionSyntax member => member.Expression,
             _ => null,
         };
-        bool usesImplicitThis = receiverExpression is null && syntaxNode is IdentifierNameSyntax or
-            ArgumentSyntax { Expression: IdentifierNameSyntax };
+        bool usesImplicitThis = receiverExpression is null && syntaxNode switch
+        {
+            IdentifierNameSyntax => true,
+            ArgumentSyntax { Expression: var argExpr } => UnwrapParentheses(argExpr) is IdentifierNameSyntax,
+            ParenthesizedExpressionSyntax parenthesized => UnwrapParentheses(parenthesized) is IdentifierNameSyntax,
+            _ => false,
+        };
         bool hasStableReceiver = TryGetStableReceiver(model, receiverExpression, usesImplicitThis,
             out ISymbol? receiverSymbol, out bool isThisReceiver);
         ProcessOutSymbol(parameter, field, instanceSlot, capturedInstanceSlotIsLocal,
@@ -727,8 +839,9 @@ internal partial class MethodConvert
     }
 
     private bool TryShareByRefAlias(IParameterSymbol parameter, ISymbol symbol,
-        ISymbol? receiverSymbol = null, bool isThisReceiver = false)
+        out IParameterSymbol? existingAlias, ISymbol? receiverSymbol = null, bool isThisReceiver = false)
     {
+        existingAlias = null;
         if (symbol is not ILocalSymbol and not IParameterSymbol and not IFieldSymbol)
             return false;
 
@@ -739,6 +852,7 @@ internal partial class MethodConvert
         ByRefAliasLocation location = new(symbol, receiverSymbol, isThisReceiver);
         if (scope.TryGetValue(location, out IParameterSymbol? alias))
         {
+            existingAlias = alias;
             byte index = _context.GetOrAddCapturedStaticField(alias);
             bool aliasesField = _byRefAliasParameters.Peek().TryGetValue(alias, out var mappedAlias);
             if (aliasesField)
@@ -757,20 +871,25 @@ internal partial class MethodConvert
         return false;
     }
 
-    private void ProcessOutSymbol(IParameterSymbol parameter, ISymbol symbol, byte? instanceSlot = null,
+    private bool ProcessOutSymbol(IParameterSymbol parameter, ISymbol symbol, byte? instanceSlot = null,
         bool instanceSlotIsLocal = false, ISymbol? receiverSymbol = null, bool isThisReceiver = false)
     {
-        if (TryShareByRefAlias(parameter, symbol, receiverSymbol, isThisReceiver))
+        if (TryShareByRefAlias(parameter, symbol, out IParameterSymbol? existingAlias, receiverSymbol, isThisReceiver))
         {
             if (symbol is IFieldSymbol { IsStatic: false } aliasedField && instanceSlot is not null)
                 BindByRefInstanceField(parameter, aliasedField, instanceSlot.Value, instanceSlotIsLocal);
-            return;
+            else if (existingAlias is not null &&
+                IsReadOnlyByRef(existingAlias.RefKind) &&
+                !IsReadOnlyByRef(parameter.RefKind) &&
+                symbol is ILocalSymbol or IParameterSymbol)
+                AddOutStaticFieldSyncTarget(existingAlias, new CompilationContext.OutSyncTarget(symbol));
+            return existingAlias is not null && existingAlias.RefKind != RefKind.Out;
         }
 
         if (symbol is IFieldSymbol fieldSymbol)
         {
             ProcessOutFieldSymbol(parameter, fieldSymbol, instanceSlot, instanceSlotIsLocal);
-            return;
+            return false;
         }
 
         if (parameter.RefKind == RefKind.Out)
@@ -784,7 +903,7 @@ internal partial class MethodConvert
             // its own captured slot prevents sequential out declarations from aliasing each other.
             if (outParameterIndex != outSymbolIndex)
                 AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(symbol));
-            return;
+            return false;
         }
 
         bool parameterCaptured = _context.TryGetCapturedStaticField(parameter, out var parameterIndex);
@@ -792,7 +911,8 @@ internal partial class MethodConvert
 
         if (parameterCaptured && !symbolCaptured)
         {
-            _context.AssociateCapturedStaticField(symbol, parameterIndex);
+            if (!IsReadOnlyByRef(parameter.RefKind))
+                _context.AssociateCapturedStaticField(symbol, parameterIndex);
         }
         else if (!parameterCaptured && symbolCaptured)
         {
@@ -800,13 +920,15 @@ internal partial class MethodConvert
         }
         else if (parameterCaptured && symbolCaptured && parameterIndex != symbolIndex)
         {
-            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(symbol));
+            if (!IsReadOnlyByRef(parameter.RefKind))
+                AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(symbol));
         }
         else if (!parameterCaptured && !symbolCaptured)
         {
             var index = _context.GetOrAddCapturedStaticField(symbol);
             _context.AssociateCapturedStaticField(parameter, index);
         }
+        return false;
     }
 
     private void ProcessOutFieldSymbol(IParameterSymbol parameter, IFieldSymbol field, byte? instanceSlot, bool instanceSlotIsLocal = false)
@@ -985,7 +1107,7 @@ internal partial class MethodConvert
     {
         foreach (IParameterSymbol parameter in symbol.Parameters)
         {
-            if (parameter.RefKind is RefKind.Ref or RefKind.Out)
+            if (IsByRef(parameter.RefKind))
                 _context.GetOrAddCapturedStaticField(parameter);
         }
     }
@@ -1078,6 +1200,7 @@ internal partial class MethodConvert
             },
             MemberAccessExpressionSyntax member =>
                 model.GetSymbolInfo(member).Symbol is IFieldSymbol { IsStatic: false } &&
+                model.GetTypeInfo(member.Expression).Type?.IsValueType == true &&
                 IsReadOnlyStructReceiver(model, member.Expression),
             _ => false
         };
@@ -1118,7 +1241,7 @@ internal partial class MethodConvert
     }
 
     private static bool HasByRefAliasVariants(IMethodSymbol symbol)
-        => symbol.Parameters.Count(p => p.RefKind is RefKind.Ref or RefKind.Out) > 1;
+        => symbol.Parameters.Any(p => IsByRef(p.RefKind));
 
     private void CallVirtual(IMethodSymbol symbol, INamedTypeSymbol receiverType, int byRefAliasIndex = -1)
     {
@@ -1179,6 +1302,10 @@ internal partial class MethodConvert
                 byte target = _context.GetOrAddCapturedStaticField(parameters[i]);
                 if (source != target)
                     aliases[source] = target;
+                byte sourceBinding = _context.GetOrAddByRefInstanceBinding(convert.Symbol.Parameters[i]);
+                byte targetBinding = _context.GetOrAddByRefInstanceBinding(parameters[i]);
+                if (sourceBinding != targetBinding)
+                    aliases[sourceBinding] = targetBinding;
             }
             if (aliases.Count > 0)
                 convert = _context.AddByRefAliasMethod(convert, aliases);

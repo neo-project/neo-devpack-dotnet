@@ -146,8 +146,15 @@ internal partial class MethodConvert
         if (TryGetInlineParameterSlot(parameter, out byte inlineSlot))
             return AccessSlot(OpCode.LDLOC, inlineSlot);
 
-        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out byte bindingSlot))
-            return LoadByRefParameter(parameter, bindingSlot);
+        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out var binding))
+            return LoadByRefParameter(binding.Parameter, binding.Slot);
+
+        if (!IsByRef(parameter.RefKind) &&
+            IsByRefCaptured(parameter) &&
+            !IsLambdaCaptured(parameter) &&
+            (_parameters.TryGetValue(parameter, out byte frameSlot) ||
+             _parameters.TryGetValue(parameter.OriginalDefinition, out frameSlot)))
+            return AccessSlot(OpCode.LDARG, frameSlot);
 
         if (_context.TryGetCapturedStaticField(parameter, out var staticFieldIndex))
         {
@@ -184,8 +191,15 @@ internal partial class MethodConvert
         if (TryGetInlineParameterSlot(parameter, out byte inlineSlot))
             return AccessSlot(OpCode.STLOC, inlineSlot);
 
-        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out byte bindingSlot))
-            return StoreByRefParameter(parameter, bindingSlot);
+        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out var binding))
+            return StoreByRefParameter(binding.Parameter, binding.Slot);
+
+        if (!IsByRef(parameter.RefKind) &&
+            IsByRefCaptured(parameter) &&
+            !IsLambdaCaptured(parameter) &&
+            (_parameters.TryGetValue(parameter, out byte frameSlot) ||
+             _parameters.TryGetValue(parameter.OriginalDefinition, out frameSlot)))
+            return AccessSlot(OpCode.STARG, frameSlot);
 
         if (_context.TryGetCapturedStaticField(parameter, out var staticFieldIndex))
         {
@@ -427,12 +441,23 @@ internal partial class MethodConvert
         {
             if (IsByRef(parameter.RefKind))
             {
-                if (!argumentMap.TryGetValue(parameter, out var argument))
-                    throw new CompilationException(DiagnosticId.SyntaxNotSupported,
-                        $"Missing argument for by-ref parameter '{parameter.Name}'.");
+                if (argumentMap.TryGetValue(parameter, out var argument))
+                {
+                    ProcessByRefArgument(model, symbol, parameter, argument);
+                    continue;
+                }
 
-                ProcessByRefArgument(model, symbol, parameter, argument);
-                continue;
+                if (IsReadOnlyByRef(parameter.RefKind))
+                {
+                    if (argumentExpressions.TryGetValue(parameter, out var expression))
+                        ProcessByRefArgument(model, symbol, parameter, expression);
+                    else
+                        ProcessReadOnlyByRefDefaultValue(parameter);
+                    continue;
+                }
+
+                throw new CompilationException(DiagnosticId.SyntaxNotSupported,
+                    $"Missing argument for by-ref parameter '{parameter.Name}'.");
             }
 
             // a. Named Arguments
@@ -572,6 +597,8 @@ internal partial class MethodConvert
                 emitByRefArgument();
             else if (slots.TryGetValue(parameter, out byte slot))
                 AccessSlot(OpCode.LDLOC, slot);
+            else if (IsReadOnlyByRef(parameter.RefKind))
+                ProcessReadOnlyByRefDefaultValue(parameter);
             else
                 PushParameterDefaultValue(parameter);
         }
@@ -656,6 +683,8 @@ internal partial class MethodConvert
                     emitByRefArgument();
                 else if (regularSlots.TryGetValue(parameter, out byte slot))
                     AccessSlot(OpCode.LDLOC, slot);
+                else if (IsReadOnlyByRef(parameter.RefKind))
+                    ProcessReadOnlyByRefDefaultValue(parameter);
                 else
                     PushParameterDefaultValue(parameter);
                 continue;
@@ -889,7 +918,8 @@ internal partial class MethodConvert
 
     private void PushParameterDefaultValue(IParameterSymbol parameter)
     {
-        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsReadOnlySpanOfByte())
+        if (parameter.ExplicitDefaultValue is null &&
+            (parameter.Type.IsReadOnlySpanOfByte() || parameter.Type.IsStructArray()))
             PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);
