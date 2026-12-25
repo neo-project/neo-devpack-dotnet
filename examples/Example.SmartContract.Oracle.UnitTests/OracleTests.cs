@@ -44,7 +44,7 @@ public class OracleTests : TestBase<SampleOracle>
                 Result = Encoding.UTF8.GetBytes(response),
             }
         ];
-        Assert.ThrowsException<TestException>(Engine.Native.Oracle.Finish);
+        Assert.ThrowsExactly<TestException>(Engine.Native.Oracle.Finish);
 
         Engine.Transaction.Attributes =
         [
@@ -63,7 +63,7 @@ public class OracleTests : TestBase<SampleOracle>
     [TestMethod]
     public void CallbackRejectsDirectCalls()
     {
-        Assert.ThrowsException<TestException>(() =>
+        Assert.ThrowsExactly<TestException>(() =>
             Contract.OnOracleResponse("https://example.com", null, 0, "[]"));
     }
 }

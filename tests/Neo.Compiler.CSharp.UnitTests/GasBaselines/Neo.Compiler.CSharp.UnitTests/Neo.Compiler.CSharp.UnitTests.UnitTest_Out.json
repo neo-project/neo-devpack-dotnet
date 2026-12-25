@@ -22,7 +22,7 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_OutSwitch#1": 278414,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_OutSwitch#2": 279524,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_OutSwitch#3": 277816,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_RecursiveOutLocalAfterCatch#1": 280560,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_RecursiveOutLocalAfterCatch#1": 280555,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_RecursiveOutLocalKeepsCallerFrame#1": 282024,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_RecursiveRefParameterKeepsCallerFrame#1": 281490,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Out.Test_RefCapturedLocal#1": 278920,

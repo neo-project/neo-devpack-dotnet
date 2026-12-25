@@ -133,6 +133,44 @@ public class UnitTest_TryHandlerReachability
         """;
 
     [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void CatchInFinallyPreservesPendingException(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Cases : SmartContract
+            {
+                public static int Run(int i)
+                {
+                    int result = 2;
+                    try
+                    {
+                        try
+                        {
+                            if (i != 0) throw new Exception();
+                        }
+                        finally
+                        {
+                            try { throw new Exception(); }
+                            catch { result++; }
+                        }
+                    }
+                    catch { result += 123; }
+                    return result;
+                }
+            }
+            """;
+
+        var contract = Deploy(source, optimization);
+        Assert.AreEqual(new BigInteger(3), contract.Run(0));
+        Assert.AreEqual(new BigInteger(126), contract.Run(1));
+    }
+
+    [TestMethod]
     [DataRow(AbortInCalledMethod, CompilationOptions.OptimizationType.None)]
     [DataRow(AbortInCalledMethod, CompilationOptions.OptimizationType.All)]
     [DataRow(AbortInCalledMethodInsideTry, CompilationOptions.OptimizationType.None)]
