@@ -123,6 +123,12 @@ namespace Neo.Compiler.CSharp.TestContracts
             return sarray[2];
         }
 
+        public static int TestStructArray0()
+        {
+            var array = new State[0];
+            return array.Length;
+        }
+
         public static object TestDefaultState()
         {
             var s = new State();

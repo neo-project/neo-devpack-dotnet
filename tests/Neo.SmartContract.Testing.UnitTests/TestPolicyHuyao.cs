@@ -81,6 +81,29 @@ namespace Neo.SmartContract.Testing.UnitTests
             Assert.AreEqual(expected, _engine.Native.Policy.GetHardforkActivationHeight("Iara"));
         }
 
+        [TestMethod]
+        public void WhitelistMethodsLeaveThePersistedPolicyManifestAtIara()
+        {
+            SignAsCommittee();
+            _engine.Native.Policy.ActivateHardfork("Iara", 2);
+            var activation = _engine.Native.Policy.GetHardforkActivationHeight("Iara");
+            Assert.AreEqual(new BigInteger(_engine.PersistingBlock.Index + 2), activation);
+
+            _engine.PersistingBlock.Persist();
+            for (int offset = -1; offset <= 1; offset++)
+            {
+                var block = _engine.PersistingBlock.Persist();
+                Assert.AreEqual(activation + offset, new BigInteger(block.Index));
+                var state = _engine.Native.ContractManagement.GetContract(_engine.Native.Policy.Hash);
+                Assert.IsNotNull(state);
+                var abi = state.Manifest.Abi;
+                Assert.AreEqual(offset < 0, abi.GetMethod("getWhitelistFeeContracts", 0) is not null);
+                Assert.AreEqual(offset < 0, abi.GetMethod("setWhitelistFeeContract", 4) is not null);
+                Assert.AreEqual(offset < 0, abi.GetMethod("removeWhitelistFeeContract", 3) is not null);
+                Assert.IsNotNull(abi.GetMethod("getHardforkActivationHeight", 1));
+            }
+        }
+
         private void SignAsCommittee()
         {
             _engine.SetTransactionSigners(new Signer

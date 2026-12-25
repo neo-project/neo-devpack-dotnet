@@ -55,9 +55,9 @@ internal partial class MethodConvert
             case IEventSymbol @event:
                 ConvertEventInvocationExpression(model, @event, arguments);
                 break;
-            // ((Func<int, int>)Method)(x) invokes the delegate created by the cast, although
-            // Roslyn reports Method itself as the symbol of the cast.
-            case IMethodSymbol method when UnwrapParentheses(expression.Expression) is not CastExpressionSyntax:
+            // For ((Func<int>)Method)() and Factory()(), Roslyn reports the underlying
+            // method, but the outer call invokes the resulting delegate.
+            case IMethodSymbol method when UnwrapParentheses(expression.Expression) is not (CastExpressionSyntax or InvocationExpressionSyntax):
                 ConvertMethodInvocationExpression(model, method, expression.Expression, arguments);
                 break;
             default:
@@ -175,7 +175,8 @@ internal partial class MethodConvert
                 }
                 CallInstanceMethod(model, symbol, true, arguments,
                     expression.Parent is InvocationExpressionSyntax { Parent: ConditionalAccessExpressionSyntax conditionalCall }
-                        ? conditionalCall.Expression : null);
+                        ? conditionalCall.Expression : null,
+                    TryGetConditionalAccessReceiverType(model, expression));
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(expression, $"Unsupported invocation expression '{expression.GetType().Name}'. Use supported patterns: method calls, property access, or delegate invocations.");
@@ -222,7 +223,8 @@ internal partial class MethodConvert
             IMethodSymbol invoke = type.DelegateInvokeMethod!;
             PrepareArgumentsForMethod(model, invoke, arguments);
             AccessSlot(OpCode.LDLOC, targetSlot);
-            AddInstruction(OpCode.CALLA);
+            Instruction callInstruction = AddInstruction(OpCode.CALLA);
+            _delegateCallSignatures[callInstruction] = (invoke.Parameters.Length, !invoke.ReturnsVoid);
             EmitOutStaticFieldSync(invoke.Parameters);
         }
         finally

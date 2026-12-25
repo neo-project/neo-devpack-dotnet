@@ -13,7 +13,7 @@ and versions use [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Updated the Neo dependency to `v3.11.3`.
+- Updated Neo to `v3.11.6` and Neo.VM to `v3.11.5`. The VM now preserves pending exceptions when a `finally` block catches a second exception.
 - Changes merged after `v3.10.1` are tracked here until the next release is published.
 
 ## [3.10.1] - 2026-07-23

@@ -327,28 +327,35 @@ namespace Neo.SmartContract.Testing.UnitTests
         }
 
         [TestMethod]
-        public void TestJumpTableSelectionUsesExpectedHandlersByHardfork()
+        [DataRow(1u, "Equal_BeforeHuyao")]
+        [DataRow(2u, "Equal")]
+        [DataRow(3u, "Equal")]
+        public void JumpTableMatchesApplicationEngineAcrossHuyao(uint height, string equalityHandler)
         {
-            var preEchidna = CaptureJumpTable(CreateJumpTableProtocolSettings(includeEchidna: false, includeGorgon: false));
-            Assert.AreEqual("VulnerableSubStr", preEchidna[OpCode.SUBSTR].Method.Name);
-            Assert.AreEqual("HasKey_Before543", preEchidna[OpCode.HASKEY].Method.Name);
-
-            var notGorgon = CaptureJumpTable(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: false));
-            Assert.AreEqual("SubStr", notGorgon[OpCode.SUBSTR].Method.Name);
-            Assert.AreEqual("HasKey_Before543", notGorgon[OpCode.HASKEY].Method.Name);
-
-            var gorgon = CaptureJumpTable(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: true));
-            Assert.AreEqual("SubStr", gorgon[OpCode.SUBSTR].Method.Name);
-            Assert.AreEqual("HasKey", gorgon[OpCode.HASKEY].Method.Name);
-            Assert.AreEqual("Equal_BeforeHuyao", gorgon[OpCode.EQUAL].Method.Name);
-
-            var huyao = CaptureJumpTable(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: true, includeHuyao: true));
-            Assert.AreEqual("HasKey", huyao[OpCode.HASKEY].Method.Name);
-            Assert.AreEqual("Equal", huyao[OpCode.EQUAL].Method.Name);
+            var settings = TestEngine.Default with
+            {
+                Hardforks = TestEngine.Default.Hardforks.ToImmutableDictionary(
+                    p => p.Key, p => p.Key >= Hardfork.HF_Huyao ? 2u : 0u)
+            };
+            var engine = new TestEngine(settings, true);
+            engine.PersistingBlock.Skip(height - engine.PersistingBlock.Index, TimeSpan.Zero);
+            var block = engine.PersistingBlock.UnderlyingBlock;
+            using var runtime = ApplicationEngine.Create(TriggerType.Application, engine.Transaction,
+                engine.Storage.Snapshot, block, settings);
+            var table = CaptureJumpTable(engine);
+            Assert.AreEqual(equalityHandler, table[OpCode.EQUAL].Method.Name);
+            Assert.AreNotSame(runtime.JumpTable, table);
+            foreach (var op in Enum.GetValues<OpCode>())
+            {
+                if (op == OpCode.CALLT)
+                    Assert.AreNotEqual(runtime.JumpTable[op].Method, table[op].Method);
+                else
+                    Assert.AreEqual(runtime.JumpTable[op].Method, table[op].Method, op.ToString());
+            }
         }
 
         [TestMethod]
-        public void TestSubStrOverflowFaultChangesAfterEchidna()
+        public void SubStrOverflowUsesCheckedArithmeticAcrossLegacyHeights()
         {
             var script = CreateSubStrScript(1, int.MaxValue);
 
@@ -356,20 +363,20 @@ namespace Neo.SmartContract.Testing.UnitTests
             var echidnaFault = ExecuteFault(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: false), script);
             var gorgonFault = ExecuteFault(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: true), script);
 
-            StringAssert.Contains(preEchidnaFault, "Array dimensions exceeded supported range");
+            Assert.AreEqual(echidnaFault, preEchidnaFault);
             StringAssert.Contains(echidnaFault, "Arithmetic operation resulted in an overflow");
             Assert.AreEqual(echidnaFault, gorgonFault);
         }
 
         [TestMethod]
-        public void TestHasKeyNegativeIndexFaultChangesAfterGorgon()
+        public void HasKeyRejectsNegativeIndexAcrossLegacyHeights()
         {
             var script = CreateHasKeyScript(-1);
 
             var preGorgonFault = ExecuteFault(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: false), script);
             var gorgonFault = ExecuteFault(CreateJumpTableProtocolSettings(includeEchidna: true, includeGorgon: true), script);
 
-            StringAssert.Contains(preGorgonFault, "negative index -1");
+            Assert.AreEqual(gorgonFault, preGorgonFault);
             StringAssert.Contains(gorgonFault, "index -1 is invalid");
             Assert.IsFalse(gorgonFault.Contains("negative index", StringComparison.Ordinal));
         }
@@ -393,9 +400,8 @@ namespace Neo.SmartContract.Testing.UnitTests
             Assert.AreEqual("NEO", engine2.Native.NEO.Symbol);
         }
 
-        private static JumpTable CaptureJumpTable(ProtocolSettings settings)
+        private static JumpTable CaptureJumpTable(TestEngine engine)
         {
-            var engine = new TestEngine(settings, true);
             using ScriptBuilder scriptBuilder = new();
             scriptBuilder.Emit(OpCode.RET);
 
@@ -434,7 +440,7 @@ namespace Neo.SmartContract.Testing.UnitTests
             return exception.Message;
         }
 
-        private static ProtocolSettings CreateJumpTableProtocolSettings(bool includeEchidna, bool includeGorgon, bool includeHuyao = false)
+        private static ProtocolSettings CreateJumpTableProtocolSettings(bool includeEchidna, bool includeGorgon)
         {
             return TestEngine.Default with
             {
@@ -445,7 +451,7 @@ namespace Neo.SmartContract.Testing.UnitTests
                         Hardfork.HF_Echidna => includeEchidna ? 0u : uint.MaxValue,
                         Hardfork.HF_Faun => includeEchidna ? 0u : uint.MaxValue,
                         Hardfork.HF_Gorgon => includeGorgon ? 0u : uint.MaxValue,
-                        _ when p.Key >= Hardfork.HF_Huyao => includeHuyao ? 0u : uint.MaxValue,
+                        _ when p.Key >= Hardfork.HF_Huyao => uint.MaxValue,
                         _ => 0u
                     })
             };

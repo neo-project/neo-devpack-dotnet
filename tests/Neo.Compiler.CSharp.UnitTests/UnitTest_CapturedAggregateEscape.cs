@@ -31,6 +31,15 @@ public class UnitTest_CapturedAggregateEscape
     [DataRow("private static (Func<int>, int) Make(int n) => ValueTuple.Create(() => n, 0); public static int Probe() => Make(3).Item1();")]
     [DataRow("private class Box { public Func<int> Callback; public Box(Func<int> callback) { Callback = callback; } } private static Box Make(int n) => new Box(() => n); public static int Probe() => Make(3).Callback();")]
     [DataRow("private class Box { public Func<int> Callback; public Box(Func<int> callback) { Callback = callback; } } private static Box Make(int n) => new(() => n); public static int Probe() => Make(3).Callback();")]
+    [DataRow("private static List<Func<int>>? Saved = new(); private static void Store(int n) { Saved?.Add(() => n); } public static int Probe() { Store(3); return Saved![0](); }")]
+    [DataRow("private static List<Func<int>>? Saved = new(); private static List<Func<int>>? MakeList() => Saved; private static void Store(int n) { (MakeList())?.Add(() => n); } public static int Probe() { Store(3); return Saved![0](); }")]
+    [DataRow("private static void Store(List<Func<int>>? list, int n) { list?.Add(() => n); } public static int Probe() { var list = new List<Func<int>>(); Store(list, 3); return list[0](); }")]
+    [DataRow("private static List<Func<int>> Make(int n) { var list = new List<Func<int>>(); list?.Add(() => n); return list; } public static int Probe() => Make(3)[0]();")]
+    [DataRow("private class SubList : List<Func<int>> { public void Store(int n) { Add(() => n); } } public static int Probe() { var s = new SubList(); s.Store(3); return s[0](); }")]
+    [DataRow("private class SubList : List<Func<int>> { public void Store(int n) { this.Add(() => n); } } public static int Probe() { var s = new SubList(); s.Store(3); return s[0](); }")]
+    [DataRow("private class SubList : List<Func<int>> { public void Store(int n) { base.Add(() => n); } } public static int Probe() { var s = new SubList(); s.Store(3); return s[0](); }")]
+    [DataRow("private static Func<int>? Saved; private class SneakyCtor { public Func<int>? Prop { set => Saved = value; } public SneakyCtor(Func<int> f) { Prop = f; } } public static int Probe(int n) { _ = new SneakyCtor(() => n) is null; return Saved!(); }")]
+    [DataRow("private static Func<int>? Saved; private class SneakyCtor { public Func<int>? Prop { set => Saved = value; } public SneakyCtor(Func<int> f) { Prop = f; } } public static int Probe(int n) { _ = new SneakyCtor(() => n) == null; return Saved!(); }")]
     public void AggregateCaptureCannotEscape(string members)
     {
         AssertCaptureRejected(Wrap(members));
@@ -63,6 +72,7 @@ public class UnitTest_CapturedAggregateEscape
 
     [TestMethod]
     [DataRow("public static int Probe(int n) { var list = new List<Func<int>>(); list.Add(() => n); return list[0](); }")]
+    [DataRow("public static int Probe(int n) { var list = new List<Func<int>>(); list?.Add(() => n); return list[0](); }")]
     [DataRow("public static int Probe(int n) { var list = new List<Func<int>>(); list.Add(() => n); foreach (var item in list) return item(); return 0; }")]
     [DataRow("private static (Func<int>, int) Make() => (() => 3, 0); public static int Probe() => Make().Item1();")]
     [DataRow("private static void Store(List<Func<int>> list) { list.Add(() => 3); } public static int Probe() { var list = new List<Func<int>>(); Store(list); return list[0](); }")]

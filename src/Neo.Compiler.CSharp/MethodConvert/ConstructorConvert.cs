@@ -128,7 +128,7 @@ internal partial class MethodConvert
                         if (method.IsAbstract)
                             Push((object?)null);
                         else
-                            InvokeMethod(model, method);
+                            InvokeMethod(model, method, isVTableEntry: true);
                         continue;
                     }
 
@@ -142,13 +142,13 @@ internal partial class MethodConvert
                         {
                             MethodConvert convert = _context.ConvertMethod(model, method);
                             MethodConvert alias = _context.AddByRefAliasMethod(convert, _context.ByRefAliasSignatures[aliasIndex]);
-                            InvokeMethod(alias);
+                            InvokeMethod(alias, isVTableEntry: true);
                         }
                     }
                     if (method.IsAbstract)
                         Push((object?)null);
                     else
-                        InvokeMethod(model, method);
+                        InvokeMethod(model, method, isVTableEntry: true);
                     Push(aliasCount + 1);
                     AddInstruction(OpCode.PACK);
                 }

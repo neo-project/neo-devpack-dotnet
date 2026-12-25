@@ -437,7 +437,7 @@ internal partial class MethodConvert
 
             // a. Named Arguments
             // Example: MethodCall(paramName: value)
-            if (TryProcessNamedArgument(model, namedArguments, parameter))
+            if (TryProcessNamedArgument(model, symbol, namedArguments, parameter))
                 continue;
 
             if (parameter.IsParams)
@@ -452,7 +452,7 @@ internal partial class MethodConvert
                 // d. Regular Arguments
                 // Example: MethodCall(42, "Hello")
                 // Where method signature is: void MethodCall(int num, string message)
-                ProcessRegularArgument(model, argumentExpressions, parameter);
+                ProcessRegularArgument(model, symbol, argumentExpressions, parameter);
             }
         }
     }
@@ -558,7 +558,7 @@ internal partial class MethodConvert
                 continue;
             }
 
-            ConvertExpression(model, expression);
+            ConvertArgumentExpression(model, symbol, parameter, expression);
             CopyStructValueBeforeStore(model, parameter.Type, expression);
             byte slot = AddAnonymousVariable();
             AccessSlot(OpCode.STLOC, slot);
@@ -636,7 +636,7 @@ internal partial class MethodConvert
                 continue;
             }
 
-            ConvertExpression(model, expression);
+            ConvertArgumentExpression(model, symbol, parameter, expression);
             CopyStructValueBeforeStore(model, parameter.Type, expression);
             byte slot = AddAnonymousVariable();
             AccessSlot(OpCode.STLOC, slot);
@@ -698,7 +698,7 @@ internal partial class MethodConvert
         {
             if (orderedExpressions[i] is { } expression)
             {
-                ConvertExpression(model, expression);
+                ConvertArgumentExpression(model, symbol, symbol.Parameters[i], expression);
                 CopyStructValueBeforeStore(model, symbol.Parameters[i].Type, expression);
             }
             else
@@ -830,10 +830,19 @@ internal partial class MethodConvert
             attribute.ConstructorArguments.Length > 0 &&
             (OpCode)attribute.ConstructorArguments[0].Value! == OpCode.NOP);
     }
-    private bool TryProcessNamedArgument(SemanticModel model, Dictionary<IParameterSymbol, ExpressionSyntax> namedArguments, IParameterSymbol parameter)
+    private void ConvertArgumentExpression(SemanticModel model, IMethodSymbol symbol, IParameterSymbol parameter, ExpressionSyntax expression)
+    {
+        if (AcceptsFreshByteArrayBuffer(symbol, parameter) &&
+            TryConvertFreshByteArrayCastForByteConsumer(model, expression, out _))
+            return;
+
+        ConvertExpression(model, expression);
+    }
+
+    private bool TryProcessNamedArgument(SemanticModel model, IMethodSymbol symbol, Dictionary<IParameterSymbol, ExpressionSyntax> namedArguments, IParameterSymbol parameter)
     {
         if (!namedArguments.TryGetValue(parameter, out var expression)) return false;
-        ConvertExpression(model, expression);
+        ConvertArgumentExpression(model, symbol, parameter, expression);
         CopyStructValueBeforeStore(model, parameter.Type, expression);
         return true;
     }
@@ -876,11 +885,11 @@ internal partial class MethodConvert
         AddInstruction(OpCode.PACK);
     }
 
-    private void ProcessRegularArgument(SemanticModel model, IReadOnlyDictionary<IParameterSymbol, ExpressionSyntax> argumentExpressions, IParameterSymbol parameter)
+    private void ProcessRegularArgument(SemanticModel model, IMethodSymbol symbol, IReadOnlyDictionary<IParameterSymbol, ExpressionSyntax> argumentExpressions, IParameterSymbol parameter)
     {
         if (argumentExpressions.TryGetValue(parameter, out var expression))
         {
-            ConvertExpression(model, expression);
+            ConvertArgumentExpression(model, symbol, parameter, expression);
             CopyStructValueBeforeStore(model, parameter.Type, expression);
         }
         else

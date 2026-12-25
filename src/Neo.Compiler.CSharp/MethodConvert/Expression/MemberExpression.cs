@@ -153,7 +153,7 @@ internal partial class MethodConvert
                 }
                 if (!property.GetMethod!.IsStatic && !property.GetMethod!.IsVirtualMethod() && !NeedInstanceConstructor(property.GetMethod!))
                     AddInstruction(OpCode.DROP);
-                CallMethodWithConvention(model, property.GetMethod!);
+                CallMethodWithConvention(model, property.GetMethod!, receiverType: TryGetConditionalAccessReceiverType(model, expression));
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(expression, $"Unsupported member access '{symbol.Name}' of type '{symbol.GetType().Name}'. Use supported members: fields, properties, constants, or enum values.");

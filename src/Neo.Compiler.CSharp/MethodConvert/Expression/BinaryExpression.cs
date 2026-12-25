@@ -82,6 +82,12 @@ internal partial class MethodConvert
         }
 
         IMethodSymbol? symbol = (IMethodSymbol?)model.GetSymbolInfo(expression).Symbol;
+        if (symbol is { MethodKind: MethodKind.BuiltinOperator } && symbol.ReturnType.IsReadOnlySpanOfByte())
+        {
+            ConvertUtf8StringConcatenation(model, expression);
+            return;
+        }
+
         if (symbol is not null && TryProcessSystemOperators(model, symbol, expression.Left, expression.Right))
             return;
 
@@ -117,6 +123,13 @@ internal partial class MethodConvert
 
         ITypeSymbol type = model.GetTypeInfo(expression).Type!;
         EmitBinaryOperator(model, expression, type);
+    }
+
+    private void ConvertUtf8StringConcatenation(SemanticModel model, BinaryExpressionSyntax expression)
+    {
+        // C# only permits this operator between UTF-8 literals, so it can be folded at compile time.
+        var literals = model.GetOperation(expression)!.DescendantsAndSelf().OfType<IUtf8StringOperation>();
+        Push(Utility.StrictUTF8.GetBytes(string.Concat(literals.Select(p => p.Value))));
     }
 
     private void ConvertUserDefinedBinaryOperator(SemanticModel model, BinaryExpressionSyntax expression, IMethodSymbol symbol)

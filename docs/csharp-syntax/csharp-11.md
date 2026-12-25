@@ -30,9 +30,9 @@ var matches = data is [1, .., 4];
 
 Status: supported
 Scope: method
-Notes: UTF-8 string literals (`"..."u8`, verbatim `@"..."u8`, and raw `"""..."""u8`) are emitted as their UTF-8 byte sequence (`ByteString`) and support `Length`, `IsEmpty`, byte indexing, `foreach`, and `ToArray()`.
+Notes: UTF-8 string literals (`"..."u8`, verbatim `@"..."u8`, and raw `"""..."""u8`) are emitted as their UTF-8 byte sequence (`ByteString`) and support `Length`, `IsEmpty`, byte indexing, `foreach`, and `ToArray()`. Literals can be concatenated with `+`, which is resolved at compile time.
 ```csharp
-var label = "neo"u8;
+var label = "ne"u8 + "o"u8;
 int length = label.Length;
 ```
 

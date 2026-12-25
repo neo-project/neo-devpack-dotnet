@@ -642,6 +642,14 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        public void ReplaceNullReplacementRemovesMatches()
+        {
+            Assert.AreEqual("abc", Contract.TestReplace("a-b-c", "-", null));
+            Assert.AreEqual("", Contract.TestReplace("abc", "abc", null));
+            Assert.AreEqual("abc", Contract.TestReplace("abc", "x", null));
+        }
+
+        [TestMethod]
         public void Test_TestIndexOfChar()
         {
             Assert.AreEqual(1, Contract.TestIndexOfChar("Hello", 'e'));

@@ -356,7 +356,8 @@ internal partial class MethodConvert
             else
                 // Conditional access has already evaluated the receiver below the arguments.
                 HandleInstanceOnStack(symbol, true, CallingConvention.Cdecl);
-            CallA();
+            Instruction callInstruction = CallA();
+            _delegateCallSignatures[callInstruction] = (symbol.Parameters.Length, !symbol.ReturnsVoid);
             return true;
         }
 
