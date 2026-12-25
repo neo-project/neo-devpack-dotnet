@@ -221,11 +221,13 @@ internal partial class MethodConvert
             ConvertExpression(model, expression);
             AccessSlot(OpCode.STLOC, targetSlot);
             IMethodSymbol invoke = type.DelegateInvokeMethod!;
+            var savedByRefParameters = SaveRecursiveByRefParameters(model, invoke, arguments);
             PrepareArgumentsForMethod(model, invoke, arguments);
             AccessSlot(OpCode.LDLOC, targetSlot);
             Instruction callInstruction = AddInstruction(OpCode.CALLA);
             _delegateCallSignatures[callInstruction] = (invoke.Parameters.Length, !invoke.ReturnsVoid);
             EmitOutStaticFieldSync(invoke.Parameters);
+            RestoreRecursiveByRefParameters(savedByRefParameters);
         }
         finally
         {

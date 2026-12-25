@@ -279,8 +279,8 @@ internal partial class MethodConvert
 
     private static bool SharesByRefParameterChain(IMethodSymbol caller, IMethodSymbol callee)
     {
-        IMethodSymbol callerRoot = GetOverriddenMethodRoot(caller).OriginalDefinition;
-        IMethodSymbol calleeRoot = GetOverriddenMethodRoot(callee).OriginalDefinition;
+        IMethodSymbol callerRoot = GetOverriddenMethodRoot(caller.ReducedFrom ?? caller).OriginalDefinition;
+        IMethodSymbol calleeRoot = GetOverriddenMethodRoot(callee.ReducedFrom ?? callee).OriginalDefinition;
         return SymbolEqualityComparer.Default.Equals(callerRoot, calleeRoot);
     }
 
@@ -307,69 +307,99 @@ internal partial class MethodConvert
         return instruction;
     }
 
+    private void SaveCalleeByRefSlot(
+        IParameterSymbol calleeParam,
+        byte calleeField,
+        RecursiveByRefCallInfo callInfo,
+        List<(byte FieldIndex, byte SavedSlot)> saved,
+        bool permanentSlot = false)
+    {
+        callInfo.NonForwardedSlots.Add(calleeField);
+        callInfo.NonForwardedSlots.Add(_context.GetOrAddByRefInstanceBinding(calleeParam));
+
+        byte savedSlot = permanentSlot ? AddPermanentAnonymousVariable() : AddAnonymousVariable();
+        Instruction load = AccessSlot(OpCode.LDSFLD, calleeField);
+        callInfo.SlotInstructions[load] = (calleeField, IsSaveOrRestore: true);
+        AccessSlot(OpCode.STLOC, savedSlot);
+        saved.Add((calleeField, savedSlot));
+    }
+
     private List<(byte FieldIndex, byte SavedSlot)> SaveRecursiveByRefParameters(
         SemanticModel model, IMethodSymbol callee, IReadOnlyList<SyntaxNode> arguments)
     {
         var saved = new List<(byte, byte)>();
-        if (!SharesByRefParameterChain(Symbol, callee))
-            return saved;
+        RecursiveByRefCallInfo callInfo = new() { CalleeSymbol = callee };
 
-        var argumentExpressions = MapArgumentExpressionsToParameters(callee, arguments);
-        HashSet<IParameterSymbol> forwardedMutableCallerParams = new(SymbolEqualityComparer.Default);
-        foreach (IParameterSymbol calleeParam in callee.Parameters)
+        if (SharesByRefParameterChain(Symbol, callee))
         {
-            if (!IsByRef(calleeParam.RefKind) || IsReadOnlyByRef(calleeParam.RefKind))
-                continue;
-
-            if (argumentExpressions.TryGetValue(calleeParam, out ExpressionSyntax? argExpr) &&
-                model.GetConversion(argExpr).IsIdentity &&
-                model.GetSymbolInfo(UnwrapParentheses(argExpr)).Symbol is IParameterSymbol argSymbol)
+            var argumentExpressions = MapArgumentExpressionsToParameters(callee, arguments);
+            HashSet<IParameterSymbol> forwardedMutableCallerParams = new(SymbolEqualityComparer.Default);
+            foreach (IParameterSymbol calleeParam in callee.Parameters)
             {
-                foreach (IParameterSymbol callerParam in Symbol.Parameters)
+                if (!IsByRef(calleeParam.RefKind) || IsReadOnlyByRef(calleeParam.RefKind))
+                    continue;
+
+                if (argumentExpressions.TryGetValue(calleeParam, out ExpressionSyntax? argExpr) &&
+                    model.GetConversion(argExpr).IsIdentity &&
+                    model.GetSymbolInfo(UnwrapParentheses(argExpr)).Symbol is IParameterSymbol argSymbol)
                 {
-                    if (IsByRef(callerParam.RefKind) && IsSameParameter(argSymbol, callerParam))
-                        forwardedMutableCallerParams.Add(callerParam);
+                    foreach (IParameterSymbol callerParam in Symbol.Parameters)
+                    {
+                        if (IsByRef(callerParam.RefKind) && IsSameParameter(argSymbol, callerParam))
+                            forwardedMutableCallerParams.Add(callerParam);
+                    }
                 }
             }
+
+            for (int i = 0; i < Symbol.Parameters.Length && i < callee.Parameters.Length; i++)
+            {
+                IParameterSymbol callerParam = Symbol.Parameters[i];
+                IParameterSymbol calleeParam = callee.Parameters[i];
+                if (!IsByRef(callerParam.RefKind) || !IsByRef(calleeParam.RefKind))
+                    continue;
+
+                byte callerField = _context.GetOrAddCapturedStaticField(callerParam);
+                byte calleeField = _context.GetOrAddCapturedStaticField(calleeParam);
+                if (callerField != calleeField)
+                {
+                    if (IsReadOnlyByRef(calleeParam.RefKind))
+                        SaveCalleeByRefSlot(calleeParam, calleeField, callInfo, saved);
+                    continue;
+                }
+
+                bool isForwardedInPlace =
+                    argumentExpressions.TryGetValue(calleeParam, out ExpressionSyntax? argExpr) &&
+                    model.GetConversion(argExpr).IsIdentity &&
+                    IsSameParameter(model.GetSymbolInfo(UnwrapParentheses(argExpr)).Symbol, callerParam);
+
+                if (isForwardedInPlace)
+                {
+                    callInfo.ForwardedSlots.Add(callerField);
+                    continue;
+                }
+
+                callInfo.NonForwardedSlots.Add(callerField);
+                callInfo.NonForwardedSlots.Add(_context.GetOrAddByRefInstanceBinding(calleeParam));
+
+                if (forwardedMutableCallerParams.Contains(callerParam))
+                {
+                    callInfo.ForwardedSlots.Add(callerField);
+                    continue;
+                }
+
+                SaveCalleeByRefSlot(calleeParam, callerField, callInfo, saved, permanentSlot: true);
+            }
         }
-
-        RecursiveByRefCallInfo callInfo = new();
-        for (int i = 0; i < Symbol.Parameters.Length && i < callee.Parameters.Length; i++)
+        else
         {
-            IParameterSymbol callerParam = Symbol.Parameters[i];
-            IParameterSymbol calleeParam = callee.Parameters[i];
-            if (!IsByRef(callerParam.RefKind) || !IsByRef(calleeParam.RefKind))
-                continue;
-
-            byte callerField = _context.GetOrAddCapturedStaticField(callerParam);
-            byte calleeField = _context.GetOrAddCapturedStaticField(calleeParam);
-            if (callerField != calleeField)
-                continue;
-
-            bool isForwardedInPlace =
-                argumentExpressions.TryGetValue(calleeParam, out ExpressionSyntax? argExpr) &&
-                model.GetConversion(argExpr).IsIdentity &&
-                IsSameParameter(model.GetSymbolInfo(UnwrapParentheses(argExpr)).Symbol, callerParam);
-
-            if (isForwardedInPlace)
+            foreach (IParameterSymbol calleeParam in callee.Parameters)
             {
-                callInfo.ForwardedSlots.Add(callerField);
-                continue;
+                if (!IsReadOnlyByRef(calleeParam.RefKind))
+                    continue;
+
+                byte calleeField = _context.GetOrAddCapturedStaticField(calleeParam);
+                SaveCalleeByRefSlot(calleeParam, calleeField, callInfo, saved);
             }
-
-            callInfo.NonForwardedSlots.Add(callerField);
-
-            if (forwardedMutableCallerParams.Contains(callerParam))
-            {
-                callInfo.ForwardedSlots.Add(callerField);
-                continue;
-            }
-
-            byte savedSlot = AddPermanentAnonymousVariable();
-            Instruction load = AccessSlot(OpCode.LDSFLD, callerField);
-            callInfo.SlotInstructions[load] = (callerField, IsSaveOrRestore: true);
-            AccessSlot(OpCode.STLOC, savedSlot);
-            saved.Add((callerField, savedSlot));
         }
 
         if (callInfo.NonForwardedSlots.Count > 0)
@@ -624,9 +654,7 @@ internal partial class MethodConvert
             return false;
 
         TypeInfo indexType = model.GetTypeInfo(indexExpression);
-        return !IsSystemIndexType(indexType.Type) &&
-               !IsSystemIndexType(indexType.ConvertedType) &&
-               indexType.Type?.ToDisplayString() != "System.Range" &&
+        return indexType.Type?.ToDisplayString() != "System.Range" &&
                indexType.ConvertedType?.ToDisplayString() != "System.Range";
     }
 
@@ -641,7 +669,7 @@ internal partial class MethodConvert
         PushParameterDefaultValue(parameter);
         AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
         AddInstruction(OpCode.PUSHNULL);
-        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
         AddInstruction(OpCode.PUSHNULL);
     }
 
@@ -650,7 +678,7 @@ internal partial class MethodConvert
         ConvertExpression(model, expression);
         AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
         AddInstruction(OpCode.PUSHNULL);
-        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
         AddInstruction(OpCode.PUSHNULL);
     }
 
@@ -667,7 +695,7 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.LDLOC, valueSlot);
                 AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 AddInstruction(OpCode.PUSHNULL);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
                 AddInstruction(OpCode.PUSHNULL);
             };
         }
@@ -785,24 +813,30 @@ internal partial class MethodConvert
             return;
         }
 
-        byte arraySlot = capturedArraySlot ?? AddAnonymousVariable();
-        byte indexSlot = capturedIndexSlot ?? AddAnonymousVariable();
-        if (capturedArraySlot is null)
+        byte arraySlot;
+        byte indexSlot;
+        if (capturedArraySlot is byte existingArraySlot && capturedIndexSlot is byte existingIndexSlot)
         {
-            ConvertExpression(model, elementAccess.Expression);
-            AccessSlot(OpCode.STLOC, arraySlot);
+            arraySlot = existingArraySlot;
+            indexSlot = existingIndexSlot;
         }
-        if (capturedIndexSlot is null)
+        else
         {
+            arraySlot = AddAnonymousVariable();
+            indexSlot = AddAnonymousVariable();
+            ConvertExpression(model, elementAccess.Expression);
+            AddInstruction(OpCode.DUP);
+            AccessSlot(OpCode.STLOC, arraySlot);
             ConvertExpression(model, elementAccess.ArgumentList.Arguments[0].Expression);
             AccessSlot(OpCode.STLOC, indexSlot);
+            AddInstruction(OpCode.DROP);
         }
 
         AccessSlot(OpCode.LDLOC, arraySlot);
         AccessSlot(OpCode.LDLOC, indexSlot);
         Push(2);
         AddInstruction(OpCode.PACK);
-        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
 
         AccessSlot(OpCode.LDLOC, arraySlot);
         AccessSlot(OpCode.LDLOC, indexSlot);
@@ -810,10 +844,11 @@ internal partial class MethodConvert
         AddInstruction(OpCode.DUP);
         AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
 
-        if (capturedIndexSlot is null)
-            RemoveAnonymousVariable(indexSlot);
         if (capturedArraySlot is null)
+        {
+            RemoveAnonymousVariable(indexSlot);
             RemoveAnonymousVariable(arraySlot);
+        }
     }
 
     private void ProcessByRefDeclaration(SemanticModel model, IMethodSymbol methodSymbol, IParameterSymbol parameter, SingleVariableDesignationSyntax designation, bool captureOnly)
@@ -867,7 +902,7 @@ internal partial class MethodConvert
                 if (_byRefInstanceBindingSlots.TryGetValue(param, out var bindingInfo))
                 {
                     AccessSlot(OpCode.LDLOC, bindingInfo.Slot);
-                    AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+                    AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
                 }
                 if (!skipParamStore)
                 {
@@ -1144,7 +1179,7 @@ internal partial class MethodConvert
         Push(GetInstanceFieldIndex(field));
         Push(2);
         AddInstruction(OpCode.PACK);
-        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
     }
 
     private void StoreOutFieldValue(IFieldSymbol field, byte? instanceSlot, bool instanceSlotIsLocal = false)
@@ -1395,7 +1430,8 @@ internal partial class MethodConvert
             if (_recursiveByRefCallScopes.Count > 0 &&
                 _recursiveByRefCallScopes.Peek() is { } callInfo &&
                 callInfo.CallSiteAliases.Count == 0 &&
-                SharesByRefParameterChain(Symbol, target.Symbol))
+                callInfo.CalleeSymbol is not null &&
+                SharesByRefParameterChain(callInfo.CalleeSymbol, target.Symbol))
             {
                 callInfo.DirectCallInstruction = call;
             }

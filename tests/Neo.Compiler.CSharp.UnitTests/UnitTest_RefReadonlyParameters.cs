@@ -806,6 +806,351 @@ public class UnitTest_RefReadonlyParameters
         }
         """;
 
+    private const string FromEndAndIndirectRecursionSource = """
+        using Neo.SmartContract.Framework;
+        using System;
+
+        public class RefReadonlyRegressionContract : SmartContract
+        {
+            public struct MutableCounter
+            {
+                public int Value;
+
+                public int Increment()
+                {
+                    Value++;
+                    return Value;
+                }
+            }
+
+            private class IntBox
+            {
+                public int Value;
+            }
+
+            private delegate int IndirectIntOp(in int x, int n);
+
+            private static int s_aliasVal = 1;
+            private static int[] s_items = new int[] { 10, 20 };
+
+            private static int MutateIntArrayAndReadIn(int[] items, in int x)
+            {
+                items[0] = 99;
+                return x;
+            }
+
+            private static int MutateStaticIntArrayAndRead(ref readonly int x)
+            {
+                s_items[0] = 88;
+                return x;
+            }
+
+            private static int MutateAtIndexAndReadIn(int[] items, int idx, in int x)
+            {
+                items[idx] = 42;
+                return x;
+            }
+
+            private static int MutateLastByteAndReadIn(byte[] items, in byte x)
+            {
+                items[items.Length - 1] = 88;
+                return x;
+            }
+
+            private static int MutateLastStructFieldAndRead(MutableCounter[] items, in MutableCounter c)
+            {
+                items[items.Length - 1].Value = 99;
+                return c.Value;
+            }
+
+            private static int ReplaceLastStructAndRead(MutableCounter[] items, ref readonly MutableCounter c)
+            {
+                items[items.Length - 1] = new MutableCounter { Value = 77 };
+                return c.Value;
+            }
+
+            private static int DefensiveCopyLastStruct(MutableCounter[] items, in MutableCounter c)
+            {
+                int first = c.Increment();
+                return first * 10 + items[items.Length - 1].Value;
+            }
+
+            private static int ReadIntElementWithSideEffect(in int x, int dummy) => x + dummy * 0;
+
+            private static int MutateArrayAndFromEnd(ref int[] items, ref int distance)
+            {
+                items[2] = 55;
+                distance = 2;
+                items = new int[] { 999, 888, 777 };
+                return 0;
+            }
+
+            private static int IgnoreInElement(in int x, int dummy) => dummy;
+            private static int IgnoreSingleInElement(in int x) => 7;
+
+            private static int IndirectA(in int x, int n)
+            {
+                if (n == 0) return x;
+                IndirectB(n - 1);
+                return x;
+            }
+
+            private static int IndirectB(int n) => IndirectA(42, n);
+
+            private static int ThreeWayA(in int x, int n)
+            {
+                if (n == 0) return x;
+                int inner = ThreeWayB(n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int ThreeWayB(int n) => ThreeWayC(n);
+            private static int ThreeWayC(int n) => ThreeWayA(42, n);
+
+            private static int IndirectStaticAliasA(in int x, int n)
+            {
+                if (n == 0) return x * 100 + s_aliasVal;
+                int inner = IndirectStaticAliasB(n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int IndirectStaticAliasB(int n)
+            {
+                s_aliasVal = 99;
+                return IndirectStaticAliasA(42, n);
+            }
+
+            private static int IndirectStaticMutateInInnerA(in int x, int n)
+            {
+                if (n == 0)
+                {
+                    s_aliasVal = 88;
+                    return x;
+                }
+                int inner = IndirectStaticMutateInInnerB(n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int IndirectStaticMutateInInnerB(int n) => IndirectStaticMutateInInnerA(42, n);
+
+            private static int IndirectLocalCallerA(in int x, int n)
+            {
+                if (n == 0) return x;
+                int inner = IndirectLocalCallerB(n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int IndirectLocalCallerB(int n)
+            {
+                int localB = 42;
+                int r = IndirectLocalCallerA(in localB, n);
+                return r * 100 + localB;
+            }
+
+            private static int IndirectAliasedLocalA(in int x, ref int y, int n)
+            {
+                if (n == 0)
+                {
+                    y = 99;
+                    return x;
+                }
+                int inner = IndirectAliasedLocalB(n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int IndirectAliasedLocalB(int n)
+            {
+                int localB = 42;
+                int r = IndirectAliasedLocalA(in localB, ref localB, n);
+                return r * 100 + localB;
+            }
+
+            private static int DelegateIndirectA(in int x, int n)
+            {
+                if (n == 0) return x;
+                IndirectIntOp d = DelegateIndirectA;
+                int inner = DelegateIndirectB(d, n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int DelegateIndirectB(IndirectIntOp d, int n) => d(42, n);
+
+            private static int DelegateInvokeIndirectA(in int x, int n)
+            {
+                if (n == 0) return x;
+                IndirectIntOp d = DelegateInvokeIndirectA;
+                int inner = DelegateInvokeIndirectB(d, n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int DelegateInvokeIndirectB(IndirectIntOp d, int n) => d.Invoke(42, n);
+
+            private static int DelegateEntryToDirectA(in int x, int n)
+            {
+                if (n == 0) return x;
+                int inner = DelegateEntryToDirectB(n - 1);
+                return inner * 100 + x;
+            }
+
+            private static int DelegateEntryToDirectB(int n) => DelegateEntryToDirectA(42, n);
+
+            private static int GenericCrossTypeA<T>(in T x, int n)
+            {
+                if (n == 0) return 1;
+                int inner = GenericCrossTypeA<string>("hi", 0);
+                return inner * 10 + (x is int v ? v : 0);
+            }
+
+            private static int NestedArgBindingCheck(in int x, int y) => x * 100 + y;
+
+            public static int TestFromEndArrayElementAliasing()
+            {
+                // Exact single-element ^1 case
+                int[] single = new int[] { 1 };
+                int r1 = MutateAtIndexAndReadIn(single, 0, in single[^1]);      // 42
+
+                // Multi-element ^1
+                int[] multi = new int[] { 10, 20, 30 };
+                int r2 = MutateAtIndexAndReadIn(multi, 2, in multi[^1]);        // 42
+
+                // Runtime distance ^n
+                int[] dyn = new int[] { 10, 20, 30 };
+                int dist = 2;
+                int r3 = MutateAtIndexAndReadIn(dyn, 1, in dyn[^dist]);         // 42
+
+                // Single-parameter call (ProcessByRefArrayElement without CaptureByRefArgument)
+                s_items = new int[] { 10, 20 };
+                int r4 = MutateStaticIntArrayAndRead(in s_items[^2]);           // 88
+
+                // Index variable from start
+                int[] idxArr = new int[] { 1, 2 };
+                Index startIdx = 0;
+                int r5 = MutateIntArrayAndReadIn(idxArr, in idxArr[startIdx]);  // 99
+
+                // Conditional Index expression (both branches)
+                int[] condArr1 = new int[] { 1, 2 };
+                bool useFromEnd = true;
+                int r6 = MutateAtIndexAndReadIn(condArr1, 1, in condArr1[useFromEnd ? ^1 : 0]); // 42
+                int[] condArr2 = new int[] { 1, 2 };
+                useFromEnd = false;
+                int r7 = MutateAtIndexAndReadIn(condArr2, 0, in condArr2[useFromEnd ? ^1 : 0]); // 42
+
+                // byte[] with ^1
+                byte[] bytes = new byte[] { 5, 6 };
+                int r8 = MutateLastByteAndReadIn(bytes, in bytes[^1]);          // 88
+
+                // struct[] with ^1 (field mutation, element replacement, defensive copy)
+                MutableCounter[] counters1 = new MutableCounter[]
+                {
+                    new MutableCounter { Value = 1 },
+                    new MutableCounter { Value = 2 }
+                };
+                int r9 = MutateLastStructFieldAndRead(counters1, in counters1[^1]); // 99
+
+                MutableCounter[] counters2 = new MutableCounter[]
+                {
+                    new MutableCounter { Value = 1 },
+                    new MutableCounter { Value = 2 }
+                };
+                int r10 = ReplaceLastStructAndRead(counters2, ref counters2[^1]); // 77
+
+                MutableCounter[] counters3 = new MutableCounter[]
+                {
+                    new MutableCounter { Value = 1 },
+                    new MutableCounter { Value = 2 }
+                };
+                int r11 = DefensiveCopyLastStruct(counters3, in counters3[^1]); // 32
+
+                // Evaluation order when a later argument mutates items and distance
+                int[] evalArr = new int[] { 10, 20, 30 };
+                int evalDist = 1;
+                int r12 = ReadIntElementWithSideEffect(in evalArr[^evalDist], MutateArrayAndFromEnd(ref evalArr, ref evalDist)); // 55
+
+                return (r1 == 42 ? 1 : 0)
+                    + (r2 == 42 ? 2 : 0)
+                    + (r3 == 42 ? 4 : 0)
+                    + (r4 == 88 ? 8 : 0)
+                    + (r5 == 99 ? 16 : 0)
+                    + (r6 == 42 ? 32 : 0)
+                    + (r7 == 42 ? 64 : 0)
+                    + (r8 == 88 ? 128 : 0)
+                    + (r9 == 99 ? 256 : 0)
+                    + (r10 == 77 ? 512 : 0)
+                    + (r11 == 32 && counters3[1].Value == 2 ? 1024 : 0)
+                    + (r12 == 55 && evalDist == 2 && evalArr[0] == 999 ? 2048 : 0); // 4095
+            }
+
+            public static int TestFromEndArrayBoundsProbe(bool singleParam, bool nullArray, int distance)
+            {
+                int[] items = nullArray ? null! : new int[] { 10, 20 };
+                return singleParam ? IgnoreSingleInElement(in items[^distance]) : IgnoreInElement(in items[^distance], 1);
+            }
+
+            public static int TestIndirectRecursionByRef()
+            {
+                // Exact A -> B -> A
+                int r1 = IndirectA(7, 1);                                       // 7
+
+                // 3-way A -> B -> C -> A
+                int r2 = ThreeWayA(7, 1);                                       // 4207
+
+                // Indirect recursion with static field alias where B mutates s_aliasVal = 99 and calls A(42, 0)
+                s_aliasVal = 7;
+                int r3 = IndirectStaticAliasA(in s_aliasVal, 1);                // 429999
+                int s3 = s_aliasVal;
+
+                // Indirect recursion with static field alias where inner A(42, 0) mutates s_aliasVal = 88
+                s_aliasVal = 7;
+                int r4 = IndirectStaticMutateInInnerA(in s_aliasVal, 1);        // 4288
+                int s4 = s_aliasVal;
+
+                // Indirect recursion where B passes its own local in localB to A(in localB, 0)
+                int r5 = IndirectLocalCallerA(7, 1);                            // 424207
+
+                // Indirect recursion where B passes aliased (in localB, ref localB) while outer A has static alias
+                s_aliasVal = 13;
+                int dummy = 1;
+                int r6 = IndirectAliasedLocalA(in s_aliasVal, ref dummy, 1);    // 999913
+                int s6 = s_aliasVal;
+
+                // Indirect recursion through delegate (direct call -> B -> d(42, 0))
+                int r7 = DelegateIndirectA(7, 1);                               // 4207
+
+                // Indirect recursion starting from delegate (d(7, 1) -> B -> d(42, 0))
+                IndirectIntOp d1 = DelegateIndirectA;
+                int r8 = d1(7, 1);                                              // 4207
+
+                // Indirect recursion through delegate.Invoke (direct call -> B -> d.Invoke(42, 0))
+                int r9 = DelegateInvokeIndirectA(7, 1);                         // 4207
+
+                // Indirect recursion starting from delegate calling direct method (d(7, 1) -> B -> A(42, 0))
+                IndirectIntOp d2 = DelegateEntryToDirectA;
+                int r10 = d2(7, 1);                                             // 4207
+
+                // Generic cross-type recursion A<int> -> A<string>
+                int r11 = GenericCrossTypeA(7, 1);                              // 17
+
+                // Nested call in argument where inner binds instance field and outer passes local
+                int local = 12;
+                IntBox box = new IntBox { Value = 34 };
+                int r12 = NestedArgBindingCheck(in local, NestedArgBindingCheck(in box.Value, 5)); // 12 * 100 + 3405 = 4605
+
+                return (r1 == 7 ? 1 : 0)
+                    + (r2 == 4207 ? 2 : 0)
+                    + (r3 == 429999 && s3 == 99 ? 4 : 0)
+                    + (r4 == 4288 && s4 == 88 ? 8 : 0)
+                    + (r5 == 424207 ? 16 : 0)
+                    + (r6 == 999913 && s6 == 13 ? 32 : 0)
+                    + (r7 == 4207 ? 64 : 0)
+                    + (r8 == 4207 ? 128 : 0)
+                    + (r9 == 4207 ? 256 : 0)
+                    + (r10 == 4207 ? 512 : 0)
+                    + (r11 == 17 ? 1024 : 0)
+                    + (r12 == 4605 ? 2048 : 0);                                 // 4095
+            }
+        }
+        """;
+
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
@@ -850,6 +1195,35 @@ public class UnitTest_RefReadonlyParameters
         Assert.ThrowsExactly<TestException>(() => contract.TestArrayElementBoundsProbe(false, true));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void RefReadonlyFromEndAndIndirectRecursion_ExecuteCorrectly(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+
+        var context = TestHelper.CompileSingleContract(FromEndAndIndirectRecursionSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics.Select(d => d.ToString()))}");
+
+        var engine = new TestEngine(true);
+        engine.Fee = 200_00000000;
+        var contract = engine.Deploy<RefReadonlyRegressionContractProxy>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(4095), contract.TestFromEndArrayElementAliasing());
+        Assert.AreEqual(new BigInteger(4095), contract.TestIndirectRecursionByRef());
+
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(true, false, 0));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(false, false, 0));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(true, false, 5));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(false, false, 5));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(true, false, -1));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(false, false, -1));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(true, true, 1));
+        Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(false, true, 1));
+    }
+
     public abstract class RefReadonlyContractProxy(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
@@ -875,5 +1249,13 @@ public class UnitTest_RefReadonlyParameters
         [DisplayName("testArrayElementAliasing")] public abstract BigInteger? TestArrayElementAliasing();
         [DisplayName("testArrayElementBoundsProbe")] public abstract BigInteger? TestArrayElementBoundsProbe(bool singleParam, bool nullArray);
         [DisplayName("testRecursiveMixedByRef")] public abstract BigInteger? TestRecursiveMixedByRef();
+    }
+
+    public abstract class RefReadonlyRegressionContractProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("testFromEndArrayElementAliasing")] public abstract BigInteger? TestFromEndArrayElementAliasing();
+        [DisplayName("testFromEndArrayBoundsProbe")] public abstract BigInteger? TestFromEndArrayBoundsProbe(bool singleParam, bool nullArray, BigInteger distance);
+        [DisplayName("testIndirectRecursionByRef")] public abstract BigInteger? TestIndirectRecursionByRef();
     }
 }

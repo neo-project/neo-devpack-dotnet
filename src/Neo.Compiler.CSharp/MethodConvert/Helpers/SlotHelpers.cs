@@ -408,17 +408,20 @@ internal partial class MethodConvert
     /// and handles regular, params, and out arguments. It also takes into account system calls for
     /// special processing of out parameters.
     /// </remarks>
-    private void PrepareArgumentsForMethod(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention = CallingConvention.Cdecl)
+    private void ResetByRefInstanceBindings(IMethodSymbol symbol)
     {
         foreach (IParameterSymbol parameter in symbol.Parameters)
         {
             if (IsByRef(parameter.RefKind))
             {
                 AddInstruction(OpCode.PUSHNULL);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
             }
         }
+    }
 
+    private void PrepareArgumentsForMethod(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention = CallingConvention.Cdecl)
+    {
         // 1. Process named arguments
         var namedArguments = ProcessNamedArguments(model, arguments);
         var argumentMap = MapArgumentsToParameters(model, symbol, arguments);
@@ -432,6 +435,8 @@ internal partial class MethodConvert
             PrepareArgumentsPreservingEvaluationOrder(model, symbol, arguments, callingConvention);
             return;
         }
+
+        ResetByRefInstanceBindings(symbol);
 
         // 2. Determine parameter order based on calling convention
         var parameters = DetermineParameterOrder(symbol, callingConvention);
@@ -591,6 +596,8 @@ internal partial class MethodConvert
             slots[parameter] = slot;
         }
 
+        ResetByRefInstanceBindings(symbol);
+
         foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
         {
             if (byRefArguments.TryGetValue(parameter, out var emitByRefArgument))
@@ -674,6 +681,8 @@ internal partial class MethodConvert
             else
                 regularSlots[parameter] = slot;
         }
+
+        ResetByRefInstanceBindings(symbol);
 
         foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
         {

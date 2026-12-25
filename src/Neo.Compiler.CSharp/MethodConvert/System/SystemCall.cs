@@ -349,6 +349,9 @@ internal partial class MethodConvert
         //see ~/tests/Neo.Compiler.CSharp.TestContracts/Contract_Delegate.cs
         if (symbol.ContainingType.TypeKind == TypeKind.Delegate && symbol.Name == "Invoke")
         {
+            var savedByRefParameters = arguments is not null
+                ? SaveRecursiveByRefParameters(model, symbol, arguments)
+                : new List<(byte, byte)>();
             if (arguments is not null)
                 PrepareArgumentsForMethod(model, symbol, arguments, CallingConvention.Cdecl);
             if (instanceExpression is not null)
@@ -358,6 +361,12 @@ internal partial class MethodConvert
                 HandleInstanceOnStack(symbol, true, CallingConvention.Cdecl);
             Instruction callInstruction = CallA();
             _delegateCallSignatures[callInstruction] = (symbol.Parameters.Length, !symbol.ReturnsVoid);
+            if (savedByRefParameters.Count > 0)
+            {
+                EmitOutStaticFieldSync(symbol.Parameters);
+                GetCurrentOutStaticFieldSyncScope().Clear();
+                RestoreRecursiveByRefParameters(savedByRefParameters);
+            }
             return true;
         }
 

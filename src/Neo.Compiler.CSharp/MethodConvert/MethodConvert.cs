@@ -62,6 +62,7 @@ namespace Neo.Compiler
         private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
         internal sealed class RecursiveByRefCallInfo
         {
+            public IMethodSymbol? CalleeSymbol { get; set; }
             public HashSet<byte> ForwardedSlots { get; } = new();
             public HashSet<byte> NonForwardedSlots { get; } = new();
             public Dictionary<byte, byte> CallSiteAliases { get; } = new();
@@ -379,7 +380,7 @@ namespace Neo.Compiler
 
             foreach (RecursiveByRefCallInfo callInfo in _recursiveByRefCalls)
             {
-                RecursiveByRefCallInfo clonedInfo = new();
+                RecursiveByRefCallInfo clonedInfo = new() { CalleeSymbol = callInfo.CalleeSymbol };
                 clonedInfo.ForwardedSlots.UnionWith(callInfo.ForwardedSlots);
                 clonedInfo.NonForwardedSlots.UnionWith(callInfo.NonForwardedSlots);
                 foreach (var kv in callInfo.CallSiteAliases)
