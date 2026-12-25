@@ -18,7 +18,6 @@ using Neo.VM;
 using System;
 using System.ComponentModel;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Numerics;
 
@@ -88,7 +87,7 @@ namespace Neo.Compiler.CSharp.UnitTests
                 }
                 """;
 
-            var context = CompileSource(source);
+            var context = CompileSource(source, CompilationOptions.OptimizationType.Basic);
             var initSlot = GetInitSlotInstruction(context, static id =>
                 id.Contains("TempSlotContract.Probe", StringComparison.Ordinal));
 
@@ -447,29 +446,17 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual(new BigInteger(42), contract.Read());
         }
 
-        private static CompilationContext CompileSource(
-            string source,
-            CompilationOptions.OptimizationType optimize = CompilationOptions.OptimizationType.Basic)
+        private static CompilationContext CompileSource(string source, CompilationOptions.OptimizationType optimize)
         {
-            string tempPath = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");
-            File.WriteAllText(tempPath, source);
-
-            try
-            {
-                var engine = new CompilationEngine(new CompilationOptions
-                {
-                    Debug = CompilationOptions.DebugType.Extended,
-                    Optimize = optimize
-                });
-                var context = engine.CompileSources(tempPath).Single();
-                Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
-                return context;
-            }
-            finally
-            {
-                if (File.Exists(tempPath))
-                    File.Delete(tempPath);
-            }
+            var options = TestHelper.CreateDefaultOptions();
+            options.Debug = CompilationOptions.DebugType.Extended;
+            options.Optimize = optimize;
+            // The reference build must keep every temporary, including when NeoIR is enabled externally.
+            if (optimize == CompilationOptions.OptimizationType.None)
+                options.UseNeoIr = false;
+            var context = TestHelper.CompileSingleContract(source, options);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            return context;
         }
 
         private static Neo.VM.Instruction GetInitSlotInstruction(CompilationContext context, Func<string, bool> matchesMethod)

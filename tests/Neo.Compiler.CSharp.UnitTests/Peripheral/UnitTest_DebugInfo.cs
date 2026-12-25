@@ -61,10 +61,14 @@ namespace Neo.Compiler.CSharp.UnitTests.Peripheral
         }
 
         [TestMethod]
-        public void Test_OptimizedDebugInfoHash()
+        [DataRow(false)]
+        [DataRow(true)]
+        public void Test_OptimizedDebugInfoHash(bool useNeoIr)
         {
             var options = TestHelper.CreateDefaultOptions();
             options.Debug = CompilationOptions.DebugType.Extended;
+            // Capture the original hash before either optimizer can rewrite the script.
+            options.UseNeoIr = false;
             var context = TestHelper.CompileSingleContract("""
                 using Neo.SmartContract.Framework;
 
@@ -76,6 +80,8 @@ namespace Neo.Compiler.CSharp.UnitTests.Peripheral
             Assert.IsTrue(context.Success, string.Join(System.Environment.NewLine, context.Diagnostics));
 
             var unoptimizedHash = context.CreateExecutable().Script.AsMemory().Span.ToScriptHash().ToString();
+            if (useNeoIr)
+                context.OptimizeIr();
             var (nef, _, debugInfo) = context.CreateResults();
             var optimizedHash = nef.Script.AsMemory().Span.ToScriptHash().ToString();
 

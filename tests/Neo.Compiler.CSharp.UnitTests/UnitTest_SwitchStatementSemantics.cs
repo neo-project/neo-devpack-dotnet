@@ -2,6 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler;
 using Neo.Compiler.CSharp.UnitTests.Syntax;
+using Neo.VM;
 using System;
 using System.IO;
 using System.Linq;
@@ -30,7 +31,9 @@ public class Contract : SmartContract
     }
 }";
 
-        var context = TestHelper.CompileSingleContract(source);
+        var options = TestHelper.CreateDefaultOptions();
+        options.UseNeoIr = false;
+        var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
 
         var methodBlock = ExtractMethodBlock(context.CreateAssembly(), "Contract.Main(int)");
@@ -43,6 +46,19 @@ public class Contract : SmartContract
         Assert.IsTrue(stlocIndex >= 0, "Expected switch method to store governing expression in local slot.");
         Assert.IsTrue(stlocIndex + 1 < instructionLines.Length, "Expected instructions after the switch value storage.");
         StringAssert.Contains(instructionLines[stlocIndex + 1], "LDLOC 0", "Switch should begin case evaluation before emitting default fallback jump.");
+
+        // NeoIR can remove the temporary. Check both the case and the default on the VM.
+        context.OptimizeIr();
+        var nef = context.CreateExecutable();
+        var entry = context.CreateManifest().Abi.GetMethod("main", 1)!.Offset;
+        foreach (int value in new[] { 0, 1, 2 })
+        {
+            using var engine = new ExecutionEngine();
+            engine.LoadScript(nef.Script, initialPosition: entry);
+            engine.Push(value);
+            Assert.AreEqual(VMState.HALT, engine.Execute());
+            Assert.AreEqual(value == 1 ? 1 : 99, (int)engine.ResultStack.Peek().GetInteger());
+        }
     }
 
     private static string ExtractMethodBlock(string assembly, string methodSignature)

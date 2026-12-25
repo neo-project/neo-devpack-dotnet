@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
 using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 
 namespace Neo.Compiler.CSharp.UnitTests
 {
@@ -59,6 +60,14 @@ namespace Neo.Compiler.CSharp.UnitTests
                 assembly,
                 "Neo.Compiler.CSharp.TestContracts.Contract_Initializer.anonymousObjectCreation()"
             );
+            if (context.LastIrOptimizationReport is { CallsInlined: > 0 })
+            {
+                // Inlined getters read the member directly before calling Log.
+                StringAssert.Matches(anonymousObjectCreation, new Regex(@"PUSH 1\n\w+: PICKITEM\n\w+: SYSCALL System\.Runtime\.Log"));
+                StringAssert.Matches(anonymousObjectCreation, new Regex(@"PUSH 0\n\w+: PICKITEM\n\w+: SYSCALL System\.Runtime\.Log"));
+                return;
+            }
+
             var messageGetter = ExtractMethodBlock(
                 assembly,
                 "<anonymous type: int Amount, string Message>.Message.get"
