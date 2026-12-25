@@ -262,6 +262,16 @@ public class UnitTest_CrossTypeCapture
         [
             ("", "Func<int, int> next = Run;", "next(n - 1)"),
             ("private static int Apply(Func<int, int> f, int x) => f(x);", "Apply(v => v, n);", "Apply(Run, n - 1)"),
+            ("""
+                private static int Identity(int x) => x;
+                private static int Apply(Func<int, int> f, int x) => f(x);
+                private static Func<int, int>[] Next = { Run };
+                """, "Apply(Identity, n);", "Apply(Next[0], n - 1)"),
+            ("""
+                private static int Identity(int x) => x;
+                private static int Apply(Func<int, int> f, int x) => f(x);
+                private static int Forward(int x) => Apply(Run, x);
+                """, "Apply(Identity, n);", "Apply(Forward, n - 1)"),
             ("private static void Set(out Func<int, int> f) => f = Run;", "Func<int, int> next = v => v; Set(out next);", "next(n - 1)"),
             ("private static void Set(ref Func<int, int> f) => f = Run;", "Func<int, int> next = v => v; Set(ref next);", "next(n - 1)"),
             ("private static Func<int, int> Next = v => v; private static void Set(out Func<int, int> f) => f = Run;", "Set(out Next);", "Next(n - 1)"),
@@ -524,7 +534,38 @@ public class UnitTest_CrossTypeCapture
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
-    public void UnrelatedDelegateArgumentsDoNotReportRecursion(CompilationOptions.OptimizationType optimization)
+    public void SecondHelperCallWithCastDelegateReportsCapture(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                private static int Identity(int x) => x;
+                private static int Apply(Func<int, int> f, int x) => f(x);
+                private static int Step(int x) => Run(x, (Func<int, int>)Step);
+
+                private static int Run(int n, object cbObj)
+                {
+                    Func<int> current = () => n;
+                    if (n == 0) return current();
+                    int a = Apply(Identity, 0);
+                    int b = Apply((Func<int, int>)cbObj, n - 1);
+                    return a + b + current();
+                }
+
+                public static int Entry(int n) => Run(n, (Func<int, int>)Step);
+            }
+            """;
+        AssertReportsCapture(source, optimization);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnrelatedAndUnusedDelegateArgumentsDoNotReportRecursion(CompilationOptions.OptimizationType optimization)
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -534,12 +575,13 @@ public class UnitTest_CrossTypeCapture
             {
                 private static int Identity(int n) => n;
                 private static int Apply(Func<int, int> f, int n) => f(n);
+                private static int Ignore(Func<int, int> f, int n) => n;
                 public static int Other(int n) => Apply(Run, n);
 
                 public static int Run(int n)
                 {
                     Func<int> read = () => n;
-                    return Apply(Identity, n) + read();
+                    return Apply(Identity, Ignore(Run, n)) + read();
                 }
             }
             """;

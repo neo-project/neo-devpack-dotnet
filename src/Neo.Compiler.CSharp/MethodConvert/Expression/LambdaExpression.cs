@@ -92,7 +92,7 @@ internal partial class MethodConvert
             SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol.OriginalDefinition, Symbol.OriginalDefinition)))
             return;
 
-        if (new RecursiveCallAnalysis(model.Compilation, Symbol).CanCallMethod(Symbol))
+        if (new RecursiveCallAnalysis(model.Compilation, Symbol).IsRecursive())
             throw new CompilationException(expression, DiagnosticId.CrossActivationCapture,
                 "A lambda capturing local variables is not supported in a recursive method. Pass the values explicitly instead.");
 
@@ -271,10 +271,27 @@ internal partial class MethodConvert
         private readonly HashSet<IMethodSymbol> _visitedMethods = new(SymbolEqualityComparer.Default);
         private readonly HashSet<(SyntaxTree, int, int, bool)> _visitedDelegates = new();
         private readonly HashSet<SyntaxNode> _reachedCalls = new();
+        private readonly HashSet<SyntaxNode> _deferredCalls = new();
         // All captured lambdas in the same immutable compilation share the source index.
         private static readonly ConditionalWeakTable<Compilation, Dictionary<ISymbol, List<SyntaxNode?>>> DelegateSources = new();
 
-        public bool CanCallMethod(IMethodSymbol current)
+        public bool IsRecursive()
+        {
+            // A later call to an already visited helper can supply a new delegate.
+            // Keep reached calls across passes and retry only if a skipped argument became reachable.
+            do
+            {
+                _visitedMethods.Clear();
+                _visitedDelegates.Clear();
+                _deferredCalls.Clear();
+                if (CanCallMethod(target))
+                    return true;
+            }
+            while (_deferredCalls.Overlaps(_reachedCalls));
+            return false;
+        }
+
+        private bool CanCallMethod(IMethodSymbol current)
         {
             if (!_visitedMethods.Add(current.OriginalDefinition))
                 return false;
@@ -348,6 +365,11 @@ internal partial class MethodConvert
                         return true;
                     break;
                 case IArgumentOperation { Value.Type.TypeKind: TypeKind.Delegate, Parameter.RefKind: RefKind.None } argument:
+                    // For source helpers, follow the parameter where it is invoked.
+                    // Passing a callback to a helper that ignores it does not execute it.
+                    if (argument.Parameter.ContainingSymbol is IMethodSymbol
+                        { IsExtern: false, IsAbstract: false, DeclaringSyntaxReferences.Length: > 0 })
+                        break;
                     if (CanInvokeDelegate(argument.Value, unknownIsRecursive: false))
                         return true;
                     break;
@@ -487,7 +509,10 @@ internal partial class MethodConvert
             {
                 if (hasReachedCall && source?.Parent is ArgumentSyntax { Parent: BaseArgumentListSyntax { Parent: { } call } } &&
                     !_reachedCalls.Contains(call))
+                {
+                    _deferredCalls.Add(call);
                     continue;
+                }
                 if (source is ArgumentSyntax argument &&
                     compilation.GetSemanticModel(argument.SyntaxTree).GetOperation(argument) is IArgumentOperation { Parameter: { } parameter })
                 {
