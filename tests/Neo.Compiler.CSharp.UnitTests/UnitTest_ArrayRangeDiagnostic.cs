@@ -70,4 +70,30 @@ public class UnitTest_ArrayRangeDiagnostic
             "Range access is not supported for 'Sliceable'. Use ranges only with one-dimensional array or string receivers.",
             diagnostic.GetMessage());
     }
+
+    [TestMethod]
+    public void ParenthesizedUnsupportedRangeReceiver_ShouldReportNC2010()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Slice()
+                {
+                    ReadOnlySpan<byte> values = "abcd"u8;
+                    return values[(1..^1)].Length;
+                }
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        var diagnostic = context.Diagnostics.Single(item => item.Id == "NC2010");
+
+        Assert.IsFalse(context.Success);
+        Assert.AreEqual(
+            "Range access is not supported for 'System.ReadOnlySpan<byte>'. Use ranges only with one-dimensional array or string receivers.",
+            diagnostic.GetMessage());
+    }
 }

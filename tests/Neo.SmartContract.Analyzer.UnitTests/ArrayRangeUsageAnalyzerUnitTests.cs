@@ -34,8 +34,10 @@ public class ArrayRangeUsageAnalyzerUnitTests
                    class Test
                    {
                        ReadOnlySpan<byte> SliceSpan(ReadOnlySpan<byte> values) => values[{|#0:1..^1|}];
+                       ReadOnlySpan<byte> SliceParenthesizedSpan(ReadOnlySpan<byte> values) => values[({|#3:1..^1|})];
                        Sliceable SliceCustom(Sliceable values) => values[{|#1:1..^1|}];
                        Sliceable? SliceConditional(Sliceable? values) => values?[{|#2:1..^1|}];
+                       Sliceable? SliceConditionalParenthesized(Sliceable? values) => values?[({|#4:1..^1|})];
                    }
                    """;
 
@@ -48,8 +50,20 @@ public class ArrayRangeUsageAnalyzerUnitTests
         var expectedConditional = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
             .WithLocation(2)
             .WithArguments("Sliceable");
+        var expectedParenthesizedSpan = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
+            .WithLocation(3)
+            .WithArguments("System.ReadOnlySpan<byte>");
+        var expectedConditionalParenthesized = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
+            .WithLocation(4)
+            .WithArguments("Sliceable");
 
-        await VerifyCS.VerifyAnalyzerAsync(test, expectedSpan, expectedCustom, expectedConditional);
+        await VerifyCS.VerifyAnalyzerAsync(
+            test,
+            expectedSpan,
+            expectedParenthesizedSpan,
+            expectedCustom,
+            expectedConditional,
+            expectedConditionalParenthesized);
     }
 
     [TestMethod]
@@ -67,6 +81,9 @@ public class ArrayRangeUsageAnalyzerUnitTests
                        Point[] SliceStructs(Point[] values) => values[1..];
                        int[][] SliceJagged(int[][] values) => values[..];
                        int[]? SliceConditional(int[]? values) => values?[1..^1];
+                       int[] SliceParenthesizedInts(int[] values) => values[(1..^1)];
+                       string SliceParenthesizedString(string value) => value[(1..^1)];
+                       int[]? SliceConditionalParenthesized(int[]? values) => values?[(1..^1)];
                    }
                    """;
 

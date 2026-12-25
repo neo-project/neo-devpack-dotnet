@@ -47,7 +47,7 @@ public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
     {
         if (context.Node is not ElementAccessExpressionSyntax elementAccess ||
             elementAccess.ArgumentList.Arguments.Count != 1 ||
-            elementAccess.ArgumentList.Arguments[0].Expression is not RangeExpressionSyntax range)
+            UnwrapParentheses(elementAccess.ArgumentList.Arguments[0].Expression) is not RangeExpressionSyntax range)
         {
             return;
         }
@@ -67,7 +67,7 @@ public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
     {
         if (context.Node is not ElementBindingExpressionSyntax elementBinding ||
             elementBinding.ArgumentList.Arguments.Count != 1 ||
-            elementBinding.ArgumentList.Arguments[0].Expression is not RangeExpressionSyntax range ||
+            UnwrapParentheses(elementBinding.ArgumentList.Arguments[0].Expression) is not RangeExpressionSyntax range ||
             elementBinding.Parent is not ConditionalAccessExpressionSyntax conditionalAccess)
         {
             return;
@@ -104,5 +104,12 @@ public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
             Rule,
             range.GetLocation(),
             receiverType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+    }
+
+    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        return expression;
     }
 }

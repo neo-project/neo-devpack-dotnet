@@ -330,6 +330,26 @@ public class UnitTest_ArrayRange
                 return slice[0] * 100 + slice[1];
             }
 
+            [DisplayName("parenthesizedIntRange")]
+            public static int ParenthesizedIntRange(int[] values) => values[(1..3)][0] * 100 + values[((1..3))][1];
+
+            [DisplayName("parenthesizedByteRange")]
+            public static byte[] ParenthesizedByteRange(byte[] values) => values[(1..^1)];
+
+            [DisplayName("parenthesizedStringRange")]
+            public static string ParenthesizedStringRange(string value) => value[(1..^1)];
+
+            [DisplayName("parenthesizedConstantStringRange")]
+            public static string ParenthesizedConstantStringRange() => "abcdef"[(1..4)];
+
+            [DisplayName("parenthesizedConditionalRange")]
+            public static int ParenthesizedConditionalRange(bool isNull)
+            {
+                int[]? values = isNull ? null : new[] { 10, 20, 30, 40 };
+                int[]? slice = values?[(1..3)];
+                return slice is null ? -1 : slice[0] * 100 + slice[1];
+            }
+
             private static int[] GetReceiver()
             {
                 Runtime.Log("receiver");
@@ -417,6 +437,14 @@ public class UnitTest_ArrayRange
         Assert.AreEqual(new BigInteger(336078), contract.JaggedArraySlice(), optimization.ToString());
         Assert.AreEqual(new BigInteger(20232), contract.GenericArraySlice(), optimization.ToString());
         Assert.AreEqual(new BigInteger(2030), contract.NestedRangeInEndpoint(), optimization.ToString());
+
+        // Parenthesized ranges
+        Assert.AreEqual(new BigInteger(2030), contract.ParenthesizedIntRange(ints), optimization.ToString());
+        CollectionAssert.AreEqual(new byte[] { 2, 3 }, contract.ParenthesizedByteRange(new byte[] { 1, 2, 3, 4 }), optimization.ToString());
+        Assert.AreEqual("bcd", contract.ParenthesizedStringRange("abcde"), optimization.ToString());
+        Assert.AreEqual("bcd", contract.ParenthesizedConstantStringRange(), optimization.ToString());
+        Assert.AreEqual(new BigInteger(-1), contract.ParenthesizedConditionalRange(true), optimization.ToString());
+        Assert.AreEqual(new BigInteger(2030), contract.ParenthesizedConditionalRange(false), optimization.ToString());
 
         // Conditional/switch endpoints
         Assert.AreEqual(new BigInteger(321), contract.ConditionalAndSwitchEndpoints(true, 0), optimization.ToString());
@@ -608,5 +636,20 @@ public class UnitTest_ArrayRange
 
         [DisplayName("nestedRangeInEndpoint")]
         public abstract BigInteger? NestedRangeInEndpoint();
+
+        [DisplayName("parenthesizedIntRange")]
+        public abstract BigInteger? ParenthesizedIntRange(object[] values);
+
+        [DisplayName("parenthesizedByteRange")]
+        public abstract byte[]? ParenthesizedByteRange(byte[] values);
+
+        [DisplayName("parenthesizedStringRange")]
+        public abstract string? ParenthesizedStringRange(string value);
+
+        [DisplayName("parenthesizedConstantStringRange")]
+        public abstract string? ParenthesizedConstantStringRange();
+
+        [DisplayName("parenthesizedConditionalRange")]
+        public abstract BigInteger? ParenthesizedConditionalRange(bool isNull);
     }
 }

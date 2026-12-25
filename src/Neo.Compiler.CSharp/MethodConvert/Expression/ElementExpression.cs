@@ -80,7 +80,7 @@ internal partial class MethodConvert
             {
                 if (expression.ArgumentList.Arguments.Count != 1)
                     throw new CompilationException(expression.ArgumentList, DiagnosticId.MultidimensionalArray, $"Unsupported array rank: {expression.ArgumentList.Arguments}");
-                if (expression.ArgumentList.Arguments[0].Expression is RangeExpressionSyntax constantRange &&
+                if (UnwrapParentheses(expression.ArgumentList.Arguments[0].Expression) is RangeExpressionSyntax constantRange &&
                     TryEmitConstantStringRange(model, expression.Expression, constantRange))
                     return;
                 ConvertExpression(model, expression.Expression);
@@ -172,7 +172,7 @@ internal partial class MethodConvert
     /// </remarks>
     private void ConvertIndexOrRange(SemanticModel model, ITypeSymbol type, ExpressionSyntax indexOrRange)
     {
-        if (indexOrRange is RangeExpressionSyntax range)
+        if (UnwrapParentheses(indexOrRange) is RangeExpressionSyntax range)
         {
             bool isByteArray = type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte };
             bool isString = type.SpecialType == SpecialType.System_String;
