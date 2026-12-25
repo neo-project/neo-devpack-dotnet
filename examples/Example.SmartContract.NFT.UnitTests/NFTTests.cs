@@ -28,7 +28,7 @@ namespace Example.SmartContract.NFT.UnitTests
             var tokenId = Encoding.UTF8.GetBytes("7772");
             var originalOwner = Contract.OwnerOf(tokenId);
 
-            Assert.ThrowsException<TestException>(() => Contract.Claim(7772));
+            Assert.ThrowsExactly<TestException>(() => Contract.Claim(7772));
             Assert.AreEqual(originalOwner, Contract.OwnerOf(tokenId));
             Assert.IsNotNull(Contract.Properties(tokenId));
         }

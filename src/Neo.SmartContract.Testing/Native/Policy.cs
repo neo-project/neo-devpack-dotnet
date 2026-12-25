@@ -11,6 +11,7 @@
 
 using Neo.SmartContract.Iterators;
 using Neo.SmartContract.Native;
+using System;
 using System.ComponentModel;
 using System.Numerics;
 
@@ -82,8 +83,9 @@ public abstract class Policy(SmartContractInitialize initialize) : SmartContract
     public abstract IIterator GetBlockedAccounts();
 
     /// <summary>
-    /// Safe method
+    /// Returns an empty iterator from Faun until Iara.
     /// </summary>
+    [Obsolete("The contract fee whitelist was removed. This method is unavailable from Iara.")]
     [DisplayName("getWhitelistFeeContracts")]
     public abstract IIterator GetWhitelistFeeContracts();
 
@@ -128,14 +130,16 @@ public abstract class Policy(SmartContractInitialize initialize) : SmartContract
     public abstract bool? RecoverFund(UInt160 account, UInt160 token);
 
     /// <summary>
-    /// Unsafe method
+    /// The historical setter faults before Iara and is unavailable from Iara.
     /// </summary>
+    [Obsolete("The contract fee whitelist was removed. This method is unavailable from Iara.")]
     [DisplayName("setWhitelistFeeContract")]
     public abstract void SetWhitelistFeeContract(UInt160 contractHash, string method, int argCount, long fixedFee);
 
     /// <summary>
-    /// Unsafe method
+    /// The historical removal method faults before Iara and is unavailable from Iara.
     /// </summary>
+    [Obsolete("The contract fee whitelist was removed. This method is unavailable from Iara.")]
     [DisplayName("removeWhitelistFeeContract")]
     public abstract void RemoveWhitelistFeeContract(UInt160 contractHash, string method, int argCount);
 

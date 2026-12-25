@@ -18,6 +18,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Reflection;
 using scfx::Neo.SmartContract.Framework.Attributes;
+using FrameworkPolicy = scfx::Neo.SmartContract.Framework.Native.Policy;
 
 namespace Neo.SmartContract.Framework.UnitTests.Services
 {
@@ -56,6 +57,20 @@ namespace Neo.SmartContract.Framework.UnitTests.Services
                         ?? (method.IsSpecialName && method.Name.StartsWith("set_") ? "set" + member.Name[4..]
                         : char.ToLowerInvariant(member.Name[0]) + member.Name[1..]);
                     int parameters = method.GetParameters().Length;
+
+                    if (type == typeof(FrameworkPolicy) && method.Name == nameof(FrameworkPolicy.GetWhitelistFeeContracts))
+                    {
+                        // This entry is still needed when targeting networks that have not activated Iara.
+                        Assert.IsTrue(method.IsDefined(typeof(System.ObsoleteAttribute)));
+                        Assert.IsNull(abi.GetMethod(name, parameters));
+                        foreach (var fork in new[] { Hardfork.HF_Echidna, Hardfork.HF_Faun, Hardfork.HF_Huyao, Hardfork.HF_Iara })
+                        {
+                            var state = native.GetContractState((_, _, hf, _) => hf <= fork, ProtocolSettings.Default, null!, uint.MaxValue);
+                            bool expected = fork >= Hardfork.HF_Faun && fork < Hardfork.HF_Iara;
+                            Assert.AreEqual(expected, state.Manifest.Abi.GetMethod(name, parameters) is not null, fork.ToString());
+                        }
+                        continue;
+                    }
 
                     if (abi.GetMethod(name, parameters) is null)
                         missing.Add($"{type.Name}.{method.Name} -> {name}/{parameters}");

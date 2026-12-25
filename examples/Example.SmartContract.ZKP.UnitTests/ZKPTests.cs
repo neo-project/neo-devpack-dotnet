@@ -11,7 +11,7 @@ public class ZKPTests : TestBase<SampleZKP>
     [TestMethod]
     public void VeifyRejectsIncorrectPublicInputCount()
     {
-        Assert.ThrowsException<TestException>(() =>
+        Assert.ThrowsExactly<TestException>(() =>
             Contract.Veify([], [], [], []));
     }
 }

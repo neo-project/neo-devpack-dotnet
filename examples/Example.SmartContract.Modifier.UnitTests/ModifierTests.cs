@@ -13,6 +13,6 @@ public class ModifierTests : TestBase<SampleModifier>
     {
         Engine.ClearTransactionSigners();
 
-        Assert.ThrowsException<TestException>(() => Contract.Test());
+        Assert.ThrowsExactly<TestException>(() => Contract.Test());
     }
 }

@@ -76,9 +76,10 @@ namespace Neo.SmartContract.Framework.Native
 
         /// <summary>
         /// Returns an iterator over whitelisted fee contracts.
-        /// Available since HF_Faun.
+        /// Available from HF_Faun until HF_Iara activates.
         /// CallFlags requirement: CallFlags.ReadStates.
         /// </summary>
+        [System.Obsolete("Policy.GetWhitelistFeeContracts is unavailable starting at HF_Iara.")]
         public static extern Iterator GetWhitelistFeeContracts();
 
         /// <summary>
