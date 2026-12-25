@@ -15,6 +15,7 @@ using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 
 namespace Neo.Compiler;
@@ -25,7 +26,9 @@ internal partial class MethodConvert
         bool IsSpread,
         bool SupportsMemcpy,
         byte ConstantValue,
-        byte? Slot);
+        byte? Slot,
+        ITypeSymbol? SpreadElementType = null,
+        IMethodSymbol? ElementConversion = null);
 
     /// <summary>
     /// Converts a collection expression to the appropriate NeoVM instructions.
@@ -92,7 +95,7 @@ internal partial class MethodConvert
     {
         var values = GetConstantValues(model, expression);
 
-        if (values.Any(p => !p.HasValue))
+        if (values.Any(p => !p.HasValue || p.Value is null))
         {
             ConvertNonConstantByteArray(model, expression, values.Length);
         }
@@ -111,7 +114,14 @@ internal partial class MethodConvert
     private static Optional<object?>[] GetConstantValues(SemanticModel model, CollectionExpressionSyntax expression)
     {
         return expression.Elements
-            .Select(p => model.GetConstantValue(((ExpressionElementSyntax)p).Expression))
+            .Select(p =>
+            {
+                ExpressionSyntax elementExpression = ((ExpressionElementSyntax)p).Expression;
+                SemanticModel elementModel = model.GetModelForNode(elementExpression);
+                return elementModel.GetConversion(elementExpression).IsUserDefined
+                    ? default
+                    : elementModel.GetConstantValue(elementExpression);
+            })
             .ToArray();
     }
 
@@ -154,6 +164,15 @@ internal partial class MethodConvert
     private void ConvertByteArrayWithSpreads(SemanticModel model, CollectionExpressionSyntax expression)
     {
         var items = new EvaluatedByteCollectionItem[expression.Elements.Count];
+        bool[] hasLaterSideEffects = new bool[expression.Elements.Count];
+        bool seenSideEffect = false;
+        for (int i = expression.Elements.Count - 1; i >= 0; i--)
+        {
+            hasLaterSideEffects[i] = seenSideEffect;
+            if (!seenSideEffect && ElementMayHaveSideEffects(model, expression.Elements[i]))
+                seenSideEffect = true;
+        }
+
         int scalarCount = 0;
 
         for (int i = 0; i < expression.Elements.Count; i++)
@@ -161,21 +180,50 @@ internal partial class MethodConvert
             CollectionElementSyntax element = expression.Elements[i];
             if (element is SpreadElementSyntax spreadElement)
             {
-                ValidateSpreadOperand(model, spreadElement, out bool requiresNullCheck, out bool supportsMemcpy);
+                ITypeSymbol spreadElementType = ValidateSpreadOperand(model, spreadElement, out bool requiresNullCheck, out bool supportsMemcpy);
+                IMethodSymbol? conversionMethod = GetSpreadElementConversionMethod(model, spreadElement);
+                if (conversionMethod is not null)
+                    supportsMemcpy = false;
+
                 ConvertExpression(model, spreadElement.Expression);
                 if (requiresNullCheck)
                     EmitSpreadNullCheck();
 
+                bool hasLaterElements = i < expression.Elements.Count - 1;
+                bool shouldSnapshot = hasLaterElements
+                    && (hasLaterSideEffects[i] || conversionMethod is not null)
+                    && !spreadElement.Expression.IsKind(SyntaxKind.Utf8StringLiteralExpression);
+
                 byte slot = AddAnonymousVariable();
-                AccessSlot(OpCode.STLOC, slot);
-                items[i] = new EvaluatedByteCollectionItem(true, supportsMemcpy, 0, slot);
+                if (shouldSnapshot)
+                {
+                    if (supportsMemcpy)
+                    {
+                        EmitByteBufferSnapshot(slot);
+                    }
+                    else
+                    {
+                        EmitByteSpreadSnapshotWithLoop(model, slot, spreadElementType, conversionMethod);
+                        supportsMemcpy = true;
+                        conversionMethod = null;
+                    }
+                }
+                else
+                {
+                    AccessSlot(OpCode.STLOC, slot);
+                }
+
+                items[i] = new EvaluatedByteCollectionItem(true, supportsMemcpy, 0, slot, spreadElementType, conversionMethod);
             }
             else
             {
                 ExpressionSyntax scalarExpression = ((ExpressionElementSyntax)element).Expression;
                 scalarCount++;
-                Optional<object?> constant = model.GetConstantValue(scalarExpression);
-                if (constant.HasValue)
+                SemanticModel scalarModel = model.GetModelForNode(scalarExpression);
+                Optional<object?> constant = scalarModel.GetConversion(scalarExpression).IsUserDefined
+                    ? default
+                    : scalarModel.GetConstantValue(scalarExpression);
+                if (constant.HasValue && constant.Value is not null)
                 {
                     byte constantByte = (byte)System.Convert.ChangeType(constant.Value, typeof(byte))!;
                     items[i] = new EvaluatedByteCollectionItem(false, false, constantByte, null);
@@ -265,7 +313,15 @@ internal partial class MethodConvert
             {
                 loopLengthSlot ??= AddAnonymousVariable();
                 loopIndexSlot ??= AddAnonymousVariable();
-                EmitByteArraySpreadCopyLoop(resultSlot, offsetSlot, item.Slot!.Value, loopLengthSlot.Value, loopIndexSlot.Value);
+                EmitByteArraySpreadCopyLoop(
+                    model,
+                    resultSlot,
+                    offsetSlot,
+                    item.Slot!.Value,
+                    loopLengthSlot.Value,
+                    loopIndexSlot.Value,
+                    item.SpreadElementType,
+                    item.ElementConversion);
             }
         }
 
@@ -284,12 +340,78 @@ internal partial class MethodConvert
         }
     }
 
+    private void EmitByteBufferSnapshot(byte targetSlot)
+    {
+        AccessSlot(OpCode.STLOC, targetSlot);
+        AccessSlot(OpCode.LDLOC, targetSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.NEWBUFFER);
+        AddInstruction(OpCode.DUP);
+        Push(0);
+        AccessSlot(OpCode.LDLOC, targetSlot);
+        Push(0);
+        AccessSlot(OpCode.LDLOC, targetSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.MEMCPY);
+        AccessSlot(OpCode.STLOC, targetSlot);
+    }
+
+    private void EmitByteSpreadSnapshotWithLoop(
+        SemanticModel model,
+        byte targetSlot,
+        ITypeSymbol spreadElementType,
+        IMethodSymbol? conversionMethod)
+    {
+        byte srcSlot = AddAnonymousVariable();
+        byte lengthSlot = AddAnonymousVariable();
+        byte indexSlot = AddAnonymousVariable();
+
+        AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.STLOC, srcSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.STLOC, lengthSlot);
+        AddInstruction(OpCode.NEWBUFFER);
+        AccessSlot(OpCode.STLOC, targetSlot);
+
+        Push(0);
+        AccessSlot(OpCode.STLOC, indexSlot);
+
+        JumpTarget loopBody = new();
+        JumpTarget loopCondition = new();
+        Jump(OpCode.JMP_L, loopCondition);
+
+        loopBody.Instruction = AccessSlot(OpCode.LDLOC, targetSlot);
+        AccessSlot(OpCode.LDLOC, indexSlot);
+        AccessSlot(OpCode.LDLOC, srcSlot);
+        AccessSlot(OpCode.LDLOC, indexSlot);
+        AddInstruction(OpCode.PICKITEM);
+        if (conversionMethod is not null)
+            EmitSpreadElementConversion(model, spreadElementType, conversionMethod);
+        AddInstruction(OpCode.SETITEM);
+
+        AccessSlot(OpCode.LDLOC, indexSlot);
+        AddInstruction(OpCode.INC);
+        AccessSlot(OpCode.STLOC, indexSlot);
+
+        loopCondition.Instruction = AccessSlot(OpCode.LDLOC, indexSlot);
+        AccessSlot(OpCode.LDLOC, lengthSlot);
+        Jump(OpCode.JMPLT_L, loopBody);
+
+        RemoveAnonymousVariable(indexSlot);
+        RemoveAnonymousVariable(lengthSlot);
+        RemoveAnonymousVariable(srcSlot);
+    }
+
     private void EmitByteArraySpreadCopyLoop(
+        SemanticModel model,
         byte resultSlot,
         byte offsetSlot,
         byte spreadSlot,
         byte lengthSlot,
-        byte indexSlot)
+        byte indexSlot,
+        ITypeSymbol? spreadElementType,
+        IMethodSymbol? conversionMethod)
     {
         AccessSlot(OpCode.LDLOC, spreadSlot);
         AddInstruction(OpCode.SIZE);
@@ -306,6 +428,8 @@ internal partial class MethodConvert
         AccessSlot(OpCode.LDLOC, spreadSlot);
         AccessSlot(OpCode.LDLOC, indexSlot);
         AddInstruction(OpCode.PICKITEM);
+        if (conversionMethod is not null)
+            EmitSpreadElementConversion(model, spreadElementType!, conversionMethod);
         AddInstruction(OpCode.SETITEM);
 
         AccessSlot(OpCode.LDLOC, offsetSlot);
@@ -360,6 +484,7 @@ internal partial class MethodConvert
             if (element is SpreadElementSyntax spreadElement)
             {
                 ITypeSymbol spreadElementType = ValidateSpreadOperand(model, spreadElement, out bool requiresNullCheck, out _);
+                IMethodSymbol? conversionMethod = GetSpreadElementConversionMethod(model, spreadElement);
                 ConvertExpression(model, spreadElement.Expression);
                 if (requiresNullCheck)
                     EmitSpreadNullCheck();
@@ -379,7 +504,15 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.LDLOC, spreadSlot);
                 AccessSlot(OpCode.LDLOC, indexSlot);
                 AddInstruction(OpCode.PICKITEM);
-                EmitStructCopyForType(spreadElementType);
+                if (conversionMethod is not null)
+                {
+                    EmitSpreadElementConversion(model, spreadElementType, conversionMethod);
+                    EmitConvertedSpreadStructCopy(model, spreadElementType, conversionMethod);
+                }
+                else
+                {
+                    EmitStructCopyForType(spreadElementType);
+                }
                 AddInstruction(OpCode.APPEND);
 
                 AccessSlot(OpCode.LDLOC, indexSlot);
@@ -461,6 +594,94 @@ internal partial class MethodConvert
         Push("Null reference");
         AddInstruction(OpCode.THROW);
         notNullTarget.Instruction = AddInstruction(OpCode.NOP);
+    }
+
+    private static bool ElementMayHaveSideEffects(SemanticModel model, CollectionElementSyntax element)
+    {
+        if (element is SpreadElementSyntax spreadElement)
+        {
+            return ExpressionMayMutateState(model, spreadElement.Expression)
+                || GetSpreadElementConversionMethod(model, spreadElement) is not null;
+        }
+
+        return ExpressionMayMutateState(model, ((ExpressionElementSyntax)element).Expression);
+    }
+
+    private static bool ExpressionMayMutateState(SemanticModel model, ExpressionSyntax expression)
+    {
+        SemanticModel exprModel = model.GetModelForNode(expression);
+        if (HasObservableEvaluationOrder(exprModel, expression))
+            return true;
+
+        foreach (CastExpressionSyntax cast in expression.DescendantNodesAndSelf(
+            descendIntoChildren: static node => node is not LambdaExpressionSyntax and not AnonymousMethodExpressionSyntax)
+            .OfType<CastExpressionSyntax>())
+        {
+            if (exprModel.GetSymbolInfo(cast).Symbol is IMethodSymbol method
+                && !IsNoOpConversion(method)
+                && IsDeclaredByCurrentCompilation(exprModel, method))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static IMethodSymbol? GetSpreadElementConversionMethod(SemanticModel model, SpreadElementSyntax spreadElement)
+    {
+        SemanticModel spreadModel = model.GetModelForNode(spreadElement);
+        if (spreadModel.GetOperation(spreadElement) is not ISpreadOperation spreadOperation)
+            return null;
+
+        CommonConversion conversion = spreadOperation.ElementConversion;
+        if (!conversion.IsUserDefined || conversion.MethodSymbol is not IMethodSymbol method)
+            return null;
+
+        if (IsNoOpConversion(method) || !IsDeclaredByCurrentCompilation(spreadModel, method))
+            return null;
+
+        return method;
+    }
+
+    private void EmitSpreadElementConversion(
+        SemanticModel model,
+        ITypeSymbol spreadElementType,
+        IMethodSymbol conversionMethod)
+    {
+        ITypeSymbol parameterType = ResolveTypeParameters(model, conversionMethod.Parameters[0].Type);
+
+        void EmitConversion()
+        {
+            ITypeSymbol valueType = GetNonNullableValueType(parameterType);
+            if (valueType.IsStructArray())
+                EmitLiftedUnaryOperation(parameterType, () => CopyStructValue(valueType));
+            EmitCall(_context.ConvertMethod(model, conversionMethod));
+        }
+
+        if (IsNullableValueType(spreadElementType) && !IsNullableValueType(parameterType))
+            EmitLiftedUnaryOperation(spreadElementType, EmitConversion);
+        else
+            EmitConversion();
+    }
+
+    private void EmitConvertedSpreadStructCopy(
+        SemanticModel model,
+        ITypeSymbol spreadElementType,
+        IMethodSymbol conversionMethod)
+    {
+        ITypeSymbol parameterType = ResolveTypeParameters(model, conversionMethod.Parameters[0].Type);
+        ITypeSymbol returnType = ResolveTypeParameters(model, conversionMethod.ReturnType);
+        ITypeSymbol underlying = GetNonNullableValueType(returnType);
+        if (!underlying.IsStructArray())
+            return;
+
+        bool isLiftedResult = IsNullableValueType(returnType)
+            || (IsNullableValueType(spreadElementType) && !IsNullableValueType(parameterType));
+        if (isLiftedResult)
+            EmitLiftedUnaryOperation(IsNullableValueType(returnType) ? returnType : spreadElementType, () => CopyStructValue(underlying));
+        else
+            CopyStructValue(underlying);
     }
 
     private void EmitStructCopyForType(ITypeSymbol type)

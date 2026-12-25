@@ -126,6 +126,15 @@ namespace Neo.Compiler
             && namedType.ContainingNamespace.ToDisplayString() == "System"
             && namedType.TypeArguments[0].SpecialType == SpecialType.System_Byte;
 
+        internal static bool IsSpanOfByte(this ITypeSymbol? type) =>
+            type is INamedTypeSymbol { Name: "Span", Arity: 1 } namedType
+            && namedType.ContainingNamespace.ToDisplayString() == "System"
+            && namedType.TypeArguments[0].SpecialType == SpecialType.System_Byte;
+
+        internal static bool IsSpanType(this ITypeSymbol? type) =>
+            type is INamedTypeSymbol { Name: "Span" or "ReadOnlySpan", Arity: 1 } namedType
+            && namedType.ContainingNamespace.ToDisplayString() == "System";
+
         public static bool IsFrameworkType(this ITypeSymbol type, string name, int arity)
         {
             return type is INamedTypeSymbol namedType

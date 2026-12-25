@@ -890,7 +890,7 @@ internal partial class MethodConvert
 
     private void PushParameterDefaultValue(IParameterSymbol parameter)
     {
-        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsReadOnlySpanOfByte())
+        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsSpanType())
             PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);

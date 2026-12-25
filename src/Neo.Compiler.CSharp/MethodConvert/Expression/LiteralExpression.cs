@@ -153,9 +153,9 @@ internal partial class MethodConvert
                     // An enum's default value is its underlying zero, not a struct.
                     AddInstruction(OpCode.PUSH0);
                 }
-                else if (type.IsReadOnlySpanOfByte())
+                else if (type.IsSpanType())
                 {
-                    Push(Array.Empty<byte>());
+                    PushDefault(type);
                 }
                 else if (type.IsValueType)
                 {

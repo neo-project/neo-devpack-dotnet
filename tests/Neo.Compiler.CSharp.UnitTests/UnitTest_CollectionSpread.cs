@@ -43,6 +43,55 @@ public class UnitTest_CollectionSpread
                 public Point Start;
             }
 
+            public struct MyByte
+            {
+                public byte V;
+                public static implicit operator byte(MyByte x) => (byte)(x.V + 10);
+            }
+
+            public struct MyInt
+            {
+                public int V;
+                public static implicit operator int(MyInt x) => x.V + 10;
+            }
+
+            public class MyNullableByte
+            {
+                public byte V;
+                public static implicit operator byte(MyNullableByte? x) => x is null ? (byte)42 : (byte)(x.V + 1);
+            }
+
+            public struct TracingByte
+            {
+                public byte V;
+                public static implicit operator byte(TracingByte x)
+                {
+                    _trace = _trace * 10 + x.V;
+                    return x.V;
+                }
+            }
+
+            private static byte MutateByteArray(byte[] a)
+            {
+                a[0] = 0xFF;
+                return 3;
+            }
+
+            private static byte MutateByteList(List<byte> list)
+            {
+                list[0] = 0xFF;
+                list.Add(0xEE);
+                return 3;
+            }
+
+            private static byte MutateMyBytes(MyByte[] src)
+            {
+                src[0].V = 99;
+                return 7;
+            }
+
+            private static int OptionalIntSpanLength(ReadOnlySpan<int> span = default) => span.Length;
+
             private static T[] GenericMerge<T>(T[] a, T[] b) => [..a, ..b];
 
             private static int SpanRoundTripHelper(int[] a)
@@ -295,6 +344,103 @@ public class UnitTest_CollectionSpread
             [Safe]
             [DisplayName("safeSpread")]
             public static byte[] SafeSpread(byte[] a, byte[] b) => [0xAA, ..a, ..b];
+
+            [DisplayName("byteMutationAfterSpread")]
+            public static byte[] ByteMutationAfterSpread()
+            {
+                byte[] a = [1, 2];
+                return [..a, MutateByteArray(a)];
+            }
+
+            [DisplayName("byteMutationBetweenSpreads")]
+            public static byte[] ByteMutationBetweenSpreads()
+            {
+                byte[] a = [1, 2];
+                return [..a, MutateByteArray(a), ..a];
+            }
+
+            [DisplayName("byteListMutationAfterSpread")]
+            public static byte[] ByteListMutationAfterSpread()
+            {
+                List<byte> list = [1, 2];
+                return [..list, MutateByteList(list)];
+            }
+
+            [DisplayName("byteSpanMutationAfterSpread")]
+            public static byte[] ByteSpanMutationAfterSpread()
+            {
+                byte[] a = [1, 2];
+                Span<byte> s = a;
+                byte[] r1 = [..s, MutateByteArray(a)];
+
+                byte[] b = [4, 5];
+                ReadOnlySpan<byte> ros = b;
+                byte[] r2 = [..ros, MutateByteArray(b)];
+
+                return [..r1, ..r2];
+            }
+
+            [DisplayName("byteImplicitConversionSpread")]
+            public static byte[] ByteImplicitConversionSpread()
+            {
+                MyByte[] src = [new MyByte { V = 5 }, new MyByte { V = 6 }];
+                byte[] onlySpread = [..src];
+                byte[] scalarAndSpread = [new MyByte { V = 1 }, ..src, (MyNullableByte?)null];
+                byte[] scalarOnly = [new MyByte { V = 2 }, (MyNullableByte?)null];
+                byte[] mutatedAfterSpread = [..src, MutateMyBytes(src)];
+
+                _trace = 0;
+                TracingByte[] tracing = [new TracingByte { V = 1 }, new TracingByte { V = 2 }];
+                byte[] traceBytes = [..tracing, (byte)_trace];
+
+                return [..onlySpread, ..scalarAndSpread, ..scalarOnly, ..mutatedAfterSpread, ..traceBytes];
+            }
+
+            [DisplayName("intAndListImplicitConversionSpread")]
+            public static int[] IntAndListImplicitConversionSpread()
+            {
+                MyInt[] src = [new MyInt { V = 5 }, new MyInt { V = 7 }];
+                int[] arr = [..src, new MyInt { V = 1 }];
+                List<int> list = [..src, 99];
+                MyInt?[] nullableSrc = [new MyInt { V = 3 }, null];
+                int?[] nullableDst = [..nullableSrc];
+                return [..arr, ..list, nullableDst[0]!.Value, nullableDst[1] is null ? 1 : 0];
+            }
+
+            [DisplayName("defaultSpans")]
+            public static int[] DefaultSpans()
+            {
+                ReadOnlySpan<byte> rosByte = default;
+                Span<byte> spanByte = default;
+                ReadOnlySpan<int> rosInt = default;
+                Span<int> spanInt = default;
+
+                byte[] b1 = [..default(ReadOnlySpan<byte>)];
+                byte[] b2 = [..default(Span<byte>)];
+                byte[] b3 = [0x01, ..default(ReadOnlySpan<byte>), ..default(Span<byte>), 0x02];
+                int[] i1 = [..default(ReadOnlySpan<int>)];
+                int[] i2 = [..default(Span<int>)];
+                int[] i3 = [10, ..default(ReadOnlySpan<int>), ..default(Span<int>), 20];
+
+                return [
+                    default(ReadOnlySpan<byte>).Length,
+                    default(Span<byte>).Length,
+                    default(ReadOnlySpan<int>).Length,
+                    default(Span<int>).Length,
+                    rosByte.IsEmpty && spanByte.IsEmpty && rosInt.IsEmpty && spanInt.IsEmpty ? 1 : 0,
+                    OptionalIntSpanLength(),
+                    b1.Length,
+                    b2.Length,
+                    b3.Length,
+                    b3[0],
+                    b3[1],
+                    i1.Length,
+                    i2.Length,
+                    i3.Length,
+                    i3[0],
+                    i3[1]
+                ];
+            }
         }
         """;
 
@@ -320,7 +466,7 @@ public class UnitTest_CollectionSpread
 
         var account = UInt160.Parse("0x0102030405060708090a0b0c0d0e0f1011121314");
         byte[] tokenId = [0xDE, 0xAD];
-        byte[] expectedKey = [0x55, ..account.GetSpan().ToArray(), ..tokenId];
+        byte[] expectedKey = [0x55, .. account.GetSpan().ToArray(), .. tokenId];
         CollectionAssert.AreEqual(expectedKey, contract.ByteStorageKey(0x55, account, tokenId));
 
         CollectionAssert.AreEqual(new byte[] { 0x05 }, contract.ByteEmptySpreads());
@@ -366,6 +512,25 @@ public class UnitTest_CollectionSpread
             new BigInteger[] { 1, 2, 3, 4, 5, 0, 7, 99, 8, 100 },
             contract.NestedAndJagged([7], [8])!.Cast<BigInteger>().ToArray());
         CollectionAssert.AreEqual(new byte[] { 0xAA, 0x01, 0x02 }, contract.SafeSpread([0x01], [0x02]));
+
+        // Mutation-after-spread snapshot semantics for byte[], List<byte>, Span<byte>, ReadOnlySpan<byte>
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, contract.ByteMutationAfterSpread());
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3, 255, 2 }, contract.ByteMutationBetweenSpreads());
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, contract.ByteListMutationAfterSpread());
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3, 4, 5, 3 }, contract.ByteSpanMutationAfterSpread());
+
+        // User-defined implicit element conversions in spread and scalar positions
+        CollectionAssert.AreEqual(
+            new byte[] { 15, 16, 11, 15, 16, 42, 12, 42, 15, 16, 7, 1, 2, 12 },
+            contract.ByteImplicitConversionSpread());
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 15, 17, 11, 15, 17, 99, 13, 1 },
+            contract.IntAndListImplicitConversionSpread()!.Cast<BigInteger>().ToArray());
+
+        // Default Span<T> / ReadOnlySpan<T> standalone and spread
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2, 0, 0, 2, 10, 20 },
+            contract.DefaultSpans()!.Cast<BigInteger>().ToArray());
     }
 
     [TestMethod]
@@ -499,5 +664,26 @@ public class UnitTest_CollectionSpread
 
         [DisplayName("safeSpread")]
         public abstract byte[]? SafeSpread(byte[] a, byte[] b);
+
+        [DisplayName("byteMutationAfterSpread")]
+        public abstract byte[]? ByteMutationAfterSpread();
+
+        [DisplayName("byteMutationBetweenSpreads")]
+        public abstract byte[]? ByteMutationBetweenSpreads();
+
+        [DisplayName("byteListMutationAfterSpread")]
+        public abstract byte[]? ByteListMutationAfterSpread();
+
+        [DisplayName("byteSpanMutationAfterSpread")]
+        public abstract byte[]? ByteSpanMutationAfterSpread();
+
+        [DisplayName("byteImplicitConversionSpread")]
+        public abstract byte[]? ByteImplicitConversionSpread();
+
+        [DisplayName("intAndListImplicitConversionSpread")]
+        public abstract IList<object>? IntAndListImplicitConversionSpread();
+
+        [DisplayName("defaultSpans")]
+        public abstract IList<object>? DefaultSpans();
     }
 }
