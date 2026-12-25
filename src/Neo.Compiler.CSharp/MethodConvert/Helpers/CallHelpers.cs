@@ -581,11 +581,18 @@ internal partial class MethodConvert
         switch (symbol)
         {
             case ILocalSymbol local:
-                if (TryGetRefBinding(local, out RefBinding localRefBinding) &&
-                    localRefBinding.Kind == RefBindingKind.BoxedStaticField)
+                if (TryGetRefBinding(local, out RefBinding localRefBinding))
                 {
-                    ProcessByRefField(model, parameter, localRefBinding.StaticFieldSymbol!, isRef, instanceExpression: null, identifierName, captureOnly);
-                    break;
+                    switch (localRefBinding.Kind)
+                    {
+                        case RefBindingKind.BoxedStaticField:
+                        case RefBindingKind.StaticField when localRefBinding.StaticFieldSymbol is not null:
+                            ProcessByRefField(model, parameter, localRefBinding.StaticFieldSymbol!, isRef, instanceExpression: null, identifierName, captureOnly);
+                            return;
+                        case RefBindingKind.Parameter:
+                            ProcessByRefParameter(parameter, localRefBinding.ParameterSymbol!, isRef, captureOnly);
+                            return;
+                    }
                 }
                 if (captureOnly)
                 {
@@ -601,25 +608,7 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 break;
             case IParameterSymbol param:
-                if (captureOnly)
-                {
-                    ProcessOutSymbol(parameter, param);
-                    return;
-                }
-                if (isRef)
-                {
-                    LdArgSlot(param);
-                }
-                else
-                    PushDefault(param.Type);
-                ProcessOutSymbol(parameter, param);
-                if (_byRefInstanceBindingSlots.TryGetValue(param, out byte bindingSlot))
-                {
-                    AccessSlot(OpCode.LDLOC, bindingSlot);
-                    AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
-                }
-                AddInstruction(OpCode.DUP);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                ProcessByRefParameter(parameter, param, isRef, captureOnly);
                 break;
             case IFieldSymbol field:
                 ProcessByRefField(model, parameter, field, isRef, instanceExpression: null, identifierName, captureOnly);
@@ -640,6 +629,27 @@ internal partial class MethodConvert
             default:
                 throw CompilationException.UnsupportedSyntax(identifierName, $"Unsupported identifier '{identifierName.Identifier.ValueText}' in out parameter. Use a variable name or discard ('_').");
         }
+    }
+
+    private void ProcessByRefParameter(IParameterSymbol parameter, IParameterSymbol param, bool isRef, bool captureOnly)
+    {
+        if (captureOnly)
+        {
+            ProcessOutSymbol(parameter, param);
+            return;
+        }
+        if (isRef)
+            LdArgSlot(param);
+        else
+            PushDefault(param.Type);
+        ProcessOutSymbol(parameter, param);
+        if (_byRefInstanceBindingSlots.TryGetValue(param, out byte bindingSlot))
+        {
+            AccessSlot(OpCode.LDLOC, bindingSlot);
+            AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        }
+        AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
     }
 
     private void ProcessByRefMemberAccess(SemanticModel model, IParameterSymbol parameter, MemberAccessExpressionSyntax memberAccess, bool isRef, bool captureOnly)

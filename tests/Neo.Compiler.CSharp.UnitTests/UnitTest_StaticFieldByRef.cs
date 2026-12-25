@@ -658,6 +658,146 @@ public class UnitTest_StaticFieldByRef
         }
         """;
 
+    private const string ConstructorAndRefLocalForwardSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate int Callback(ref int value);
+
+        public class Worker
+        {
+            public Worker(ref int value)
+            {
+                Callback d = CtorAndRefLocalForwardContract.Write;
+                CtorAndRefLocalForwardContract.Seen = d(ref value);
+            }
+
+            public Worker(ref int value, Callback callback)
+            {
+                CtorAndRefLocalForwardContract.Seen = callback(ref value);
+            }
+        }
+
+        public class DerivedWorker : Worker
+        {
+            public DerivedWorker(ref int value, Callback callback) : base(ref value, callback)
+            {
+            }
+
+            public DerivedWorker(ref int value, Callback callback, int ignored) : this(ref value, callback)
+            {
+                _ = ignored;
+            }
+        }
+
+        public class CtorAndRefLocalForwardContract : SmartContract
+        {
+            private static int X;
+            private static int XImplicit;
+            private static int XBaseCtor;
+            private static int XThisCtor;
+            private static int Y;
+            private static int Z;
+            private static int W;
+            private static int DirectX;
+            public static int Seen;
+
+            public static int Write(ref int value) { X = 55; return value; }
+            private static int WriteImplicit(ref int value) { XImplicit = 55; return value; }
+            private static int WriteBaseCtor(ref int value) { XBaseCtor = 55; return value; }
+            private static int WriteThisCtor(ref int value) { XThisCtor = 55; return value; }
+            private static int WriteY(ref int value) { Y = 55; return value; }
+            private static int WriteZ(ref int value) { Z = 55; return value; }
+            private static int WriteW(ref int value) { W = 55; return value; }
+            private static int WriteDirectX(ref int value) { DirectX = 55; return value; }
+
+            private static int ForwardThroughRefLocal(ref int arg)
+            {
+                ref int temp = ref arg;
+                Callback d = WriteY;
+                return d(ref temp);
+            }
+
+            private static int ForwardThroughChainedRefLocal(ref int arg)
+            {
+                ref int first = ref arg;
+                ref int second = ref first;
+                Callback d = WriteZ;
+                return d(ref second);
+            }
+
+            public static int ForwardViaConstructor()
+            {
+                X = 1;
+                Seen = 0;
+                var obj = new Worker(ref X);
+                _ = obj;
+                return Seen;
+            }
+
+            public static int ForwardViaImplicitConstructor()
+            {
+                XImplicit = 1;
+                Seen = 0;
+                Worker obj = new(ref XImplicit, WriteImplicit);
+                _ = obj;
+                return Seen;
+            }
+
+            public static int ForwardViaBaseConstructorInitializer()
+            {
+                XBaseCtor = 1;
+                Seen = 0;
+                var obj = new DerivedWorker(ref XBaseCtor, WriteBaseCtor);
+                _ = obj;
+                return Seen;
+            }
+
+            public static int ForwardViaThisConstructorInitializer()
+            {
+                XThisCtor = 1;
+                Seen = 0;
+                var obj = new DerivedWorker(ref XThisCtor, WriteThisCtor, 0);
+                _ = obj;
+                return Seen;
+            }
+
+            public static int ForwardParamViaRefLocal()
+            {
+                Y = 1;
+                return ForwardThroughRefLocal(ref Y);
+            }
+
+            public static int ForwardParamViaChainedRefLocal()
+            {
+                Z = 1;
+                return ForwardThroughChainedRefLocal(ref Z);
+            }
+
+            public static int ForwardViaRefLocalToDirectStaticField()
+            {
+                DirectX = 1;
+                ref int temp = ref DirectX;
+                return WriteDirectX(ref temp);
+            }
+
+            public static int ForwardViaOutRefLocalParam()
+            {
+                W = 1;
+                return ForwardOutThroughRefLocal(ref W);
+            }
+
+            private static int WriteOutW(out int value) { W = 55; value = 55; return W; }
+            private delegate int OutCallback(out int value);
+
+            private static int ForwardOutThroughRefLocal(ref int arg)
+            {
+                ref int temp = ref arg;
+                OutCallback d = WriteOutW;
+                return d(out temp);
+            }
+        }
+        """;
+
     private const string VirtualRecursiveAndForwardSource = """
         using Neo.SmartContract.Framework;
 
@@ -996,6 +1136,28 @@ public class UnitTest_StaticFieldByRef
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConstructorAndRefLocalDelegateForwarding(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(ConstructorAndRefLocalForwardSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<CtorAndRefLocalForwardTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardViaConstructor());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardViaImplicitConstructor());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardViaBaseConstructorInitializer());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardViaThisConstructorInitializer());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardParamViaRefLocal());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardParamViaChainedRefLocal());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardViaRefLocalToDirectStaticField());
+        Assert.AreEqual(new BigInteger(55), contract.ForwardViaOutRefLocalParam());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void VirtualRecursiveAndHelperDelegateForwarding(CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
@@ -1106,6 +1268,19 @@ public class UnitTest_StaticFieldByRef
         : SmartContract.Testing.SmartContract(initialize)
     {
         [DisplayName("getObserved")] public abstract BigInteger? GetObserved();
+    }
+
+    public abstract class CtorAndRefLocalForwardTestContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("forwardViaConstructor")] public abstract BigInteger? ForwardViaConstructor();
+        [DisplayName("forwardViaImplicitConstructor")] public abstract BigInteger? ForwardViaImplicitConstructor();
+        [DisplayName("forwardViaBaseConstructorInitializer")] public abstract BigInteger? ForwardViaBaseConstructorInitializer();
+        [DisplayName("forwardViaThisConstructorInitializer")] public abstract BigInteger? ForwardViaThisConstructorInitializer();
+        [DisplayName("forwardParamViaRefLocal")] public abstract BigInteger? ForwardParamViaRefLocal();
+        [DisplayName("forwardParamViaChainedRefLocal")] public abstract BigInteger? ForwardParamViaChainedRefLocal();
+        [DisplayName("forwardViaRefLocalToDirectStaticField")] public abstract BigInteger? ForwardViaRefLocalToDirectStaticField();
+        [DisplayName("forwardViaOutRefLocalParam")] public abstract BigInteger? ForwardViaOutRefLocalParam();
     }
 
     public abstract class VirtualRecursiveAndForwardTestContract(SmartContractInitialize initialize)

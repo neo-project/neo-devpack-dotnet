@@ -93,8 +93,8 @@ internal partial class MethodConvert
         public static RefBinding FromParameter(IParameterSymbol parameter)
             => new RefBinding(RefBindingKind.Parameter, parameter: parameter);
 
-        public static RefBinding StaticField(byte fieldIndex)
-            => new RefBinding(RefBindingKind.StaticField, staticFieldIndex: fieldIndex);
+        public static RefBinding StaticField(byte fieldIndex, IFieldSymbol? field = null)
+            => new RefBinding(RefBindingKind.StaticField, staticFieldIndex: fieldIndex, staticFieldSymbol: field);
 
         public static RefBinding BoxedStaticField(IFieldSymbol field, byte fieldIndex)
             => new RefBinding(RefBindingKind.BoxedStaticField, staticFieldIndex: fieldIndex, staticFieldSymbol: field);
@@ -286,7 +286,7 @@ internal partial class MethodConvert
             byte index = _context.AddStaticField(field);
             return _context.IsBoxedStaticField(field)
                 ? RefBinding.BoxedStaticField(field, index)
-                : RefBinding.StaticField(index);
+                : RefBinding.StaticField(index, field);
         }
 
         // Instance fields require the receiver to stay live for the lifetime of the ref binding.
@@ -329,7 +329,7 @@ internal partial class MethodConvert
         {
             RefBindingKind.LocalSlot => RefBinding.Local(binding.LocalSlot),
             RefBindingKind.Parameter => RefBinding.FromParameter(binding.ParameterSymbol!),
-            RefBindingKind.StaticField => RefBinding.StaticField(binding.StaticFieldIndex),
+            RefBindingKind.StaticField => RefBinding.StaticField(binding.StaticFieldIndex, binding.StaticFieldSymbol),
             RefBindingKind.BoxedStaticField => RefBinding.BoxedStaticField(binding.StaticFieldSymbol!, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => CloneInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => CloneArrayElementBinding(binding),

@@ -1086,6 +1086,12 @@ namespace Neo.Compiler
                         case InvocationExpressionSyntax invocation:
                             ScanInvocationByRefArguments(model, invocation, Enqueue, AddSource);
                             break;
+                        case BaseObjectCreationExpressionSyntax { ArgumentList: not null } objectCreation:
+                            ScanByRefArguments(model, model.GetSymbolInfo(objectCreation).Symbol as IMethodSymbol, isDelegate: false, objectCreation.ArgumentList, Enqueue, AddSource);
+                            break;
+                        case ConstructorInitializerSyntax constructorInitializer:
+                            ScanByRefArguments(model, model.GetSymbolInfo(constructorInitializer).Symbol as IMethodSymbol, isDelegate: false, constructorInitializer.ArgumentList, Enqueue, AddSource);
+                            break;
                         case VariableDeclaratorSyntax { Initializer.Value: RefExpressionSyntax refInit } declarator:
                             AddSource(model.GetDeclaredSymbol(declarator), ResolveRefTargetSymbol(model, refInit));
                             break;
@@ -1141,8 +1147,19 @@ namespace Neo.Compiler
                 ? null
                 : model.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
 
+            ScanByRefArguments(model, targetMethod, isDelegate, invocation.ArgumentList, enqueue, addSource);
+        }
+
+        private static void ScanByRefArguments(
+            SemanticModel model,
+            IMethodSymbol? targetMethod,
+            bool isDelegate,
+            ArgumentListSyntax argumentList,
+            Action<ISymbol?> enqueue,
+            Action<ISymbol?, ISymbol?> addSource)
+        {
             int positionalIndex = 0;
-            foreach (ArgumentSyntax argument in invocation.ArgumentList.Arguments)
+            foreach (ArgumentSyntax argument in argumentList.Arguments)
             {
                 IParameterSymbol? parameter = null;
                 if (targetMethod is not null)
