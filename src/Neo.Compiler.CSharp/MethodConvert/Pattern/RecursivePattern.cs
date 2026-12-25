@@ -11,6 +11,7 @@
 
 extern alias scfx;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -122,73 +123,140 @@ internal partial class MethodConvert
             : (inputType is not null ? GetNonNullableValueType(inputType) : null);
 
         bool hasVariableDesignation = pattern.Designation is SingleVariableDesignationSyntax;
+        SubpatternPrefixNode prefixRoot = BuildSubpatternPrefixTrie(model, propertyClause.Subpatterns);
+        List<byte> cachedPrefixSlots = [];
 
-        for (int subIndex = 0; subIndex < propertyClause.Subpatterns.Count; subIndex++)
+        try
         {
-            SubpatternSyntax subpattern = propertyClause.Subpatterns[subIndex];
-            bool isLast = subIndex == propertyClause.Subpatterns.Count - 1;
-            ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
-            if (memberExpression is null)
+            for (int subIndex = 0; subIndex < propertyClause.Subpatterns.Count; subIndex++)
             {
-                throw CompilationException.UnsupportedSyntax(subpattern, "Recursive property patterns must specify a property or field name. Use syntax like '{ PropertyName: pattern }' or '{ Inner.PropertyName: pattern }'.");
-            }
-
-            List<ExpressionSyntax> memberChain = FlattenSubpatternMemberChain(subpattern, memberExpression);
-            ITypeSymbol? currentReceiverType = rootReceiverType;
-
-            AccessSlot(OpCode.LDLOC, localIndex);
-            for (int i = 0; i < memberChain.Count; i++)
-            {
-                ITypeSymbol memberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
-                if (i < memberChain.Count - 1)
+                SubpatternSyntax subpattern = propertyClause.Subpatterns[subIndex];
+                bool isLast = subIndex == propertyClause.Subpatterns.Count - 1;
+                ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
+                if (memberExpression is null)
                 {
-                    if (CanPatternTypeBeNull(memberType))
+                    throw CompilationException.UnsupportedSyntax(subpattern, "Recursive property patterns must specify a property or field name. Use syntax like '{ PropertyName: pattern }' or '{ Inner.PropertyName: pattern }'.");
+                }
+
+                List<ExpressionSyntax> memberChain = FlattenSubpatternMemberChain(subpattern, memberExpression);
+                SubpatternPrefixNode?[] prefixNodes = new SubpatternPrefixNode?[memberChain.Count];
+                SubpatternPrefixNode? walk = prefixRoot;
+                SubpatternPrefixNode? cachedNode = null;
+                int startIndex = 0;
+
+                for (int i = 0; i < memberChain.Count; i++)
+                {
+                    ISymbol? memberSymbol = model.GetSymbolInfo(memberChain[i]).Symbol;
+                    if (walk is not null && memberSymbol is not null && walk.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? nextNode))
                     {
-                        JumpTarget notNull = new();
-                        AddInstruction(OpCode.DUP);
-                        AddInstruction(OpCode.ISNULL);
-                        Jump(OpCode.JMPIFNOT_L, notNull);
-                        AddInstruction(OpCode.DROP);
-                        JumpToNoMatch(OpCode.JMP_L);
-                        notNull.Instruction = AddInstruction(OpCode.NOP);
+                        prefixNodes[i] = nextNode;
+                        walk = nextNode;
+                        if (nextNode.Slot.HasValue)
+                        {
+                            cachedNode = nextNode;
+                            startIndex = i + 1;
+                        }
+                    }
+                    else
+                    {
+                        walk = null;
+                    }
+                }
+
+                ITypeSymbol? currentReceiverType = rootReceiverType;
+                if (cachedNode is not null)
+                {
+                    AccessSlot(OpCode.LDLOC, cachedNode.Slot!.Value);
+                    if (startIndex < memberChain.Count)
+                    {
+                        if (!cachedNode.NullChecked && CanPatternTypeBeNull(cachedNode.MemberType))
+                        {
+                            EmitSubpatternIntermediateNullCheck(JumpToNoMatch);
+                            cachedNode.NullChecked = true;
+                        }
+                        currentReceiverType = GetNonNullableValueType(cachedNode.MemberType!);
+                    }
+                }
+                else
+                {
+                    AccessSlot(OpCode.LDLOC, localIndex);
+                }
+
+                bool cachedLeafDiscarded = false;
+                for (int i = startIndex; i < memberChain.Count; i++)
+                {
+                    ITypeSymbol memberType = EmitRecursiveSubpatternMemberAccess(model, subpattern, memberChain[i], currentReceiverType);
+                    bool isIntermediate = i < memberChain.Count - 1;
+                    bool nullChecked = false;
+                    if (isIntermediate)
+                    {
+                        if (CanPatternTypeBeNull(memberType))
+                            EmitSubpatternIntermediateNullCheck(JumpToNoMatch);
+                        nullChecked = true;
                     }
 
-                    currentReceiverType = GetNonNullableValueType(memberType);
+                    if (prefixNodes[i] is { Slot: null } node && node.ShouldCache())
+                    {
+                        byte cacheSlot = AddAnonymousVariable();
+                        cachedPrefixSlots.Add(cacheSlot);
+                        if (!isIntermediate && subpattern.Pattern is DiscardPatternSyntax)
+                        {
+                            AccessSlot(OpCode.STLOC, cacheSlot);
+                            cachedLeafDiscarded = true;
+                        }
+                        else
+                        {
+                            AddInstruction(OpCode.DUP);
+                            AccessSlot(OpCode.STLOC, cacheSlot);
+                        }
+                        node.Slot = cacheSlot;
+                        node.MemberType = memberType;
+                        node.NullChecked = nullChecked;
+                    }
+
+                    if (isIntermediate)
+                        currentReceiverType = GetNonNullableValueType(memberType);
                 }
-            }
 
-            if (subpattern.Pattern is DiscardPatternSyntax)
-            {
-                AddInstruction(OpCode.DROP);
-                continue;
-            }
-
-            if (subpattern.Pattern is ConstantPatternSyntax constantPattern)
-            {
-                ConvertExpression(model, constantPattern.Expression);
-                AddInstruction(OpCode.EQUAL);
-            }
-            else
-            {
-                byte memberSlot = AddAnonymousVariable();
-                AccessSlot(OpCode.STLOC, memberSlot);
-                ConvertPattern(model, subpattern.Pattern, memberSlot);
-                RemoveAnonymousVariable(memberSlot);
-            }
-
-            if (isLast && !hasVariableDesignation)
-            {
-                if (hasNoMatchBranch)
+                if (subpattern.Pattern is DiscardPatternSyntax)
                 {
-                    Jump(OpCode.JMP_L, endPattern);
-                    noMatch.Instruction = AddInstruction(OpCode.NOP);
-                    Push(false);
-                    endPattern.Instruction = AddInstruction(OpCode.NOP);
+                    if (!cachedLeafDiscarded)
+                        AddInstruction(OpCode.DROP);
+                    continue;
                 }
-                return;
-            }
 
-            JumpToNoMatch(OpCode.JMPIFNOT_L);
+                if (subpattern.Pattern is ConstantPatternSyntax constantPattern)
+                {
+                    ConvertExpression(model, constantPattern.Expression);
+                    AddInstruction(OpCode.EQUAL);
+                }
+                else
+                {
+                    byte memberSlot = AddAnonymousVariable();
+                    AccessSlot(OpCode.STLOC, memberSlot);
+                    ConvertPattern(model, subpattern.Pattern, memberSlot);
+                    RemoveAnonymousVariable(memberSlot);
+                }
+
+                if (isLast && !hasVariableDesignation)
+                {
+                    if (hasNoMatchBranch)
+                    {
+                        Jump(OpCode.JMP_L, endPattern);
+                        noMatch.Instruction = AddInstruction(OpCode.NOP);
+                        Push(false);
+                        endPattern.Instruction = AddInstruction(OpCode.NOP);
+                    }
+                    return;
+                }
+
+                JumpToNoMatch(OpCode.JMPIFNOT_L);
+            }
+        }
+        finally
+        {
+            for (int i = cachedPrefixSlots.Count - 1; i >= 0; i--)
+                RemoveAnonymousVariable(cachedPrefixSlots[i]);
         }
 
         if (pattern.Designation is SingleVariableDesignationSyntax variable)
@@ -210,9 +278,77 @@ internal partial class MethodConvert
         }
     }
 
+    private sealed class SubpatternPrefixNode
+    {
+        public Dictionary<ISymbol, SubpatternPrefixNode> Children { get; } = new(SymbolEqualityComparer.Default);
+        public int UseCount;
+        public byte? Slot;
+        public ITypeSymbol? MemberType;
+        public bool NullChecked;
+
+        public bool ShouldCache()
+        {
+            if (UseCount < 2)
+                return false;
+            return Children.Count != 1 || Children.Values.First().UseCount < UseCount;
+        }
+    }
+
+    private static SubpatternPrefixNode BuildSubpatternPrefixTrie(
+        SemanticModel model,
+        SeparatedSyntaxList<SubpatternSyntax> subpatterns)
+    {
+        SubpatternPrefixNode root = new();
+        if (subpatterns.Count < 2)
+            return root;
+
+        foreach (SubpatternSyntax subpattern in subpatterns)
+        {
+            ExpressionSyntax? memberExpression = subpattern.ExpressionColon?.Expression ?? subpattern.NameColon?.Name;
+            if (memberExpression is null || !TryFlattenSubpatternMemberChain(memberExpression, out List<ExpressionSyntax> chain))
+                continue;
+
+            SubpatternPrefixNode current = root;
+            for (int i = 0; i < chain.Count; i++)
+            {
+                ISymbol? memberSymbol = model.GetSymbolInfo(chain[i]).Symbol;
+                if (memberSymbol is not (IPropertySymbol or IFieldSymbol))
+                    break;
+
+                if (!current.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? child))
+                {
+                    child = new SubpatternPrefixNode();
+                    current.Children[memberSymbol] = child;
+                }
+                child.UseCount++;
+                current = child;
+            }
+        }
+
+        return root;
+    }
+
+    private void EmitSubpatternIntermediateNullCheck(System.Action<OpCode> jumpToNoMatch)
+    {
+        JumpTarget notNull = new();
+        AddInstruction(OpCode.DUP);
+        AddInstruction(OpCode.ISNULL);
+        Jump(OpCode.JMPIFNOT_L, notNull);
+        AddInstruction(OpCode.DROP);
+        jumpToNoMatch(OpCode.JMP_L);
+        notNull.Instruction = AddInstruction(OpCode.NOP);
+    }
+
     private static List<ExpressionSyntax> FlattenSubpatternMemberChain(SubpatternSyntax subpattern, ExpressionSyntax memberExpression)
     {
-        List<ExpressionSyntax> chain = [];
+        if (TryFlattenSubpatternMemberChain(memberExpression, out List<ExpressionSyntax> chain))
+            return chain;
+        throw CompilationException.UnsupportedSyntax(subpattern, $"Unsupported member expression '{memberExpression}' in recursive property pattern.");
+    }
+
+    private static bool TryFlattenSubpatternMemberChain(ExpressionSyntax memberExpression, out List<ExpressionSyntax> chain)
+    {
+        chain = [];
         ExpressionSyntax current = memberExpression;
         while (true)
         {
@@ -225,9 +361,9 @@ internal partial class MethodConvert
                 case SimpleNameSyntax simpleName:
                     chain.Add(simpleName);
                     chain.Reverse();
-                    return chain;
+                    return true;
                 default:
-                    throw CompilationException.UnsupportedSyntax(subpattern, $"Unsupported member expression '{memberExpression}' in recursive property pattern.");
+                    return false;
             }
         }
     }

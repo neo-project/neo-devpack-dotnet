@@ -323,6 +323,190 @@ public class UnitTest_ExtendedPropertyPatterns
         Assert.AreEqual(13, (int)contract.StackBalanceLoop()!);
     }
 
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    [TestMethod]
+    public void SharedPrefixGetters_EvaluatedOnceAcrossOptimizations(CompilationOptions.OptimizationType optimization)
+    {
+        const string source = """
+            using System.ComponentModel;
+            using Neo.SmartContract.Framework;
+
+            public class SharedPrefixContract : SmartContract
+            {
+                public class Leaf
+                {
+                    public int A;
+                    public int B;
+                }
+
+                public class CountingOuter
+                {
+                    public int Reads;
+                    public bool ReturnNull;
+
+                    public Leaf? Inner
+                    {
+                        get
+                        {
+                            Reads++;
+                            return ReturnNull ? null : new Leaf { A = Reads, B = Reads };
+                        }
+                    }
+                }
+
+                public class CountingMid
+                {
+                    public int InnerReads;
+                    public int Tag;
+                    public bool ReturnNullInner;
+
+                    public Leaf? Inner
+                    {
+                        get
+                        {
+                            InnerReads++;
+                            return ReturnNullInner ? null : new Leaf { A = InnerReads, B = InnerReads };
+                        }
+                    }
+                }
+
+                public class DeepOuter
+                {
+                    public int MidReads;
+                    public CountingMid? LastMid;
+                    public bool ReturnNullMid;
+                    public bool ReturnNullInner;
+
+                    public CountingMid? Mid
+                    {
+                        get
+                        {
+                            MidReads++;
+                            if (ReturnNullMid)
+                                return null;
+                            LastMid = new CountingMid { Tag = MidReads, ReturnNullInner = ReturnNullInner };
+                            return LastMid;
+                        }
+                    }
+                }
+
+                [DisplayName("sharedInnerMatch")]
+                public static int SharedInnerMatch()
+                {
+                    var o = new CountingOuter();
+                    bool matched = o is { Inner.A: 1, Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("sharedInnerNestedAndPath")]
+                public static int SharedInnerNestedAndPath()
+                {
+                    var o = new CountingOuter();
+                    bool matched = o is { Inner: { A: 1 }, Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("sharedInnerDiscardThenPath")]
+                public static int SharedInnerDiscardThenPath()
+                {
+                    var o = new CountingOuter();
+                    bool matched = o is { Inner: _, Inner.A: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("sharedInnerNull")]
+                public static int SharedInnerNull()
+                {
+                    var o = new CountingOuter { ReturnNull = true };
+                    bool matched = o is { Inner.A: 1, Inner.B: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("sharedInnerDiscardThenPathNull")]
+                public static int SharedInnerDiscardThenPathNull()
+                {
+                    var o = new CountingOuter { ReturnNull = true };
+                    bool matched = o is { Inner: _, Inner.A: 1 };
+                    return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("deepSharedPrefix")]
+                public static int DeepSharedPrefix()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.A: 1, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepSharedPrefixWithSibling")]
+                public static int DeepSharedPrefixWithSibling()
+                {
+                    var o = new DeepOuter();
+                    bool matched = o is { Mid.Inner.A: 1, Mid.Inner.B: 1, Mid.Tag: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+
+                [DisplayName("deepSharedPrefixNullInner")]
+                public static int DeepSharedPrefixNullInner()
+                {
+                    var o = new DeepOuter { ReturnNullInner = true };
+                    bool matched = o is { Mid.Inner.A: 1, Mid.Inner.B: 1 };
+                    int innerReads = o.LastMid is null ? 0 : o.LastMid.InnerReads;
+                    return (matched ? 100 : 0) + o.MidReads * 10 + innerReads;
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<SharedPrefixProxy>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(11), contract.SharedInnerMatch(), $"sharedInnerMatch [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.SharedInnerNestedAndPath(), $"sharedInnerNestedAndPath [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.SharedInnerDiscardThenPath(), $"sharedInnerDiscardThenPath [{optimization}]");
+        Assert.AreEqual(new BigInteger(1), contract.SharedInnerNull(), $"sharedInnerNull [{optimization}]");
+        Assert.AreEqual(new BigInteger(1), contract.SharedInnerDiscardThenPathNull(), $"sharedInnerDiscardThenPathNull [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepSharedPrefix(), $"deepSharedPrefix [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DeepSharedPrefixWithSibling(), $"deepSharedPrefixWithSibling [{optimization}]");
+        Assert.AreEqual(new BigInteger(11), contract.DeepSharedPrefixNullInner(), $"deepSharedPrefixNullInner [{optimization}]");
+    }
+
+    public abstract class SharedPrefixProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("sharedInnerMatch")]
+        public abstract BigInteger SharedInnerMatch();
+
+        [DisplayName("sharedInnerNestedAndPath")]
+        public abstract BigInteger SharedInnerNestedAndPath();
+
+        [DisplayName("sharedInnerDiscardThenPath")]
+        public abstract BigInteger SharedInnerDiscardThenPath();
+
+        [DisplayName("sharedInnerNull")]
+        public abstract BigInteger SharedInnerNull();
+
+        [DisplayName("sharedInnerDiscardThenPathNull")]
+        public abstract BigInteger SharedInnerDiscardThenPathNull();
+
+        [DisplayName("deepSharedPrefix")]
+        public abstract BigInteger DeepSharedPrefix();
+
+        [DisplayName("deepSharedPrefixWithSibling")]
+        public abstract BigInteger DeepSharedPrefixWithSibling();
+
+        [DisplayName("deepSharedPrefixNullInner")]
+        public abstract BigInteger DeepSharedPrefixNullInner();
+    }
+
     public abstract class ExtendedPropertyPatternsContract(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
