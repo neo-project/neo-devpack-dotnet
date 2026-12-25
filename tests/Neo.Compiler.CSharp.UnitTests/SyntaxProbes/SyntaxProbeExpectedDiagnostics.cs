@@ -43,6 +43,7 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["extended_property_pattern"] = ["NC4061"],
             ["file_local_types"] = ["NC4053"],
             ["numeric_intptr_and_uintptr"] = ["NC4046"],
+            ["pattern_match_spanchar_or_readonlyspanchar_on_a_constant_string"] = ["NC4007"],
             ["ref_readonly_parameters"] = ["NC4054"],
             ["interceptors"] = ["CS0246"],
             ["new_lock_object"] = ["NC4015"],

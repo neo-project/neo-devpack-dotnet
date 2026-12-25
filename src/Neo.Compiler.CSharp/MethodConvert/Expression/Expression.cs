@@ -102,6 +102,9 @@ internal partial class MethodConvert
             EmitConversion();
     }
 
+    private const string StringToReadOnlySpanCharNotSupportedMessage =
+        "Converting 'string' to 'ReadOnlySpan<char>' is not supported because NeoVM strings are UTF-8 ByteStrings rather than UTF-16 char sequences. Use 'char[]' or 'ReadOnlySpan<byte>' instead.";
+
     private bool TryApplyNullToEmptySpanConversion(SemanticModel model, ExpressionSyntax syntax)
     {
         var typeInfo = model.GetTypeInfo(syntax);
@@ -109,10 +112,7 @@ internal partial class MethodConvert
             return false;
 
         if (typeInfo.Type?.SpecialType == SpecialType.System_String)
-        {
-            EmitStringToCharSpan(model);
-            return true;
-        }
+            throw CompilationException.UnsupportedSyntax(syntax, StringToReadOnlySpanCharNotSupportedMessage);
 
         if (typeInfo.Type is IArrayTypeSymbol
             || UnwrapParentheses(syntax).IsKind(SyntaxKind.NullLiteralExpression))

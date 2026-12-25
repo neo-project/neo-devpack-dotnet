@@ -351,15 +351,6 @@ public class UnitTest_CollectionSpread
             [DisplayName("safeSpread")]
             public static byte[] SafeSpread(byte[] a, byte[] b) => [0xAA, ..a, ..b];
 
-            [Safe]
-            [DisplayName("safeStringSpanLength")]
-            public static int SafeStringSpanLength(string? text)
-            {
-                ReadOnlySpan<char> chars = text;
-                char[] a = ['a', ..chars, 'b'];
-                return a.Length;
-            }
-
             [DisplayName("byteMutationAfterSpread")]
             public static byte[] ByteMutationAfterSpread()
             {
@@ -538,48 +529,25 @@ public class UnitTest_CollectionSpread
                 return [flags, ..i1, ..i2, ..i3, ..i4];
             }
 
-            [DisplayName("stringToReadOnlySpanCharConversions")]
-            public static int[] StringToReadOnlySpanCharConversions()
+            [DisplayName("charArrayToSpanSpread")]
+            public static int[] CharArrayToSpanSpread()
             {
-                string? nullText = null;
-                ReadOnlySpan<char> nullChars = nullText;
-                char[] a1 = ['a', ..nullChars, 'b'];
+                char[]? nullChars = null;
+                ReadOnlySpan<char> fromNull = nullChars;
+                char[] a1 = ['a', ..fromNull, 'b'];
 
-                ReadOnlySpan<char> explicitNullChars = (ReadOnlySpan<char>)nullText;
-                char[] a2 = ['a', ..explicitNullChars, 'b'];
+                ReadOnlySpan<char> explicitFromNull = (ReadOnlySpan<char>)nullChars;
+                char[] a2 = ['a', ..explicitFromNull, 'b'];
 
-                string? nonNullText = "xy";
-                ReadOnlySpan<char> nonNullChars = nonNullText;
-                char[] a3 = ['a', ..nonNullChars, 'b'];
+                char[] source = ['x', 'é', '中'];
+                ReadOnlySpan<char> roSpan = source;
+                char[] a3 = ['a', ..roSpan, 'b'];
 
-                ReadOnlySpan<char> explicitNonNullChars = (ReadOnlySpan<char>)nonNullText;
-                char[] a4 = ['a', ..explicitNonNullChars, 'b'];
+                Span<char> mutSpan = source;
+                char[] a4 = [..mutSpan];
 
-                string emptyText = "";
-                ReadOnlySpan<char> emptyChars = emptyText;
-                char[] emptySpread = ['a', ..emptyChars, 'b'];
-
-                string latinText = "é";
-                ReadOnlySpan<char> latinChars = latinText;
-                char[] latinWrapped = ['a', ..latinChars, 'b'];
-                char[] latinOnly = [..latinChars];
-                ReadOnlySpan<char> explicitLatinChars = (ReadOnlySpan<char>)latinText;
-                char[] explicitLatinOnly = [..explicitLatinChars];
-
-                string cjkText = "中";
-                ReadOnlySpan<char> cjkChars = cjkText;
-                char[] cjkWrapped = ['a', ..cjkChars, 'b'];
-
-                string emojiText = "😀";
-                ReadOnlySpan<char> emojiChars = emojiText;
-                char[] emojiWrapped = ['a', ..emojiChars, 'b'];
-
-                string mixedText = "aé中😀b";
-                ReadOnlySpan<char> mixedChars = mixedText;
-                char[] mixedSpread = [..mixedChars];
-                int foreachSum = 0;
-                foreach (char c in mixedChars)
-                    foreachSum += c;
+                ReadOnlySpan<char> explicitRo = (ReadOnlySpan<char>)source;
+                char[] a5 = [..explicitRo];
 
                 return [
                     a1.Length,
@@ -589,34 +557,13 @@ public class UnitTest_CollectionSpread
                     a3[1],
                     a3[2],
                     a3[3],
+                    a3[4],
                     a4.Length,
                     a4[1],
                     a4[2],
-                    nullChars.IsEmpty && explicitNullChars.Length == 0 && emptyChars.IsEmpty && emptySpread.Length == 2 ? 1 : 0,
-                    latinChars.Length,
-                    latinWrapped.Length,
-                    latinWrapped[0],
-                    latinWrapped[1],
-                    latinWrapped[2],
-                    latinOnly.Length,
-                    latinOnly[0],
-                    explicitLatinOnly[0],
-                    cjkChars.Length,
-                    cjkWrapped.Length,
-                    cjkWrapped[1],
-                    emojiChars.Length,
-                    emojiWrapped.Length,
-                    emojiWrapped[1],
-                    emojiWrapped[2],
-                    mixedChars.Length,
-                    mixedSpread.Length,
-                    mixedSpread[0],
-                    mixedSpread[1],
-                    mixedSpread[2],
-                    mixedSpread[3],
-                    mixedSpread[4],
-                    mixedSpread[5],
-                    foreachSum
+                    a5.Length,
+                    a5[2],
+                    fromNull.IsEmpty && explicitFromNull.Length == 0 ? 1 : 0
                 ];
             }
 
@@ -725,10 +672,6 @@ public class UnitTest_CollectionSpread
             new BigInteger[] { 1, 2, 3, 4, 5, 0, 7, 99, 8, 100 },
             contract.NestedAndJagged([7], [8])!.Cast<BigInteger>().ToArray());
         CollectionAssert.AreEqual(new byte[] { 0xAA, 0x01, 0x02 }, contract.SafeSpread([0x01], [0x02]));
-        Assert.AreEqual(new BigInteger(3), contract.SafeStringSpanLength("é"));
-        Assert.AreEqual(new BigInteger(4), contract.SafeStringSpanLength("😀"));
-        Assert.AreEqual(new BigInteger(2), contract.SafeStringSpanLength(""));
-        Assert.AreEqual(new BigInteger(2), contract.SafeStringSpanLength(null));
 
         // Mutation-after-spread snapshot semantics for byte[], List<byte>, Span<byte>, ReadOnlySpan<byte>
         CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, contract.ByteMutationAfterSpread());
@@ -762,18 +705,10 @@ public class UnitTest_CollectionSpread
             new BigInteger[] { 3, 1, 2, 1, 2, 1, 4, 5, 2, 11, 12 },
             contract.NullArrayToSpanIntConversions()!.Cast<BigInteger>().ToArray());
 
-        // Null and non-null string -> ReadOnlySpan<char> conversions (implicit and explicit) and spread
+        // char[] -> ReadOnlySpan<char> / Span<char> conversions (including non-ASCII chars) and spread
         CollectionAssert.AreEqual(
-            new BigInteger[]
-            {
-                2, 2, 4, 'a', 'x', 'y', 'b', 4, 'x', 'y', 1,
-                1, 3, 'a', 233, 'b', 1, 233, 233,
-                1, 3, 20013,
-                2, 4, 0xD83D, 0xDE00,
-                6, 6, 'a', 233, 20013, 0xD83D, 0xDE00, 'b',
-                'a' + 233 + 20013 + 0xD83D + 0xDE00 + 'b'
-            },
-            contract.StringToReadOnlySpanCharConversions()!.Cast<BigInteger>().ToArray());
+            new BigInteger[] { 2, 2, 5, 'a', 'x', 'é', '中', 'b', 3, 'é', '中', 3, '中', 1 },
+            contract.CharArrayToSpanSpread()!.Cast<BigInteger>().ToArray());
 
         // ReadOnlySpan<byte>.ToArray() and Span<byte>.ToArray() always allocate a fresh Buffer copy
         CollectionAssert.AreEqual(
@@ -818,9 +753,84 @@ public class UnitTest_CollectionSpread
 
         var stringContext = TestHelper.CompileSingleContract(unsupportedStringSpreadSource);
         Assert.IsFalse(stringContext.Success);
+        Assert.IsTrue(stringContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
         StringAssert.Contains(
             string.Join(Environment.NewLine, stringContext.Diagnostics.Select(p => p.ToString())),
             "Collection spread operand of type");
+
+        const string implicitStringToCharSpanSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class BadImplicitStringSpanContract : SmartContract
+            {
+                public static char[] SpreadStringViaSpan()
+                {
+                    string text = "é";
+                    ReadOnlySpan<char> chars = text;
+                    return ['a', ..chars, 'b'];
+                }
+            }
+            """;
+
+        var implicitStringSpanContext = TestHelper.CompileSingleContract(implicitStringToCharSpanSource);
+        Assert.IsFalse(implicitStringSpanContext.Success);
+        Assert.IsTrue(implicitStringSpanContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
+
+        const string implicitLiteralStringToCharSpanSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class BadLiteralStringSpanContract : SmartContract
+            {
+                public static int LiteralLength()
+                {
+                    ReadOnlySpan<char> chars = "é";
+                    return chars.Length;
+                }
+            }
+            """;
+
+        var literalStringSpanContext = TestHelper.CompileSingleContract(implicitLiteralStringToCharSpanSource);
+        Assert.IsFalse(literalStringSpanContext.Success);
+        Assert.IsTrue(literalStringSpanContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
+
+        const string explicitStringToCharSpanSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class BadExplicitStringSpanContract : SmartContract
+            {
+                public static int CastLength(string text)
+                {
+                    ReadOnlySpan<char> chars = (ReadOnlySpan<char>)text;
+                    return chars.Length;
+                }
+            }
+            """;
+
+        var explicitStringSpanContext = TestHelper.CompileSingleContract(explicitStringToCharSpanSource);
+        Assert.IsFalse(explicitStringSpanContext.Success);
+        Assert.IsTrue(explicitStringSpanContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
+
+        const string nullableStringToCharSpanSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class BadNullableStringSpanContract : SmartContract
+            {
+                public static int NullTextLength()
+                {
+                    string? text = null;
+                    ReadOnlySpan<char> chars = text;
+                    return chars.Length;
+                }
+            }
+            """;
+
+        var nullableStringSpanContext = TestHelper.CompileSingleContract(nullableStringToCharSpanSource);
+        Assert.IsFalse(nullableStringSpanContext.Success);
+        Assert.IsTrue(nullableStringSpanContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
 
         const string unsupportedTargetSource = """
             using Neo.SmartContract.Framework;
@@ -955,9 +965,6 @@ public class UnitTest_CollectionSpread
         [DisplayName("safeSpread")]
         public abstract byte[]? SafeSpread(byte[] a, byte[] b);
 
-        [DisplayName("safeStringSpanLength")]
-        public abstract BigInteger? SafeStringSpanLength(string? text);
-
         [DisplayName("byteMutationAfterSpread")]
         public abstract byte[]? ByteMutationAfterSpread();
 
@@ -988,8 +995,8 @@ public class UnitTest_CollectionSpread
         [DisplayName("nullArrayToSpanIntConversions")]
         public abstract IList<object>? NullArrayToSpanIntConversions();
 
-        [DisplayName("stringToReadOnlySpanCharConversions")]
-        public abstract IList<object>? StringToReadOnlySpanCharConversions();
+        [DisplayName("charArrayToSpanSpread")]
+        public abstract IList<object>? CharArrayToSpanSpread();
 
         [DisplayName("spanToArrayIsolation")]
         public abstract byte[]? SpanToArrayIsolation();

@@ -70,11 +70,7 @@ internal partial class MethodConvert
             }
 
             if (sType?.SpecialType == SpecialType.System_String)
-            {
-                ConvertExpression(model, expression.Expression);
-                EmitStringToCharSpan(model);
-                return;
-            }
+                throw CompilationException.UnsupportedSyntax(expression, StringToReadOnlySpanCharNotSupportedMessage);
 
             if (sType is IArrayTypeSymbol)
             {

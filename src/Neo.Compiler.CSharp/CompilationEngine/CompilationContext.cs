@@ -961,21 +961,6 @@ namespace Neo.Compiler
             return method;
         }
 
-        internal MethodConvert GetOrAddStringToCharSpanHelper(SemanticModel model)
-        {
-            IMethodSymbol symbol = model.Compilation.GetSpecialType(SpecialType.System_String)
-                .GetMembers("op_Implicit")
-                .OfType<IMethodSymbol>()
-                .First(p => p.Parameters.Length == 1 && p.ReturnType.IsSpanType());
-            if (!_methodsConverted.TryGetValue(symbol, out MethodConvert? helper))
-            {
-                helper = new(this, symbol);
-                _methodsConverted.Add(helper);
-                helper.ConvertStringToCharSpanHelper();
-            }
-            return helper;
-        }
-
         internal MethodConvert AddByRefAliasMethod(MethodConvert method, IReadOnlyDictionary<byte, byte> aliases)
         {
             int signature = GetOrAddByRefAliasSignature(aliases);
