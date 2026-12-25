@@ -20,30 +20,53 @@ namespace Neo.SmartContract.Analyzer.UnitTests;
 public class ArrayRangeUsageAnalyzerUnitTests
 {
     [TestMethod]
-    public async Task GeneralArrayRange_ShouldReportDiagnostic()
+    public async Task UnsupportedRangeReceiver_ShouldReportDiagnostic()
     {
         var test = """
+                   using System;
+
+                   class Sliceable
+                   {
+                       public int Length => 4;
+                       public Sliceable Slice(int start, int length) => this;
+                   }
+
                    class Test
                    {
-                       int[] Slice(int[] values) => values[{|#0:1..^1|}];
+                       ReadOnlySpan<byte> SliceSpan(ReadOnlySpan<byte> values) => values[{|#0:1..^1|}];
+                       Sliceable SliceCustom(Sliceable values) => values[{|#1:1..^1|}];
+                       Sliceable? SliceConditional(Sliceable? values) => values?[{|#2:1..^1|}];
                    }
                    """;
 
-        var expected = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
+        var expectedSpan = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
             .WithLocation(0)
-            .WithArguments("int[]");
+            .WithArguments("System.ReadOnlySpan<byte>");
+        var expectedCustom = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
+            .WithLocation(1)
+            .WithArguments("Sliceable");
+        var expectedConditional = VerifyCS.Diagnostic(ArrayRangeUsageAnalyzer.DiagnosticId)
+            .WithLocation(2)
+            .WithArguments("Sliceable");
 
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test, expectedSpan, expectedCustom, expectedConditional);
     }
 
     [TestMethod]
-    public async Task ByteArrayAndStringRanges_ShouldNotReportDiagnostic()
+    public async Task OneDimensionalArrayAndStringRanges_ShouldNotReportDiagnostic()
     {
         var test = """
+                   struct Point { public int X; }
+
                    class Test
                    {
                        byte[] SliceBytes(byte[] values) => values[1..^1];
                        string SliceString(string value) => value[1..^1];
+                       int[] SliceInts(int[] values) => values[1..^1];
+                       string[] SliceStrings(string[] values) => values[..^1];
+                       Point[] SliceStructs(Point[] values) => values[1..];
+                       int[][] SliceJagged(int[][] values) => values[..];
+                       int[]? SliceConditional(int[]? values) => values?[1..^1];
                    }
                    """;
 

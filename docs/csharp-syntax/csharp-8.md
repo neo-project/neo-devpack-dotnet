@@ -22,7 +22,7 @@ int squared = value switch
 
 Status: supported
 Scope: method
-Notes: From-end index access and ranges are supported for `byte[]` and `string` values. Neo lowers ranges to VM substring operations, so this support is intentionally limited to byte strings and strings.
+Notes: From-end index access and ranges are supported for `byte[]` and `string` values via VM substring operations, as well as general one-dimensional arrays (`range_on_general_arrays`).
 ```csharp
 byte[] values = { 1, 2, 3, 4 };
 byte last = values[^1];
@@ -35,9 +35,9 @@ string tail = text[1..];
 
 ### range_on_general_arrays - Range operators on general arrays
 
-Status: unsupported
+Status: supported
 Scope: method
-Notes: From-end indexing works for arrays, but slicing arrays other than `byte[]` is rejected because Neo range lowering only supports byte strings and strings.
+Notes: Range slicing is supported for one-dimensional arrays of any element type, validating bounds and copying the requested slice (preserving value semantics for struct elements).
 ```csharp
 int[] values = { 1, 2, 3, 4 };
 int[] slice = values[1..3];

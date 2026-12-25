@@ -69,8 +69,8 @@ internal partial class MethodConvert
         }
         else
         {
-            ITypeSymbol arrayExpressionType = model.GetTypeInfo(expression.Expression).Type!;
-            if (arrayExpressionType is IArrayTypeSymbol { Rank: > 1 } arrayType)
+            ITypeSymbol receiverType = ResolveTypeParameters(model, model.GetTypeInfo(expression.Expression).Type!);
+            if (receiverType is IArrayTypeSymbol { Rank: > 1 } arrayType)
             {
                 EnsureMultiDimensionalArguments(expression.ArgumentList.Arguments, arrayType.Rank, expression.ArgumentList);
                 ConvertExpression(model, expression.Expression);
@@ -83,9 +83,8 @@ internal partial class MethodConvert
                 if (expression.ArgumentList.Arguments[0].Expression is RangeExpressionSyntax constantRange &&
                     TryEmitConstantStringRange(model, expression.Expression, constantRange))
                     return;
-                ITypeSymbol type = model.GetTypeInfo(expression).Type!;
                 ConvertExpression(model, expression.Expression);
-                ConvertIndexOrRange(model, type, expression.ArgumentList.Arguments[0].Expression);
+                ConvertIndexOrRange(model, receiverType, expression.ArgumentList.Arguments[0].Expression);
             }
         }
     }
@@ -117,10 +116,9 @@ internal partial class MethodConvert
             return;
         }
 
-        IArrayTypeSymbol? arrayType = expression.Parent is ConditionalAccessExpressionSyntax parent
-            ? model.GetTypeInfo(parent.Expression).Type as IArrayTypeSymbol
-            : null;
-        if (arrayType is not null && arrayType.Rank > 1)
+        ITypeSymbol? conditionalReceiverType = TryGetConditionalAccessReceiverType(model, expression);
+        ITypeSymbol receiverType = ResolveTypeParameters(model, conditionalReceiverType ?? model.GetTypeInfo(expression).Type!);
+        if (receiverType is IArrayTypeSymbol { Rank: > 1 } arrayType)
         {
             EnsureMultiDimensionalArguments(expression.ArgumentList.Arguments, arrayType.Rank, expression.ArgumentList);
             EmitArrayDimensionNavigation(model, expression.ArgumentList.Arguments, arrayType.Rank);
@@ -129,8 +127,7 @@ internal partial class MethodConvert
         {
             if (expression.ArgumentList.Arguments.Count != 1)
                 throw new CompilationException(expression.ArgumentList, DiagnosticId.MultidimensionalArray, $"Unsupported array rank: {expression.ArgumentList.Arguments}");
-            ITypeSymbol type = model.GetTypeInfo(expression).Type!;
-            ConvertIndexOrRange(model, type, expression.ArgumentList.Arguments[0].Expression);
+            ConvertIndexOrRange(model, receiverType, expression.ArgumentList.Arguments[0].Expression);
         }
     }
 
@@ -141,12 +138,8 @@ internal partial class MethodConvert
     /// <param name="model">The semantic model providing contextual information for the expression.</param>
     /// <param name="type">The type symbol of the array or collection being accessed.</param>
     /// <param name="indexOrRange">The expression representing the index or range.</param>
-    /// <exception cref="CompilationException">Only byte[] and string type support range access,
-    /// otherwise, an exception is thrown. For examples.
-    /// <code>
-    /// int[] oneThroughTen = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
-    /// var a = oneThroughTen[..];
-    /// </code>
+    /// <exception cref="CompilationException">Only one-dimensional array and string types support range access,
+    /// otherwise, an exception is thrown.
     /// </exception>
     /// <example>
     /// The following code is an example of an index or range selector in a collective:
@@ -181,6 +174,22 @@ internal partial class MethodConvert
     {
         if (indexOrRange is RangeExpressionSyntax range)
         {
+            bool isByteArray = type is IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte };
+            bool isString = type.SpecialType == SpecialType.System_String;
+            if (!isByteArray && !isString)
+            {
+                if (type is IArrayTypeSymbol { Rank: 1 } arrayType)
+                {
+                    ConvertArrayRange(model, arrayType, range);
+                    return;
+                }
+
+                throw new CompilationException(
+                    indexOrRange,
+                    DiagnosticId.ArrayRange,
+                    $"Range access is not supported for '{type.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}'. Use ranges only with one-dimensional array or string receivers.");
+            }
+
             ExpressionSyntax? left = range.LeftOperand;
             ExpressionSyntax? right = range.RightOperand;
             PrefixUnaryExpressionSyntax? leftFromEnd = GetFromEndRangePrefix(left);
@@ -266,25 +275,215 @@ internal partial class MethodConvert
                 EmitGeneralRange(model, left, right);
             }
 
-            switch (type.ToString())
-            {
-                case "byte[]":
-                    break;
-                case "string":
-                    if (!resultIsString) ChangeType(VM.Types.StackItemType.ByteString);
-                    break;
-                default:
-                    throw new CompilationException(
-                        indexOrRange,
-                        DiagnosticId.ArrayRange,
-                        $"Range access is not supported for '{type}'. Use ranges only with byte[] or string receivers.");
-            }
+            if (isString && !resultIsString)
+                ChangeType(VM.Types.StackItemType.ByteString);
         }
         else
         {
             ConvertExpression(model, indexOrRange);
             AddInstruction(OpCode.PICKITEM);
         }
+    }
+
+    private void ConvertArrayRange(SemanticModel model, IArrayTypeSymbol arrayType, RangeExpressionSyntax range)
+    {
+        using var tempScope = PreserveAnonymousVariables();
+        byte srcSlot = AddAnonymousVariable();
+        byte countSlot = AddAnonymousVariable();
+
+        // Entry stack: [src]
+        StLoc(srcSlot);
+
+        ExpressionSyntax? left = range.LeftOperand;
+        ExpressionSyntax? right = range.RightOperand;
+        byte startSlot = left is not null ? AddAnonymousVariable() : default;
+
+        // Evaluate start then end before checking the receiver for null, matching C# evaluation order.
+        if (left is not null)
+        {
+            ConvertRangeEndpointValue(model, left);
+            StLoc(startSlot);
+        }
+
+        if (right is not null)
+        {
+            ConvertRangeEndpointValue(model, right);
+            StLoc(countSlot);
+        }
+
+        JumpTarget nonNullTarget = new();
+        LdLoc(srcSlot);
+        IsNull();
+        JumpIfFalse(nonNullTarget);
+        ThrowNullRangeReceiver();
+        nonNullTarget.Instruction = Nop();
+
+        if (left is null && right is null)
+        {
+            LdLoc(srcSlot);
+            Size();
+            StLoc(countSlot);
+        }
+        else if (left is null)
+        {
+            byte srcLenSlot = AddAnonymousVariable();
+            LdLoc(srcSlot);
+            Size();
+            StLoc(srcLenSlot);
+
+            bool rightAbsolute = IsAbsoluteRangeEndpoint(model, right);
+            if (!rightAbsolute)
+                EmitResolveEncodedEndpointSlot(countSlot, srcLenSlot);
+
+            JumpTarget inBoundsTarget = new();
+            if (!rightAbsolute)
+            {
+                JumpTarget throwTarget = new();
+                LdLoc(countSlot);
+                Push(0);
+                JumpIfLess(throwTarget);
+                LdLoc(countSlot);
+                LdLoc(srcLenSlot);
+                JumpIfLessOrEqual(inBoundsTarget);
+                throwTarget.Instruction = Nop();
+                ThrowInvalidRangeSlice();
+            }
+            else
+            {
+                LdLoc(countSlot);
+                LdLoc(srcLenSlot);
+                JumpIfLessOrEqual(inBoundsTarget);
+                ThrowInvalidRangeSlice();
+            }
+            inBoundsTarget.Instruction = Nop();
+        }
+        else if (right is null)
+        {
+            byte srcLenSlot = AddAnonymousVariable();
+            LdLoc(srcSlot);
+            Size();
+            StLoc(srcLenSlot);
+
+            bool leftAbsolute = IsAbsoluteRangeEndpoint(model, left);
+            if (!leftAbsolute)
+                EmitResolveEncodedEndpointSlot(startSlot, srcLenSlot);
+
+            JumpTarget inBoundsTarget = new();
+            if (!leftAbsolute)
+            {
+                JumpTarget throwTarget = new();
+                LdLoc(startSlot);
+                Push(0);
+                JumpIfLess(throwTarget);
+                LdLoc(startSlot);
+                LdLoc(srcLenSlot);
+                JumpIfLessOrEqual(inBoundsTarget);
+                throwTarget.Instruction = Nop();
+                ThrowInvalidRangeSlice();
+            }
+            else
+            {
+                LdLoc(startSlot);
+                LdLoc(srcLenSlot);
+                JumpIfLessOrEqual(inBoundsTarget);
+                ThrowInvalidRangeSlice();
+            }
+            inBoundsTarget.Instruction = Nop();
+
+            LdLoc(srcLenSlot);
+            LdLoc(startSlot);
+            Sub();
+            StLoc(countSlot);
+        }
+        else
+        {
+            byte srcLenSlot = AddAnonymousVariable();
+            LdLoc(srcSlot);
+            Size();
+            StLoc(srcLenSlot);
+
+            bool leftAbsolute = IsAbsoluteRangeEndpoint(model, left);
+            bool rightAbsolute = IsAbsoluteRangeEndpoint(model, right);
+            if (!leftAbsolute)
+                EmitResolveEncodedEndpointSlot(startSlot, srcLenSlot);
+            if (!rightAbsolute)
+                EmitResolveEncodedEndpointSlot(countSlot, srcLenSlot);
+
+            JumpTarget throwTarget = new();
+            JumpTarget inBoundsTarget = new();
+            if (!leftAbsolute)
+            {
+                LdLoc(startSlot);
+                Push(0);
+                JumpIfLess(throwTarget);
+            }
+            LdLoc(startSlot);
+            LdLoc(countSlot);
+            JumpIfGreater(throwTarget);
+            LdLoc(countSlot);
+            LdLoc(srcLenSlot);
+            JumpIfLessOrEqual(inBoundsTarget);
+            throwTarget.Instruction = Nop();
+            ThrowInvalidRangeSlice();
+            inBoundsTarget.Instruction = Nop();
+
+            LdLoc(countSlot);
+            LdLoc(startSlot);
+            Sub();
+            StLoc(countSlot);
+        }
+
+        ITypeSymbol elementType = arrayType.ElementType;
+        ITypeSymbol underlyingElementType = GetNonNullableValueType(elementType);
+        bool copyStructElement = underlyingElementType.IsStructArray();
+
+        JumpTarget conditionTarget = new();
+        JumpTarget bodyTarget = new();
+
+        LdLoc(countSlot);
+        NewArray(null);
+        Push(0);
+        JumpAlways(conditionTarget);
+
+        bodyTarget.Instruction = Over(); // [dst, i, dst]
+        Over();                          // [dst, i, dst, i]
+        LdLoc(srcSlot);                  // [dst, i, dst, i, src]
+        Over();                          // [dst, i, dst, i, src, i]
+        if (left is not null)
+        {
+            LdLoc(startSlot);            // [dst, i, dst, i, src, i, start]
+            Add();                       // [dst, i, dst, i, src, i + start]
+        }
+        PickItem();                      // [dst, i, dst, i, element]
+        if (copyStructElement)
+            EmitLiftedUnaryOperation(elementType, () => CopyStructValue(underlyingElementType));
+        SetItem();                       // [dst, i]
+        Inc();                           // [dst, i + 1]
+        conditionTarget.Instruction = Dup(); // [dst, i, i]
+        LdLoc(countSlot);                // [dst, i, i, count]
+        JumpIfLess(bodyTarget);          // [dst, i]
+        Drop();                          // [dst]
+    }
+
+    private void EmitResolveEncodedEndpointSlot(byte endpointSlot, byte srcLenSlot)
+    {
+        JumpTarget doneTarget = new();
+        LdLoc(endpointSlot);
+        Push(0);
+        JumpIfGreaterOrEqual(doneTarget);
+        LdLoc(srcLenSlot);
+        LdLoc(endpointSlot);
+        Add();
+        Inc();
+        StLoc(endpointSlot);
+        doneTarget.Instruction = Nop();
+    }
+
+    private void ThrowNullRangeReceiver()
+    {
+        RestoreMethodStackDepth();
+        Push("Null reference");
+        Throw();
     }
 
     private void EmitGeneralRange(SemanticModel model, ExpressionSyntax left, ExpressionSyntax? right)
