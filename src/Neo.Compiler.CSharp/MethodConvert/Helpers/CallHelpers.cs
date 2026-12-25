@@ -438,7 +438,8 @@ internal partial class MethodConvert
             byte parameterStaticSlot = _context.GetOrAddCapturedStaticField(parameter);
             foreach (var sync in syncTargets)
             {
-                if (skipBoundInstanceParams && sync.Symbol is IFieldSymbol { IsStatic: false })
+                if (skipBoundInstanceParams && sync.Symbol is IFieldSymbol field &&
+                    (!field.IsStatic || _context.IsBoxedStaticField(field)))
                     continue;
 
                 if (skipAliasedStaticFields && sync.Symbol is IFieldSymbol { IsStatic: true })
@@ -580,6 +581,12 @@ internal partial class MethodConvert
         switch (symbol)
         {
             case ILocalSymbol local:
+                if (TryGetRefBinding(local, out RefBinding localRefBinding) &&
+                    localRefBinding.Kind == RefBindingKind.BoxedStaticField)
+                {
+                    ProcessByRefField(model, parameter, localRefBinding.StaticFieldSymbol!, isRef, instanceExpression: null, identifierName, captureOnly);
+                    break;
+                }
                 if (captureOnly)
                 {
                     ProcessOutSymbol(parameter, local);
@@ -652,12 +659,23 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte fieldIndex = _context.AddStaticField(field);
             if (captureOnly)
             {
                 ProcessOutSymbol(parameter, field);
                 return;
             }
+            if (_context.IsBoxedStaticField(field))
+            {
+                if (isRef)
+                    LoadStaticField(field);
+                else
+                    PushDefault(field.Type);
+                ProcessOutSymbol(parameter, field);
+                AddInstruction(OpCode.DUP);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                return;
+            }
+            byte fieldIndex = _context.AddStaticField(field);
             if (isRef)
                 AccessSlot(OpCode.LDSFLD, fieldIndex);
             else
@@ -744,6 +762,9 @@ internal partial class MethodConvert
         if (symbol is IFieldSymbol { IsStatic: false } && receiverSymbol is null && !isThisReceiver)
             return false;
 
+        if (symbol is IFieldSymbol { IsStatic: true } staticField && _context.IsBoxedStaticField(staticField))
+            return false;
+
         var scope = _byRefAliasScopes.Peek();
         ByRefAliasLocation location = new(symbol, receiverSymbol, isThisReceiver);
         if (scope.TryGetValue(location, out IParameterSymbol? alias))
@@ -825,6 +846,14 @@ internal partial class MethodConvert
 
     private void ProcessOutFieldSymbol(IParameterSymbol parameter, IFieldSymbol field, byte? instanceSlot, bool instanceSlotIsLocal = false)
     {
+        if (field.IsStatic && _context.IsBoxedStaticField(field))
+        {
+            _context.GetOrAddCapturedStaticField(parameter);
+            BindByRefBoxedStaticField(parameter, field);
+            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field));
+            return;
+        }
+
         bool parameterCaptured = _context.TryGetCapturedStaticField(parameter, out var parameterIndex);
         byte fieldIndex = field.IsStatic
             ? _context.AddStaticField(field)
@@ -857,6 +886,15 @@ internal partial class MethodConvert
         }
     }
 
+    private void BindByRefBoxedStaticField(IParameterSymbol parameter, IFieldSymbol field)
+    {
+        AccessSlot(OpCode.LDSFLD, _context.AddStaticField(field));
+        Push(0);
+        Push(2);
+        AddInstruction(OpCode.PACK);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+    }
+
     private void BindByRefInstanceField(IParameterSymbol parameter, IFieldSymbol field, byte instanceSlot, bool instanceSlotIsLocal)
     {
         AccessSlot(instanceSlotIsLocal ? OpCode.LDLOC : OpCode.LDSFLD, instanceSlot);
@@ -870,8 +908,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(field);
             return;
         }
 

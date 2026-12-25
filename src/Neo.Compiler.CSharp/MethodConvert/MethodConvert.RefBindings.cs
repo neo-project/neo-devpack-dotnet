@@ -63,7 +63,8 @@ internal partial class MethodConvert
     private readonly struct RefBinding
     {
         private RefBinding(RefBindingKind kind, byte localSlot = 0, byte arraySlot = 0, byte indexSlot = 0,
-            byte instanceSlot = 0, int fieldIndex = -1, byte staticFieldIndex = 0, IParameterSymbol? parameter = null)
+            byte instanceSlot = 0, int fieldIndex = -1, byte staticFieldIndex = 0, IParameterSymbol? parameter = null,
+            IFieldSymbol? staticFieldSymbol = null)
         {
             Kind = kind;
             LocalSlot = localSlot;
@@ -73,6 +74,7 @@ internal partial class MethodConvert
             FieldIndex = fieldIndex;
             StaticFieldIndex = staticFieldIndex;
             ParameterSymbol = parameter;
+            StaticFieldSymbol = staticFieldSymbol;
         }
 
         public RefBindingKind Kind { get; }
@@ -83,6 +85,7 @@ internal partial class MethodConvert
         public int FieldIndex { get; }
         public byte StaticFieldIndex { get; }
         public IParameterSymbol? ParameterSymbol { get; }
+        public IFieldSymbol? StaticFieldSymbol { get; }
 
         public static RefBinding Local(byte slot)
             => new RefBinding(RefBindingKind.LocalSlot, localSlot: slot);
@@ -92,6 +95,9 @@ internal partial class MethodConvert
 
         public static RefBinding StaticField(byte fieldIndex)
             => new RefBinding(RefBindingKind.StaticField, staticFieldIndex: fieldIndex);
+
+        public static RefBinding BoxedStaticField(IFieldSymbol field, byte fieldIndex)
+            => new RefBinding(RefBindingKind.BoxedStaticField, staticFieldIndex: fieldIndex, staticFieldSymbol: field);
 
         public static RefBinding InstanceField(byte instanceSlot, int fieldIndex)
             => new RefBinding(RefBindingKind.InstanceField, instanceSlot: instanceSlot, fieldIndex: fieldIndex);
@@ -105,6 +111,7 @@ internal partial class MethodConvert
         LocalSlot,
         Parameter,
         StaticField,
+        BoxedStaticField,
         InstanceField,
         ArrayElement
     }
@@ -116,6 +123,7 @@ internal partial class MethodConvert
             RefBindingKind.LocalSlot => AccessSlot(OpCode.LDLOC, binding.LocalSlot),
             RefBindingKind.Parameter => LdArgSlot(binding.ParameterSymbol!),
             RefBindingKind.StaticField => AccessSlot(OpCode.LDSFLD, binding.StaticFieldIndex),
+            RefBindingKind.BoxedStaticField => LoadStaticField(binding.StaticFieldSymbol!),
             RefBindingKind.InstanceField => LoadInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => LoadArrayElementBinding(binding),
             _ => throw new CompilationException(Symbol, DiagnosticId.SyntaxNotSupported, $"Unsupported ref binding kind '{binding.Kind}'.")
@@ -129,6 +137,7 @@ internal partial class MethodConvert
             RefBindingKind.LocalSlot => AccessSlot(OpCode.STLOC, binding.LocalSlot),
             RefBindingKind.Parameter => StArgSlot(binding.ParameterSymbol!),
             RefBindingKind.StaticField => AccessSlot(OpCode.STSFLD, binding.StaticFieldIndex),
+            RefBindingKind.BoxedStaticField => StoreStaticField(binding.StaticFieldSymbol!),
             RefBindingKind.InstanceField => StoreInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => StoreArrayElementBinding(binding),
             _ => throw new CompilationException(Symbol, DiagnosticId.SyntaxNotSupported, $"Unsupported ref binding kind '{binding.Kind}'.")
@@ -275,7 +284,9 @@ internal partial class MethodConvert
         if (field.IsStatic)
         {
             byte index = _context.AddStaticField(field);
-            return RefBinding.StaticField(index);
+            return _context.IsBoxedStaticField(field)
+                ? RefBinding.BoxedStaticField(field, index)
+                : RefBinding.StaticField(index);
         }
 
         // Instance fields require the receiver to stay live for the lifetime of the ref binding.
@@ -319,6 +330,7 @@ internal partial class MethodConvert
             RefBindingKind.LocalSlot => RefBinding.Local(binding.LocalSlot),
             RefBindingKind.Parameter => RefBinding.FromParameter(binding.ParameterSymbol!),
             RefBindingKind.StaticField => RefBinding.StaticField(binding.StaticFieldIndex),
+            RefBindingKind.BoxedStaticField => RefBinding.BoxedStaticField(binding.StaticFieldSymbol!, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => CloneInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => CloneArrayElementBinding(binding),
             _ => throw new CompilationException(Symbol, DiagnosticId.SyntaxNotSupported, $"Unsupported ref binding kind '{binding.Kind}' for cloning.")

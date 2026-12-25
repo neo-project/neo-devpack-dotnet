@@ -48,15 +48,14 @@ internal partial class MethodConvert
         if (!NeedInstanceConstructor(Symbol))
         {
             IFieldSymbol backingField = Array.Find(fields, p => SymbolEqualityComparer.Default.Equals(p.AssociatedSymbol, property))!;
-            byte backingFieldIndex = _context.AddStaticField(backingField);
             switch (Symbol.MethodKind)
             {
                 case MethodKind.PropertyGet:
-                    AccessSlot(OpCode.LDSFLD, backingFieldIndex);
+                    LoadStaticField(backingField);
                     break;
                 case MethodKind.PropertySet:
                     if (!_inline) AccessSlot(OpCode.LDARG, 0);
-                    AccessSlot(OpCode.STSFLD, backingFieldIndex);
+                    StoreStaticField(backingField);
                     break;
                 default:
                     throw new CompilationException(Symbol, DiagnosticId.SyntaxNotSupported, $"Unsupported property accessor '{Symbol.MethodKind}' for property '{Symbol.AssociatedSymbol?.Name}'. Only PropertyGet and PropertySet accessors are supported.");
@@ -169,7 +168,7 @@ internal partial class MethodConvert
             AddInstruction(OpCode.DROP);
             if (!NeedInstanceConstructor(Symbol))
             {
-                AccessSlot(OpCode.LDSFLD, _context.AddStaticField(backingField));
+                LoadStaticField(backingField);
             }
             else
             {

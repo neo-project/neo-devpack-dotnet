@@ -194,12 +194,32 @@ public class UnitTest_StaticFieldByRef
         """;
 
     private const string DelegateSource = """
+        using System.Numerics;
         using Neo.SmartContract.Framework;
 
         public delegate void RefAction(ref int value);
         public delegate void OutAction(out int value);
         public delegate void TwoRefAction(ref int first, ref int second);
+        public delegate int TwoRefFunc(ref int first, ref int second);
+        public delegate int OneRefFunc(ref int value);
+        public delegate int OneOutFunc(out int value);
+        public delegate void BigIntRefAction(ref BigInteger value);
+        public delegate void StringRefAction(ref string? value);
+        public delegate int TwoCounterRefFunc(ref Counter first, ref Counter second);
+        public delegate int OneCounterRefFunc(ref Counter value);
         public delegate void BoxRefAction(Box holder, ref int value);
+
+        public struct Counter
+        {
+            public int N;
+            public void Inc() => N++;
+        }
+
+        public static class ExternalBoxedHolder
+        {
+            public static int Value = 15;
+            public static string? Text;
+        }
 
         public class Box
         {
@@ -210,6 +230,13 @@ public class UnitTest_StaticFieldByRef
         {
             private static int FieldA;
             private static int FieldB;
+            private static int InitField = 10;
+            private static BigInteger BigField = 5;
+            private static string? NullableText;
+            private static Counter CounterField = new Counter { N = 3 };
+            private static int ForwardOnlyField;
+            private static int RefLocalOnlyField;
+            private static int RefReassignField;
 
             private static void Bump(ref int x) => x += 7;
             private static void WriteOut(out int x) => x = 42;
@@ -224,11 +251,86 @@ public class UnitTest_StaticFieldByRef
                 b = 88;
             }
 
+            private static int SetFirstReadSecond(ref int a, ref int b)
+            {
+                a = 7;
+                return b;
+            }
+
+            private static int WriteDirectReadParam(ref int x)
+            {
+                FieldA = 99;
+                return x;
+            }
+
+            private static int WriteParamReadDirect(ref int x)
+            {
+                x = 42;
+                return FieldA;
+            }
+
+            private static int ReadDirectThenWriteOut(out int x)
+            {
+                int prev = FieldA;
+                x = prev + 5;
+                return FieldA;
+            }
+
             private static void WriteBoxAndParam(Box holder, ref int x)
             {
                 x = 2;
                 holder.Value = 30;
                 x += 4;
+            }
+
+            private static void DirectAddPair(ref int a, ref int b)
+            {
+                a += 2;
+                b += 3;
+            }
+
+            private static int SetFirstCounterReadSecond(ref Counter a, ref Counter b)
+            {
+                a.N = 7;
+                int afterFieldMutate = b.N;
+                a = new Counter { N = 42 };
+                return afterFieldMutate * 100 + b.N;
+            }
+
+            private static int WriteDirectCounterReadParam(ref Counter x)
+            {
+                CounterField = new Counter { N = 99 };
+                return x.N;
+            }
+
+            private static int WriteDirectForwardOnly(ref int x)
+            {
+                ForwardOnlyField = 77;
+                return x;
+            }
+
+            private static int ForwardToDelegateOnly(ref int x)
+            {
+                OneRefFunc d = WriteDirectForwardOnly;
+                return d(ref x);
+            }
+
+            private static int WriteDirectRefLocalOnly(ref int x)
+            {
+                RefLocalOnlyField = 88;
+                return x;
+            }
+
+            private static int WriteDirectRefReassign(ref int x)
+            {
+                RefReassignField = 66;
+                return x;
+            }
+
+            private static void SetExternalDirectAndParam(ref int x)
+            {
+                ExternalBoxedHolder.Value += 4;
+                x += 6;
             }
 
             public static int DirectRef()
@@ -296,6 +398,166 @@ public class UnitTest_StaticFieldByRef
                 return FieldA;
             }
 
+            public static int TwoRefSameSetFirst()
+            {
+                FieldA = 1;
+                TwoRefFunc d = SetFirstReadSecond;
+                int ret = d(ref FieldA, ref FieldA);
+                return ret * 100 + FieldA;
+            }
+
+            public static int TwoRefSameSetFirstInvoke()
+            {
+                FieldA = 1;
+                TwoRefFunc d = SetFirstReadSecond;
+                int ret = d.Invoke(ref FieldA, ref FieldA);
+                return ret * 100 + FieldA;
+            }
+
+            public static int DirectStaticWriteDuringDelegate()
+            {
+                FieldA = 1;
+                OneRefFunc d = WriteDirectReadParam;
+                int ret = d(ref FieldA);
+                return ret * 1000 + FieldA;
+            }
+
+            public static int DirectStaticWriteDuringDelegateInvoke()
+            {
+                FieldA = 1;
+                OneRefFunc d = WriteDirectReadParam;
+                int ret = d.Invoke(ref FieldA);
+                return ret * 1000 + FieldA;
+            }
+
+            public static int ParamWriteReadDirectStaticDuringDelegate()
+            {
+                FieldA = 1;
+                OneRefFunc d = WriteParamReadDirect;
+                int ret = d(ref FieldA);
+                return ret * 100 + FieldA;
+            }
+
+            public static int ParamWriteReadDirectStaticDuringDelegateInvoke()
+            {
+                FieldA = 1;
+                OneRefFunc d = WriteParamReadDirect;
+                int ret = d.Invoke(ref FieldA);
+                return ret * 100 + FieldA;
+            }
+
+            public static int OutParamReadsDirectStaticBeforeWrite()
+            {
+                FieldA = 10;
+                OneOutFunc d = ReadDirectThenWriteOut;
+                int ret = d(out FieldA);
+                return ret * 100 + FieldA;
+            }
+
+            public static int InitializerAndCompoundOps()
+            {
+                int initial = InitField;
+                RefAction d = Bump;
+                d(value: ref InitField);
+                InitField += 5;
+                int pre = ++InitField;
+                int post = InitField++;
+                int preDec = --InitField;
+                int postDec = InitField--;
+                return initial * 1000000 + pre * 10000 + post * 100 + (preDec - postDec) * 10 + (InitField - 21);
+            }
+
+            public static int CoalesceAndTupleOnBoxedStatic()
+            {
+                NullableText = null;
+                string? first = NullableText ??= "ab";
+                string? second = NullableText ??= "cd";
+                StringRefAction d = (ref string? s) => s = s + "!";
+                d(ref NullableText);
+
+                ExternalBoxedHolder.Text = null;
+                ExternalBoxedHolder.Text ??= "xy";
+                d(ref ExternalBoxedHolder.Text);
+
+                int a = 1;
+                (FieldA, ExternalBoxedHolder.Value) = (3, 4);
+                return (first == "ab" && second == "ab" && NullableText == "ab!" && ExternalBoxedHolder.Text == "xy!" ? 100 : 0)
+                    + FieldA * 10 + ExternalBoxedHolder.Value + a - 1;
+            }
+
+            public static int ExternalHelperBoxedField()
+            {
+                int initial = ExternalBoxedHolder.Value;
+                RefAction d = SetExternalDirectAndParam;
+                d(ref ExternalBoxedHolder.Value);
+                ExternalBoxedHolder.Value += 2;
+                int post = ExternalBoxedHolder.Value++;
+                int pre = ++ExternalBoxedHolder.Value;
+                return initial * 10000 + post * 100 + pre;
+            }
+
+            public static BigInteger BoxedFieldDirectDelegateAndTryParse()
+            {
+                BigIntRefAction d = (ref BigInteger v) => v += 10;
+                d(ref BigField);
+                BigInteger afterDelegate = BigField;
+
+                bool ok = BigInteger.TryParse("123", out BigField);
+                if (!ok) return -1;
+                BigInteger afterTryParse = BigField;
+
+                FieldA = 5;
+                DirectAddPair(ref FieldA, ref FieldA);
+                bool okInt = int.TryParse("456", out FieldB);
+                if (!okInt) return -2;
+
+                return afterDelegate * 10000000 + afterTryParse * 10000 + FieldA * 1000 + FieldB;
+            }
+
+            public static int BoxedStructDelegateAliasing()
+            {
+                int initN = CounterField.N;
+                CounterField.Inc();
+                Counter copy = CounterField;
+                copy.N = 999;
+
+                TwoCounterRefFunc d2 = SetFirstCounterReadSecond;
+                int r1 = d2(ref CounterField, ref CounterField);
+                int after1 = CounterField.N;
+
+                OneCounterRefFunc d1 = WriteDirectCounterReadParam;
+                int r2 = d1(ref CounterField);
+                int after2 = CounterField.N;
+
+                return initN * 100000000 + r1 * 100000 + after1 * 1000 + (r2 == 99 && after2 == 99 ? 1 : 0);
+            }
+
+            public static int ForwardOnlyStaticFieldThroughParam()
+            {
+                ForwardOnlyField = 5;
+                int ret = ForwardToDelegateOnly(ref ForwardOnlyField);
+                return ret * 100 + ForwardOnlyField;
+            }
+
+            public static int RefLocalAndReassignToBoxedStatic()
+            {
+                RefLocalOnlyField = 2;
+                ref int r1 = ref RefLocalOnlyField;
+                OneRefFunc d1 = WriteDirectRefLocalOnly;
+                int ret1 = d1(ref r1);
+                r1 += 1;
+
+                int other = 0;
+                RefReassignField = 3;
+                ref int r2 = ref other;
+                r2 = ref RefReassignField;
+                OneRefFunc d2 = WriteDirectRefReassign;
+                int ret2 = d2(ref r2);
+                int after2 = r2;
+
+                return ret1 * 1000000 + RefLocalOnlyField * 10000 + ret2 * 100 + after2;
+            }
+
             public static int RefInstanceField()
             {
                 var box = new Box { Value = 5 };
@@ -339,6 +601,60 @@ public class UnitTest_StaticFieldByRef
 
                 return local * 10000 + FieldA * 100 + box.Value;
             }
+        }
+        """;
+
+    private const string ExternalOnlyBoxedSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate int TwoRefFunc(ref int a, ref int b);
+
+        public static class StandaloneHelper
+        {
+            public static int Shared;
+        }
+
+        public class ExternalOnlyBoxedContract : SmartContract
+        {
+            private static int SetFirst(ref int a, ref int b)
+            {
+                a = 17;
+                return b;
+            }
+
+            public static int Run()
+            {
+                StandaloneHelper.Shared = 1;
+                TwoRefFunc d = SetFirst;
+                int ret = d(ref StandaloneHelper.Shared, ref StandaloneHelper.Shared);
+                return ret * 100 + StandaloneHelper.Shared;
+            }
+        }
+        """;
+
+    private const string StaticCtorBoxedSource = """
+        using Neo.SmartContract.Framework;
+
+        public delegate int OneRefFunc(ref int x);
+
+        public class StaticCtorBoxedContract : SmartContract
+        {
+            private static int CtorField;
+            private static int Observed;
+
+            static StaticCtorBoxedContract()
+            {
+                OneRefFunc d = WriteDirect;
+                Observed = d(ref CtorField);
+            }
+
+            private static int WriteDirect(ref int x)
+            {
+                CtorField = 55;
+                return x;
+            }
+
+            public static int GetObserved() => Observed;
         }
         """;
 
@@ -564,10 +880,54 @@ public class UnitTest_StaticFieldByRef
         Assert.AreEqual(new BigInteger(22), contract.LambdaRef());
         Assert.AreEqual(new BigInteger(1325), contract.TwoRefDistinct());
         Assert.AreEqual(new BigInteger(88), contract.TwoRefSame());
+        Assert.AreEqual(new BigInteger(707), contract.TwoRefSameSetFirst());
+        Assert.AreEqual(new BigInteger(707), contract.TwoRefSameSetFirstInvoke());
+        Assert.AreEqual(new BigInteger(99099), contract.DirectStaticWriteDuringDelegate());
+        Assert.AreEqual(new BigInteger(99099), contract.DirectStaticWriteDuringDelegateInvoke());
+        Assert.AreEqual(new BigInteger(4242), contract.ParamWriteReadDirectStaticDuringDelegate());
+        Assert.AreEqual(new BigInteger(4242), contract.ParamWriteReadDirectStaticDuringDelegateInvoke());
+        Assert.AreEqual(new BigInteger(1515), contract.OutParamReadsDirectStaticBeforeWrite());
+        Assert.AreEqual(new BigInteger(10232301), contract.InitializerAndCompoundOps());
+        Assert.AreEqual(new BigInteger(134), contract.CoalesceAndTupleOnBoxedStatic());
+        Assert.AreEqual(new BigInteger(152729), contract.ExternalHelperBoxedField());
+        Assert.AreEqual(new BigInteger(151230456) + new BigInteger(10) * 1000, contract.BoxedFieldDirectDelegateAndTryParse());
+        Assert.AreEqual(new BigInteger(374242001), contract.BoxedStructDelegateAliasing());
+        Assert.AreEqual(new BigInteger(7777), contract.ForwardOnlyStaticFieldThroughParam());
+        Assert.AreEqual(new BigInteger(88896666), contract.RefLocalAndReassignToBoxedStatic());
         Assert.AreEqual(new BigInteger(12), contract.RefInstanceField());
         Assert.AreEqual(new BigInteger(42), contract.OutInstanceField());
         Assert.AreEqual(new BigInteger(34), contract.RefInstanceFieldDirectAndParamAlias());
         Assert.AreEqual(new BigInteger(80910), contract.ForwardRefParamThroughDelegate());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ExternalHelperOnlyBoxedStaticFieldInitializesBox(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(ExternalOnlyBoxedSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<ExternalOnlyBoxedTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(1717), contract.Run());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void StaticConstructorInitializesBoxedStaticFieldBeforeBody(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(StaticCtorBoxedSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var contract = new TestEngine(true).Deploy<StaticCtorBoxedTestContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(55), contract.GetObserved());
     }
 
     [TestMethod]
@@ -622,6 +982,20 @@ public class UnitTest_StaticFieldByRef
         [DisplayName("lambdaRef")] public abstract BigInteger? LambdaRef();
         [DisplayName("twoRefDistinct")] public abstract BigInteger? TwoRefDistinct();
         [DisplayName("twoRefSame")] public abstract BigInteger? TwoRefSame();
+        [DisplayName("twoRefSameSetFirst")] public abstract BigInteger? TwoRefSameSetFirst();
+        [DisplayName("twoRefSameSetFirstInvoke")] public abstract BigInteger? TwoRefSameSetFirstInvoke();
+        [DisplayName("directStaticWriteDuringDelegate")] public abstract BigInteger? DirectStaticWriteDuringDelegate();
+        [DisplayName("directStaticWriteDuringDelegateInvoke")] public abstract BigInteger? DirectStaticWriteDuringDelegateInvoke();
+        [DisplayName("paramWriteReadDirectStaticDuringDelegate")] public abstract BigInteger? ParamWriteReadDirectStaticDuringDelegate();
+        [DisplayName("paramWriteReadDirectStaticDuringDelegateInvoke")] public abstract BigInteger? ParamWriteReadDirectStaticDuringDelegateInvoke();
+        [DisplayName("outParamReadsDirectStaticBeforeWrite")] public abstract BigInteger? OutParamReadsDirectStaticBeforeWrite();
+        [DisplayName("initializerAndCompoundOps")] public abstract BigInteger? InitializerAndCompoundOps();
+        [DisplayName("coalesceAndTupleOnBoxedStatic")] public abstract BigInteger? CoalesceAndTupleOnBoxedStatic();
+        [DisplayName("externalHelperBoxedField")] public abstract BigInteger? ExternalHelperBoxedField();
+        [DisplayName("boxedFieldDirectDelegateAndTryParse")] public abstract BigInteger? BoxedFieldDirectDelegateAndTryParse();
+        [DisplayName("boxedStructDelegateAliasing")] public abstract BigInteger? BoxedStructDelegateAliasing();
+        [DisplayName("forwardOnlyStaticFieldThroughParam")] public abstract BigInteger? ForwardOnlyStaticFieldThroughParam();
+        [DisplayName("refLocalAndReassignToBoxedStatic")] public abstract BigInteger? RefLocalAndReassignToBoxedStatic();
         [DisplayName("refInstanceField")] public abstract BigInteger? RefInstanceField();
         [DisplayName("outInstanceField")] public abstract BigInteger? OutInstanceField();
         [DisplayName("refInstanceFieldDirectAndParamAlias")] public abstract BigInteger? RefInstanceFieldDirectAndParamAlias();
@@ -641,5 +1015,17 @@ public class UnitTest_StaticFieldByRef
         [DisplayName("parseEnumNonGeneric")] public abstract BigInteger? ParseEnumNonGeneric();
         [DisplayName("parseInstanceFields")] public abstract BigInteger? ParseInstanceFields();
         [DisplayName("parseThroughRefParam")] public abstract BigInteger? ParseThroughRefParam();
+    }
+
+    public abstract class ExternalOnlyBoxedTestContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("run")] public abstract BigInteger? Run();
+    }
+
+    public abstract class StaticCtorBoxedTestContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("getObserved")] public abstract BigInteger? GetObserved();
     }
 }
