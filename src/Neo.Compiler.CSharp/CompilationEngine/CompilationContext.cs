@@ -438,21 +438,21 @@ namespace Neo.Compiler
             foreach (MethodConvert method in _methodsConverted)
             {
                 builder.Append("// ");
-                builder.AppendLine(method.Symbol.ToString());
+                builder.AppendLine(FormatDebugMethodId(method.Symbol));
                 builder.AppendLine();
                 WriteMethod(builder, method);
             }
             foreach (MethodConvert method in _contextualLambdas)
             {
                 builder.Append("// ");
-                builder.AppendLine($"{method.Symbol} in {method.TypeOfContext}");
+                builder.AppendLine(FormatDebugMethodId(method.Symbol, method.TypeOfContext));
                 builder.AppendLine();
                 WriteMethod(builder, method);
             }
             foreach (MethodConvert method in _methodsForward)
             {
                 builder.Append("// ");
-                builder.Append(method.Symbol.ToString());
+                builder.Append(FormatDebugMethodId(method.Symbol));
                 builder.AppendLine(" (Forward)");
                 builder.AppendLine();
                 WriteMethod(builder, method);
@@ -554,8 +554,8 @@ namespace Neo.Compiler
 
                 var jsonMethod = new JObject
                 {
-                    ["id"] = m.TypeOfContext is null ? m.Symbol.ToString() : $"{m.Symbol} in {m.TypeOfContext}",
-                    ["name"] = $"{m.Symbol.ContainingType},{m.Symbol.Name}",
+                    ["id"] = FormatDebugMethodId(m.Symbol, m.TypeOfContext),
+                    ["name"] = $"{FormatDebugTypeName(m.Symbol.ContainingType)},{m.Symbol.Name}",
                     ["range"] = $"{m.Instructions[0].Offset}-{m.Instructions[^1].Offset}",
                     ["params"] = (m.Symbol.IsStatic || m.Symbol.MethodKind == MethodKind.LocalFunction ? Array.Empty<string>() : ["this,Any"])
                         .Concat(m.Symbol.Parameters.Select(p => $"{p.Name},{p.Type.GetContractParameterType()}"))
@@ -606,6 +606,74 @@ namespace Neo.Compiler
             }
 
             return ret;
+        }
+
+        private static bool ContainsFileLocalType(ITypeSymbol? type) => type switch
+        {
+            INamedTypeSymbol named => named.IsFileLocal
+                || ContainsFileLocalType(named.ContainingType)
+                || named.TypeArguments.Any(ContainsFileLocalType),
+            IArrayTypeSymbol array => ContainsFileLocalType(array.ElementType),
+            _ => false
+        };
+
+        private static string FormatDebugTypeName(ITypeSymbol type) => type switch
+        {
+            INamedTypeSymbol named when ContainsFileLocalType(named) => FormatDebugNamedTypeName(named),
+            IArrayTypeSymbol array when ContainsFileLocalType(array.ElementType) => $"{FormatDebugTypeName(array.ElementType)}[{new string(',', array.Rank - 1)}]",
+            _ => type.ToString()!
+        };
+
+        private static string FormatDebugNamedTypeName(INamedTypeSymbol type)
+        {
+            string prefix = type.ContainingType is not null
+                ? $"{FormatDebugNamedTypeName(type.ContainingType)}."
+                : type.ContainingNamespace.IsGlobalNamespace
+                    ? string.Empty
+                    : $"{type.ContainingNamespace}.";
+
+            string name = type.IsFileLocal
+                ? type.MetadataName.Split('`')[0]
+                : type.Name;
+
+            if (type.TypeArguments.Length > 0)
+                name = $"{name}<{string.Join(", ", type.TypeArguments.Select(FormatDebugTypeName))}>";
+
+            return prefix + name;
+        }
+
+        private static readonly Dictionary<RefKind, string> DebugRefKindPrefixes = new()
+        {
+            [RefKind.Ref] = "ref ",
+            [RefKind.Out] = "out ",
+            [RefKind.In] = "in ",
+            [RefKind.RefReadOnlyParameter] = "ref readonly ",
+        };
+
+        private static string FormatDebugParameter(IParameterSymbol parameter)
+            => DebugRefKindPrefixes.GetValueOrDefault(parameter.RefKind, string.Empty) + FormatDebugTypeName(parameter.Type);
+
+        private static string FormatDebugMethodId(IMethodSymbol symbol, ISymbol? typeOfContext = null)
+        {
+            string methodId;
+            if (ContainsFileLocalType(symbol.ContainingType)
+                || symbol.TypeArguments.Any(ContainsFileLocalType)
+                || symbol.Parameters.Any(p => ContainsFileLocalType(p.Type)))
+            {
+                string typeArgs = symbol.TypeArguments.Length > 0
+                    ? $"<{string.Join(", ", symbol.TypeArguments.Select(FormatDebugTypeName))}>"
+                    : string.Empty;
+                string parameters = string.Join(", ", symbol.Parameters.Select(FormatDebugParameter));
+                methodId = $"{FormatDebugTypeName(symbol.ContainingType)}.{symbol.Name}{typeArgs}({parameters})";
+            }
+            else
+            {
+                methodId = symbol.ToString()!;
+            }
+
+            return typeOfContext is IMethodSymbol contextMethod
+                ? $"{methodId} in {FormatDebugMethodId(contextMethod)}"
+                : methodId;
         }
 
         private void ProcessCompilationUnit(HashSet<INamedTypeSymbol> processed, SemanticModel model, CompilationUnitSyntax syntax)

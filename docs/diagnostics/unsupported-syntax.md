@@ -19,6 +19,5 @@ identify syntax that cannot be lowered safely to NeoVM instructions.
 | <a id="nc4047"></a>NC4047 | Top-level statements | Put contract code in a class derived from `SmartContract`. |
 | <a id="nc4048"></a>NC4048 | Function pointers | Use a supported delegate or direct method call. |
 | <a id="nc4050"></a>NC4050 | List patterns on receivers other than single-dimensional arrays, or with a slice pattern that matches or captures the slice | Match an array, keep the slice as `..`, or use explicit length and element comparisons. |
-| <a id="nc4053"></a>NC4053 | File-local types | Use a private or internal type with a unique name. |
 | <a id="nc4054"></a>NC4054 | `ref readonly` and `in` parameters | Pass the supported value type by value. |
 | <a id="nc4059"></a>NC4059 | Using statements and using declarations | Manage the supported resource explicitly without relying on `Dispose`. |

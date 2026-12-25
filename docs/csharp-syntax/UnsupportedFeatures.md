@@ -47,7 +47,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Extended property patterns (`extended_property_pattern`)
 
 - **C# 11 Syntax Checklist**  
-  - File-local types (`file_local_types`)
   - Numeric `nint` and `nuint` (`numeric_intptr_and_uintptr`)
 
 - **C# 12 Syntax Checklist**  
