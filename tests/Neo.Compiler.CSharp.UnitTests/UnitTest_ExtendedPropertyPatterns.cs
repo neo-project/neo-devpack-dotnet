@@ -395,4 +395,80 @@ public class UnitTest_ExtendedPropertyPatterns
         [DisplayName("stackBalanceLoop")]
         public abstract BigInteger? StackBalanceLoop();
     }
+
+    [TestMethod]
+    public void EmptyPropertyVarDiscardAndGuaranteedTypePatternsWork()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public interface ITagged { }
+            public class BaseItem : ITagged { public int Id; }
+            public class SubItem : BaseItem { public int Extra; }
+            public struct ValBox { public int N; }
+
+            public class PatternCoverageContract : SmartContract
+            {
+                public static int CheckEmptyAndDiscard(SubItem? item, ValBox box, ValBox? optBox)
+                {
+                    int score = 0;
+                    if (item is SubItem { } s) score += s.Id;
+                    if (item is BaseItem _) score += 10;
+                    if (item is ITagged _) score += 100;
+                    if (item is object _) score += 1000;
+                    if (item is { Extra: _ }) score += 10000;
+                    if (box is { } b) score += b.N;
+                    if (box is ValBox _) score += 2;
+                    if (box is var _) score += 3;
+                    if (optBox is var copied && copied.HasValue) score += copied.Value.N;
+                    return score;
+                }
+
+                public static int Run()
+                {
+                    var item = new SubItem { Id = 1, Extra = 5 };
+                    var box = new ValBox { N = 4 };
+                    ValBox? opt = new ValBox { N = 7 };
+                    int a = CheckEmptyAndDiscard(item, box, opt);
+                    int b = CheckEmptyAndDiscard(null, box, null);
+                    return a * 100 + b;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.All;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<SimpleIntRunContract>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger((1 + 10 + 100 + 1000 + 10000 + 4 + 2 + 3 + 7) * 100 + (4 + 2 + 3)), contract.Run());
+    }
+
+    [TestMethod]
+    public void UnsupportedRecursiveAndVarDesignationsFailCleanly()
+    {
+        const string positional = """
+            using Neo.SmartContract.Framework;
+            public class C : SmartContract
+            {
+                public static bool M((int A, int B) t) => t is (1, 2);
+            }
+            """;
+        Assert.IsFalse(TestHelper.CompileSingleContract(positional).Success);
+
+        const string tupleVar = """
+            using Neo.SmartContract.Framework;
+            public class C : SmartContract
+            {
+                public static bool M((int A, int B) t) => t is var (a, b);
+            }
+            """;
+        Assert.IsFalse(TestHelper.CompileSingleContract(tupleVar).Success);
+    }
+
+    public abstract class SimpleIntRunContract(SmartContractInitialize initialize) : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [System.ComponentModel.DisplayName("run")]
+        public abstract BigInteger Run();
+    }
 }

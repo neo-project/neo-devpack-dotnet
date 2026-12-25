@@ -239,22 +239,9 @@ internal partial class MethodConvert
         ITypeSymbol? receiverType)
     {
         ISymbol? memberSymbol = model.GetSymbolInfo(segment).Symbol;
-        if (memberSymbol is null && segment is MemberAccessExpressionSyntax memberAccess)
-            memberSymbol = model.GetSymbolInfo(memberAccess.Name).Symbol;
-
         switch (memberSymbol)
         {
-            case IPropertySymbol property:
-                if (property.IsStatic || property.IsIndexer)
-                {
-                    throw CompilationException.UnsupportedSyntax(subpattern, $"Property '{property.Name}' cannot be used in a recursive property pattern.");
-                }
-
-                if (property.GetMethod is null)
-                {
-                    throw CompilationException.UnsupportedSyntax(subpattern, $"Property '{property.Name}' must have a getter to be used in a recursive pattern.");
-                }
-
+            case IPropertySymbol { GetMethod: { } getter } property:
                 if (property.ContainingType.SpecialType == SpecialType.System_Array &&
                     property.Name == nameof(System.Array.Length) &&
                     receiverType is IArrayTypeSymbol { Rank: > 1 } arrayType)
@@ -263,26 +250,19 @@ internal partial class MethodConvert
                 }
                 else
                 {
-                    if (!property.GetMethod.IsStatic && !property.GetMethod.IsVirtualMethod() && !NeedInstanceConstructor(property.GetMethod))
+                    if (!getter.IsStatic && !getter.IsVirtualMethod() && !NeedInstanceConstructor(getter))
                         AddInstruction(OpCode.DROP);
-                    CallMethodWithConvention(model, property.GetMethod, receiverType: receiverType);
+                    CallMethodWithConvention(model, getter, receiverType: receiverType);
                 }
-
                 return property.Type;
 
             case IFieldSymbol field:
-                if (field.IsStatic || field.IsConst)
-                {
-                    throw CompilationException.UnsupportedSyntax(subpattern, $"Field '{field.Name}' cannot be used in a recursive property pattern.");
-                }
-
-                int fieldIndex = GetFieldIndex(receiverType, field);
-                Push(fieldIndex);
+                Push(GetFieldIndex(receiverType, field));
                 AddInstruction(OpCode.PICKITEM);
                 return field.Type;
 
             default:
-                throw CompilationException.UnsupportedSyntax(subpattern, $"Recursive pattern can only match instance properties and fields, not '{memberSymbol?.GetType().Name ?? "null"}'. Ensure '{segment}' is a readable property or field.");
+                throw CompilationException.UnsupportedSyntax(subpattern, $"Recursive pattern can only match instance properties and fields, not '{memberSymbol?.GetType().Name ?? "null"}'.");
         }
     }
 }
