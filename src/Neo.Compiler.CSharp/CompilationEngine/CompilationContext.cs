@@ -69,6 +69,7 @@ namespace Neo.Compiler
         private readonly Dictionary<ITypeSymbol, byte> _vtables = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, byte> _capturedStaticFields = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, byte> _byRefInstanceBindings = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<byte, byte> _recursiveShadowSlots = new();
         private readonly ConcurrentDictionary<IMethodSymbol, bool> _needInstanceConstructorCache = new(SymbolEqualityComparer.Default);
         internal readonly struct OutSyncTarget
         {
@@ -298,6 +299,7 @@ namespace Neo.Compiler
             if (Success)
             {
                 FinalizeByRefAliasMethods();
+                UpdateStaticFieldSlotCount();
                 RemoveEmptyInitialize();
                 Instruction[] instructions = GetInstructions().ToArray();
                 instructions.RebuildOffsets();
@@ -992,14 +994,59 @@ namespace Neo.Compiler
 
                 MethodConvert clone = method.CloneWithCapturedStaticFields(_byRefAliasSignatures[signature]);
                 alias.CopyAliasFrom(clone);
-                foreach (MethodConvert callee in method.Callees)
+                if (alias.HasRecursiveNonForwardedSlots)
                 {
-                    if (_byRefAliasMethods.Values.Contains(callee))
-                        continue;
-                    MethodConvert aliasCallee = AddByRefAliasMethod(callee, signature);
-                    alias.ReplaceByRefAliasCallee(callee, aliasCallee);
-                    if (aliasCallee.Instructions.Count == 0)
-                        pending.Enqueue((callee, signature));
+                    HashSet<MethodConvert> replacedTargets = new();
+                    IReadOnlyDictionary<byte, byte> currentAliases = _byRefAliasSignatures[signature];
+                    foreach ((Instruction callInstruction, MethodConvert callee) in alias.DirectCallTargets.ToArray())
+                    {
+                        if (_byRefAliasMethods.Values.Contains(callee))
+                            continue;
+
+                        int callSignature = signature;
+                        if (alias.TryGetRecursiveByRefCallInfo(callInstruction, out MethodConvert.RecursiveByRefCallInfo callInfo))
+                        {
+                            HashSet<byte> forwardedTargets = new();
+                            foreach (byte forwardedSlot in callInfo.ForwardedSlots)
+                                forwardedTargets.Add(currentAliases.TryGetValue(forwardedSlot, out byte target) ? target : forwardedSlot);
+
+                            var filteredAliases = currentAliases
+                                .Where(p => !callInfo.NonForwardedSlots.Contains(p.Key))
+                                .ToDictionary(p => p.Key, p => p.Value);
+
+                            foreach (byte nonForwardedSlot in callInfo.NonForwardedSlots)
+                            {
+                                if (!callInfo.CallSiteAliases.Values.Contains(nonForwardedSlot) &&
+                                    forwardedTargets.Contains(nonForwardedSlot))
+                                {
+                                    filteredAliases[nonForwardedSlot] = GetOrAddRecursiveShadowSlot(nonForwardedSlot);
+                                }
+                            }
+
+                            if (filteredAliases.Count == 0)
+                                continue;
+                            callSignature = GetOrAddByRefAliasSignature(filteredAliases);
+                        }
+
+                        MethodConvert aliasCallee = AddByRefAliasMethod(callee, callSignature);
+                        alias.ReplaceByRefAliasCall(callInstruction, aliasCallee);
+                        replacedTargets.Add(callee);
+                        if (aliasCallee.Instructions.Count == 0)
+                            pending.Enqueue((callee, callSignature));
+                    }
+                    alias.PruneUnusedByRefAliasCallees(replacedTargets);
+                }
+                else
+                {
+                    foreach (MethodConvert callee in method.Callees)
+                    {
+                        if (_byRefAliasMethods.Values.Contains(callee))
+                            continue;
+                        MethodConvert aliasCallee = AddByRefAliasMethod(callee, signature);
+                        alias.ReplaceByRefAliasCallee(callee, aliasCallee);
+                        if (aliasCallee.Instructions.Count == 0)
+                            pending.Enqueue((callee, signature));
+                    }
                 }
             }
         }
@@ -1087,6 +1134,28 @@ namespace Neo.Compiler
                 _byRefInstanceBindings.Add(key, index);
             }
             return index;
+        }
+
+        internal byte GetOrAddRecursiveShadowSlot(byte slot)
+        {
+            if (!_recursiveShadowSlots.TryGetValue(slot, out byte shadow))
+            {
+                shadow = AddAnonymousStaticField();
+                _recursiveShadowSlots.Add(slot, shadow);
+            }
+            return shadow;
+        }
+
+        private void UpdateStaticFieldSlotCount()
+        {
+            if (_recursiveShadowSlots.Count == 0)
+                return;
+            byte count = (byte)StaticFieldCount;
+            foreach (MethodConvert method in _methodsConverted)
+            {
+                if (method.Instructions.Count > 0 && method.Instructions[0].OpCode == VM.OpCode.INITSSLOT)
+                    method.Instructions[0].Operand = [count];
+            }
         }
 
         private static ISymbol CanonicalizeCapturedSymbol(ISymbol symbol)

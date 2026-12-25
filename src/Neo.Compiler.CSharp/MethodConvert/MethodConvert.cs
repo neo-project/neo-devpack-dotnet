@@ -60,7 +60,17 @@ namespace Neo.Compiler
         private readonly HashSet<MethodConvert> _callees = new();
         private readonly HashSet<MethodConvert> _delegateTargets = new();
         private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
+        internal sealed class RecursiveByRefCallInfo
+        {
+            public HashSet<byte> ForwardedSlots { get; } = new();
+            public HashSet<byte> NonForwardedSlots { get; } = new();
+            public Dictionary<byte, byte> CallSiteAliases { get; } = new();
+            public Dictionary<Instruction, (byte Slot, bool IsSaveOrRestore)> SlotInstructions { get; } = new();
+            public Instruction? DirectCallInstruction { get; set; }
+        }
+
         private readonly Dictionary<Instruction, MethodConvert> _directCallTargets = new();
+        private readonly List<RecursiveByRefCallInfo> _recursiveByRefCalls = new();
         private readonly Dictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> _delegateCallSignatures = new();
         private readonly Dictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCallInstructions = new();
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
@@ -112,6 +122,21 @@ namespace Neo.Compiler
         /// Maps direct <c>CALL</c>/<c>CALL_L</c> instructions to their target methods.
         /// </summary>
         internal IReadOnlyDictionary<Instruction, MethodConvert> DirectCallTargets => _directCallTargets;
+        internal bool HasRecursiveNonForwardedSlots => _recursiveByRefCalls.Count > 0;
+
+        internal bool TryGetRecursiveByRefCallInfo(Instruction instruction, out RecursiveByRefCallInfo info)
+        {
+            foreach (RecursiveByRefCallInfo call in _recursiveByRefCalls)
+            {
+                if (ReferenceEquals(call.DirectCallInstruction, instruction))
+                {
+                    info = call;
+                    return true;
+                }
+            }
+            info = null!;
+            return false;
+        }
 
         /// <summary>
         /// Maps non-virtual delegate <c>CALLA</c> instructions to their argument count and return flag.
@@ -284,6 +309,48 @@ namespace Neo.Compiler
         {
             var clone = new MethodConvert(_context, Symbol);
             var instructions = new Dictionary<Instruction, Instruction>();
+            Dictionary<Instruction, byte>? instructionRebindOverrides = null;
+
+            if (_recursiveByRefCalls.Count > 0)
+            {
+                instructionRebindOverrides = new Dictionary<Instruction, byte>();
+                foreach (RecursiveByRefCallInfo callInfo in _recursiveByRefCalls)
+                {
+                    HashSet<byte> forwardedTargets = new();
+                    foreach (byte forwardedSlot in callInfo.ForwardedSlots)
+                        forwardedTargets.Add(aliases.TryGetValue(forwardedSlot, out byte target) ? target : forwardedSlot);
+
+                    foreach (byte nonForwardedSlot in callInfo.NonForwardedSlots)
+                    {
+                        bool targetedByCallSiteAlias = callInfo.CallSiteAliases.Values.Contains(nonForwardedSlot);
+                        bool collidesWithForwarded = forwardedTargets.Contains(nonForwardedSlot);
+                        if (targetedByCallSiteAlias)
+                        {
+                            byte effectiveSaveSlot = collidesWithForwarded
+                                ? _context.GetOrAddRecursiveShadowSlot(nonForwardedSlot)
+                                : nonForwardedSlot;
+                            foreach ((Instruction inst, (byte slot, bool isSaveOrRestore)) in callInfo.SlotInstructions)
+                            {
+                                if (slot != nonForwardedSlot)
+                                    continue;
+                                if (isSaveOrRestore || !collidesWithForwarded)
+                                    instructionRebindOverrides[inst] = isSaveOrRestore ? effectiveSaveSlot : nonForwardedSlot;
+                            }
+                        }
+                        else
+                        {
+                            byte effectiveSlot = collidesWithForwarded
+                                ? _context.GetOrAddRecursiveShadowSlot(nonForwardedSlot)
+                                : nonForwardedSlot;
+                            foreach ((Instruction inst, (byte slot, _)) in callInfo.SlotInstructions)
+                            {
+                                if (slot == nonForwardedSlot)
+                                    instructionRebindOverrides[inst] = effectiveSlot;
+                            }
+                        }
+                    }
+                }
+            }
 
             foreach (Instruction instruction in _instructions)
             {
@@ -293,7 +360,11 @@ namespace Neo.Compiler
                     Operand = instruction.Operand,
                     Location = instruction.Location
                 };
-                RebindCapturedStaticField(copy, aliases);
+                if (instructionRebindOverrides is not null &&
+                    instructionRebindOverrides.TryGetValue(instruction, out byte overrideSlot))
+                    RebindStaticFieldTo(copy, overrideSlot);
+                else
+                    RebindCapturedStaticField(copy, aliases);
                 clone._instructions.Add(copy);
                 if (_virtualCallInstructions.TryGetValue(instruction, out var vcall))
                     clone._virtualCallInstructions[copy] = vcall;
@@ -304,6 +375,24 @@ namespace Neo.Compiler
                 if (_delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
                     clone._delegateCallSignatures[copy] = delegateSig;
                 instructions.Add(instruction, copy);
+            }
+
+            foreach (RecursiveByRefCallInfo callInfo in _recursiveByRefCalls)
+            {
+                RecursiveByRefCallInfo clonedInfo = new();
+                clonedInfo.ForwardedSlots.UnionWith(callInfo.ForwardedSlots);
+                clonedInfo.NonForwardedSlots.UnionWith(callInfo.NonForwardedSlots);
+                foreach (var kv in callInfo.CallSiteAliases)
+                    clonedInfo.CallSiteAliases[kv.Key] = kv.Value;
+                foreach ((Instruction inst, var entry) in callInfo.SlotInstructions)
+                {
+                    if (instructions.TryGetValue(inst, out Instruction? clonedInst))
+                        clonedInfo.SlotInstructions[clonedInst] = entry;
+                }
+                if (callInfo.DirectCallInstruction is not null &&
+                    instructions.TryGetValue(callInfo.DirectCallInstruction, out Instruction? clonedCall))
+                    clonedInfo.DirectCallInstruction = clonedCall;
+                clone._recursiveByRefCalls.Add(clonedInfo);
             }
 
             foreach ((Instruction source, Instruction target) in instructions)
@@ -337,6 +426,7 @@ namespace Neo.Compiler
                 if (source._delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
                     _delegateCallSignatures[instruction] = delegateSig;
             }
+            _recursiveByRefCalls.AddRange(source._recursiveByRefCalls);
             foreach (MethodConvert callee in source._callees)
                 _callees.Add(callee);
             foreach (MethodConvert delegateTarget in source._delegateTargets)
@@ -345,6 +435,22 @@ namespace Neo.Compiler
             CapturedLocalSymbols.UnionWith(source.CapturedLocalSymbols);
             if (_instructions.Count > 0)
                 _startTarget.Instruction = _instructions[0];
+        }
+
+        internal void ReplaceByRefAliasCall(Instruction instruction, MethodConvert alias)
+        {
+            _callees.Add(alias);
+            instruction.Target = alias._startTarget;
+            _directCallTargets[instruction] = alias;
+        }
+
+        internal void PruneUnusedByRefAliasCallees(IEnumerable<MethodConvert> replacedTargets)
+        {
+            foreach (MethodConvert target in replacedTargets)
+            {
+                if (!_directCallTargets.Values.Contains(target))
+                    _callees.Remove(target);
+            }
         }
 
         internal void ReplaceByRefAliasCallee(MethodConvert original, MethodConvert alias)
@@ -374,6 +480,19 @@ namespace Neo.Compiler
                     ? copy
                     : target.Instruction
             };
+        }
+
+        private static void RebindStaticFieldTo(Instruction instruction, byte newIndex)
+        {
+            OpCode opCode = instruction.OpCode;
+            bool load = opCode == OpCode.LDSFLD || opCode is >= OpCode.LDSFLD0 and <= OpCode.LDSFLD6;
+            bool store = opCode == OpCode.STSFLD || opCode is >= OpCode.STSFLD0 and <= OpCode.STSFLD6;
+            if (!load && !store)
+                return;
+
+            OpCode baseOpCode = load ? OpCode.LDSFLD : OpCode.STSFLD;
+            instruction.OpCode = newIndex >= 7 ? baseOpCode : baseOpCode - 7 + newIndex;
+            instruction.Operand = newIndex >= 7 ? new[] { newIndex } : null;
         }
 
         private static void RebindCapturedStaticField(Instruction instruction, IReadOnlyDictionary<byte, byte> aliases)

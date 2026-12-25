@@ -11,6 +11,7 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
+using Neo.SmartContract.Testing.Exceptions;
 using System;
 using System.ComponentModel;
 using System.Linq;
@@ -122,6 +123,7 @@ public class UnitTest_RefReadonlyParameters
             private static int s_staticInt = 15;
             private static int s_aliasVal = 1;
             private static int s_orderLog = 0;
+            private static int[] s_items = new int[] { 10, 20 };
             private static Point s_staticPoint = new Point(7, 8);
             private int _instanceInt = 9;
             private Point _instancePoint = new Point(3, 4);
@@ -221,6 +223,140 @@ public class UnitTest_RefReadonlyParameters
             {
                 box.Value = 55;
                 return x;
+            }
+
+            private static int MutateIntArrayAndRead(int[] items, ref readonly int x)
+            {
+                items[0] = 99;
+                return x;
+            }
+
+            private static int MutateIntArrayAndReadIn(int[] items, in int x)
+            {
+                items[0] = 99;
+                return x;
+            }
+
+            private static int ForwardIntArrayElement(int[] items, in int x)
+                => MutateIntArrayAndReadIn(items, in x);
+
+            private static int MutateStaticIntArrayAndRead(ref readonly int x)
+            {
+                s_items[0] = 88;
+                return x;
+            }
+
+            private static int MutateByteArrayAndRead(byte[] items, ref readonly byte x)
+            {
+                items[0] = 99;
+                return x;
+            }
+
+            private static int MutateByteArrayAndReadIn(byte[] items, in byte x)
+            {
+                items[0] = 99;
+                return x;
+            }
+
+            private static int MutateByteArrayAndReadWidened(byte[] items, in int x)
+            {
+                items[0] = 99;
+                return x;
+            }
+
+            private static int MutateStructArrayFieldAndRead(MutableCounter[] items, in MutableCounter c)
+            {
+                items[0].Value = 99;
+                return c.Value;
+            }
+
+            private static int ReplaceStructArrayElementAndRead(MutableCounter[] items, ref readonly MutableCounter c)
+            {
+                items[0] = new MutableCounter { Value = 77 };
+                return c.Value;
+            }
+
+            private static int DefensiveCopyStructArrayElement(MutableCounter[] items, in MutableCounter c)
+            {
+                int first = c.Increment();
+                return first * 10 + items[0].Value;
+            }
+
+            private static string MutateStringArrayAndRead(string[] items, in string s)
+            {
+                items[0] = "after";
+                return s;
+            }
+
+            private static int ReadIntElementWithSideEffect(in int x, int dummy) => x + dummy * 0;
+
+            private static int MutateArrayAndIndex(ref int[] items, ref int idx)
+            {
+                items[0] = 42;
+                idx = 1;
+                items = new int[] { 999, 888 };
+                return 0;
+            }
+
+            private static int IgnoreInElement(in int x, int dummy) => dummy;
+            private static int IgnoreSingleInElement(in int x) => 7;
+
+            private static int RecurseInForwardAndRValue(in int a, in int b, int depth)
+            {
+                if (depth == 0)
+                {
+                    s_aliasVal = 9;
+                    return a * 10 + b;
+                }
+                int inner = RecurseInForwardAndRValue(in a, b + 1, depth - 1);
+                return inner * 100 + a * 10 + b;
+            }
+
+            private static int RecurseInForwardAndLocal(in int a, in int b, int depth)
+            {
+                if (depth == 0)
+                {
+                    s_aliasVal = 8;
+                    return a * 10 + b;
+                }
+                int other = b + 2;
+                int inner = RecurseInForwardAndLocal(in a, in other, depth - 1);
+                return inner * 100 + a * 10 + b;
+            }
+
+            private static int RecurseRefForwardAndInRValue(ref int a, in int b, int depth)
+            {
+                if (depth == 0)
+                {
+                    a += 5;
+                    return b;
+                }
+                int inner = RecurseRefForwardAndInRValue(ref a, b + 1, depth - 1);
+                return inner * 10 + b;
+            }
+
+            private static int RecurseRefForwardAndRefLocal(ref int a, ref int b, int depth)
+            {
+                if (depth == 0)
+                {
+                    a += 4;
+                    b += 2;
+                    return b;
+                }
+                int local = b + 1;
+                int inner = RecurseRefForwardAndRefLocal(ref a, ref local, depth - 1);
+                return inner * 100 + local * 10 + b;
+            }
+
+            private static int RecurseInWithArrayElement(int[] items, in int a, in int b, int depth)
+            {
+                if (depth == 0)
+                {
+                    items[0] = 7;
+                    return a * 10 + b;
+                }
+                int inner = RecurseInWithArrayElement(items, in a, b + 1, depth - 1);
+                return inner * 100 + a * 10 + b;
             }
 
             private static int CombineIn(in int a, in int b) => a * 10 + b;
@@ -535,6 +671,138 @@ public class UnitTest_RefReadonlyParameters
                     + (emptyLen == 1 && paren == 10 ? 64 : 0)
                     + (expStatic == 1234 && expInst == 9192 ? 128 : 0); // 255
             }
+
+            public static int TestArrayElementAliasing()
+            {
+                int[] ints1 = new int[] { 1, 2 };
+                int r1 = MutateIntArrayAndReadIn(ints1, in ints1[0]);           // 99
+
+                int[] ints2 = new int[] { 1, 2 };
+                int r2 = MutateIntArrayAndRead(ints2, ref ints2[0]);            // 99
+
+                int[] ints3 = new int[] { 1, 2 };
+                int r3 = MutateIntArrayAndRead(ints3, ints3[0]);                // 99
+
+                int[] ints4 = new int[] { 1, 2 };
+                int r4 = MutateIntArrayAndReadIn(ints4, in (ints4[0]));         // 99
+
+                int[] ints5 = new int[] { 1, 2 };
+                int r5 = ForwardIntArrayElement(ints5, in ints5[0]);            // 99
+
+                s_items = new int[] { 10, 20 };
+                int r6 = MutateStaticIntArrayAndRead(in s_items[0]);            // 88
+
+                byte[] bytes1 = new byte[] { 5, 6 };
+                int r7 = MutateByteArrayAndReadIn(bytes1, in bytes1[0]);        // 99
+
+                byte[] bytes2 = new byte[] { 5, 6 };
+                int r8 = MutateByteArrayAndRead(bytes2, ref bytes2[0]);         // 99
+
+                byte[] bytes3 = new byte[] { 5, 6 };
+                int r9 = MutateByteArrayAndReadWidened(bytes3, bytes3[0]);      // 5 (temp copy)
+
+                MutableCounter[] counters1 = new MutableCounter[] { new MutableCounter { Value = 1 } };
+                int r10 = MutateStructArrayFieldAndRead(counters1, in counters1[0]); // 99
+
+                MutableCounter[] counters2 = new MutableCounter[] { new MutableCounter { Value = 1 } };
+                int r11 = ReplaceStructArrayElementAndRead(counters2, ref counters2[0]); // 77
+
+                MutableCounter[] counters3 = new MutableCounter[] { new MutableCounter { Value = 1 } };
+                int r12 = DefensiveCopyStructArrayElement(counters3, in counters3[0]); // 21
+
+                string[] strings = new string[] { "before" };
+                string r13 = MutateStringArrayAndRead(strings, in strings[0]);  // "after"
+
+                int[] evalArr = new int[] { 10, 20 };
+                int idx = 0;
+                int r14 = ReadIntElementWithSideEffect(in evalArr[idx], MutateArrayAndIndex(ref evalArr, ref idx)); // 42
+
+                int[,] matrix = new int[,] { { 3, 4 }, { 5, 6 } };
+                int r15 = ReadInInt(in matrix[1, 0]);                           // 6
+
+                return (r1 == 99 ? 1 : 0)
+                    + (r2 == 99 ? 2 : 0)
+                    + (r3 == 99 ? 4 : 0)
+                    + (r4 == 99 ? 8 : 0)
+                    + (r5 == 99 ? 16 : 0)
+                    + (r6 == 88 ? 32 : 0)
+                    + (r7 == 99 ? 64 : 0)
+                    + (r8 == 99 ? 128 : 0)
+                    + (r9 == 5 && bytes3[0] == 99 ? 256 : 0)
+                    + (r10 == 99 ? 512 : 0)
+                    + (r11 == 77 ? 1024 : 0)
+                    + (r12 == 21 ? 2048 : 0)
+                    + (r13 == "after" ? 4096 : 0)
+                    + (r14 == 42 && idx == 1 && evalArr[0] == 999 ? 8192 : 0)
+                    + (r15 == 6 ? 16384 : 0);                                   // 32767
+            }
+
+            public static int TestArrayElementBoundsProbe(bool singleParam, bool nullArray)
+            {
+                int[] items = nullArray ? null! : new int[] { 10, 20 };
+                return singleParam ? IgnoreSingleInElement(in items[5]) : IgnoreInElement(in items[5], 1);
+            }
+
+            public static int TestRecursiveMixedByRef()
+            {
+                // Forward in a (static field), pass b + 1 for in b (depth 2: b=1 -> 2 -> 3)
+                // depth 0: s_aliasVal=9, returns 93
+                // depth 1: returns 9392
+                // depth 2: returns 939291
+                s_aliasVal = 1;
+                int r1 = RecurseInForwardAndRValue(in s_aliasVal, 1, 2);        // 939291
+
+                // Forward in a (static field), pass in local for in b (depth 2: b=1 -> 3 -> 5)
+                // depth 0: s_aliasVal=8, returns 85
+                // depth 1: returns 8583
+                // depth 2: returns 858381
+                s_aliasVal = 1;
+                int r2 = RecurseInForwardAndLocal(in s_aliasVal, 1, 2);         // 858381
+
+                // Forward ref a, pass b + 1 for in b with distinct x, y (x=1, y=2, depth=2)
+                // depth 0: a=6, returns 4
+                // depth 1: returns 43
+                // depth 2: returns 432, x==6, y==2
+                int x1 = 1;
+                int y1 = 2;
+                int r3 = RecurseRefForwardAndInRValue(ref x1, in y1, 2);        // 432
+
+                // Forward ref a, pass b + 1 for in b with ALIASED (ref x, in x) (x=1, depth=2)
+                // depth 0: a=6, b is temp 3 -> returns 3
+                // depth 1: b is temp 2 -> returns 32
+                // depth 2: b aliases a (which is now 6!) -> returns 326, x==6
+                int x2 = 1;
+                int r4 = RecurseRefForwardAndInRValue(ref x2, in x2, 2);        // 326
+
+                // Forward ref a, pass b + 1 for in b with ALIASED static field (s_aliasVal=1, depth=2)
+                // depth 0: s_aliasVal=6, b is temp 3 -> returns 3
+                // depth 1: b is temp 2 -> returns 32
+                // depth 2: b aliases s_aliasVal (6) -> returns 326, s_aliasVal==6
+                s_aliasVal = 1;
+                int r5 = RecurseRefForwardAndInRValue(ref s_aliasVal, in s_aliasVal, 2); // 326
+
+                // Forward ref a, pass ref local for ref b with ALIASED (ref x, ref x) (x=1, depth=1)
+                // depth 1: local = b + 1 = 2; calls depth 0 with (ref a, ref local)
+                // depth 0: a += 4 (x=5), local += 2 (local=4), returns 4
+                // depth 1: inner=4, local=4, b aliases a (x=5) -> 4*100 + 4*10 + 5 = 445, x==5
+                int x3 = 1;
+                int r6 = RecurseRefForwardAndRefLocal(ref x3, ref x3, 1);       // 445
+
+                // Forward in a (array element), pass b + 1 for in b (depth 2: b=1 -> 2 -> 3)
+                // depth 0: items[0]=7, returns 73
+                // depth 1: returns 7372
+                // depth 2: returns 737271
+                int[] arr = new int[] { 1 };
+                int r7 = RecurseInWithArrayElement(arr, in arr[0], 1, 2);       // 737271
+
+                return (r1 == 939291 && s_aliasVal == 6 ? 1 : 0)
+                    + (r2 == 858381 ? 2 : 0)
+                    + (r3 == 432 && x1 == 6 && y1 == 2 ? 4 : 0)
+                    + (r4 == 326 && x2 == 6 ? 8 : 0)
+                    + (r5 == 326 ? 16 : 0)
+                    + (r6 == 445 && x3 == 5 ? 32 : 0)
+                    + (r7 == 737271 && arr[0] == 7 ? 64 : 0);                   // 127
+            }
         }
         """;
 
@@ -551,6 +819,7 @@ public class UnitTest_RefReadonlyParameters
         Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics.Select(d => d.ToString()))}");
 
         var engine = new TestEngine(true);
+        engine.Fee = 200_00000000;
         var contract = engine.Deploy<RefReadonlyContractProxy>(context.CreateExecutable(), context.CreateManifest());
 
         Assert.AreEqual(new BigInteger(42), contract.ExportedDouble(21));
@@ -572,6 +841,13 @@ public class UnitTest_RefReadonlyParameters
         Assert.AreEqual(new BigInteger(511), contract.TestSameVariableAliasing());
         Assert.AreEqual(new BigInteger(63), contract.TestStructAndInstanceAliasing());
         Assert.AreEqual(new BigInteger(255), contract.TestNestedAndEdgeCases());
+        Assert.AreEqual(new BigInteger(32767), contract.TestArrayElementAliasing());
+        Assert.AreEqual(new BigInteger(127), contract.TestRecursiveMixedByRef());
+
+        Assert.ThrowsExactly<TestException>(() => contract.TestArrayElementBoundsProbe(true, false));
+        Assert.ThrowsExactly<TestException>(() => contract.TestArrayElementBoundsProbe(false, false));
+        Assert.ThrowsExactly<TestException>(() => contract.TestArrayElementBoundsProbe(true, true));
+        Assert.ThrowsExactly<TestException>(() => contract.TestArrayElementBoundsProbe(false, true));
     }
 
     public abstract class RefReadonlyContractProxy(SmartContractInitialize initialize)
@@ -596,5 +872,8 @@ public class UnitTest_RefReadonlyParameters
         [DisplayName("testSameVariableAliasing")] public abstract BigInteger? TestSameVariableAliasing();
         [DisplayName("testStructAndInstanceAliasing")] public abstract BigInteger? TestStructAndInstanceAliasing();
         [DisplayName("testNestedAndEdgeCases")] public abstract BigInteger? TestNestedAndEdgeCases();
+        [DisplayName("testArrayElementAliasing")] public abstract BigInteger? TestArrayElementAliasing();
+        [DisplayName("testArrayElementBoundsProbe")] public abstract BigInteger? TestArrayElementBoundsProbe(bool singleParam, bool nullArray);
+        [DisplayName("testRecursiveMixedByRef")] public abstract BigInteger? TestRecursiveMixedByRef();
     }
 }
