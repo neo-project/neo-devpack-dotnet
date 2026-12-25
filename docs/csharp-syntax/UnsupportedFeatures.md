@@ -34,7 +34,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - `ref` argument targeting span element (`ref_argument_span_element`)
 
 - **C# 8 Syntax Checklist**  
-  - Range operators on general arrays (`range_on_general_arrays`)
   - Using declarations (`using_declaration`)
   - Async streams (`async_streams`)
 

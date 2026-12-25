@@ -62,7 +62,7 @@
     "syntax.range-byte-string": {
       "kind": "syntax",
       "state": "partially-supported",
-      "summary": "Range expressions are supported only for documented byte-string receivers.",
+      "summary": "Range expressions are supported for one-dimensional array and string receivers.",
       "match": {
         "syntaxKinds": [
           "RangeExpression"
@@ -70,10 +70,10 @@
       },
       "contexts": {
         "allowed": [
-          "receiver is byte[] or string"
+          "receiver is a one-dimensional array or string"
         ],
         "excluded": [
-          "all other receiver types"
+          "implicit range slicing on other receiver types"
         ]
       },
       "implementation": [
@@ -82,22 +82,22 @@
       "diagnostic": {
         "id": "NC2010",
         "severity": "Error",
-        "guidance": "Use ranges only with a supported byte-string receiver.",
+        "guidance": "Use ranges only with a one-dimensional array or string receiver.",
         "helpLink": "docs/diagnostics/NC2010.md"
       },
       "since": "3.10.0",
       "evidence": [
         {
           "kind": "analyzer-positive",
-          "reference": "tests/Neo.SmartContract.Analyzer.UnitTests/ArrayRangeUsageAnalyzerUnitTests.cs#ByteArrayAndStringRanges_ShouldNotReportDiagnostic"
+          "reference": "tests/Neo.SmartContract.Analyzer.UnitTests/ArrayRangeUsageAnalyzerUnitTests.cs#OneDimensionalArrayAndStringRanges_ShouldNotReportDiagnostic"
         },
         {
           "kind": "analyzer-negative",
-          "reference": "tests/Neo.SmartContract.Analyzer.UnitTests/ArrayRangeUsageAnalyzerUnitTests.cs#GeneralArrayRange_ShouldReportDiagnostic"
+          "reference": "tests/Neo.SmartContract.Analyzer.UnitTests/ArrayRangeUsageAnalyzerUnitTests.cs#UnsupportedRangeReceiver_ShouldReportDiagnostic"
         },
         {
           "kind": "compiler",
-          "reference": "tests/Neo.Compiler.CSharp.UnitTests/UnitTest_ArrayRangeDiagnostic.cs#GeneralArrayRange_ShouldReportTheProfileDiagnostic"
+          "reference": "tests/Neo.Compiler.CSharp.UnitTests/UnitTest_ArrayRangeDiagnostic.cs#UnsupportedRangeReceiver_ShouldReportTheProfileDiagnostic"
         },
         {
           "kind": "runtime",
