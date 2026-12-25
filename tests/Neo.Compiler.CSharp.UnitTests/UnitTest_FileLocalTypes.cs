@@ -397,4 +397,69 @@ public class UnitTest_FileLocalTypes
     {
         public abstract BigInteger? GetValue();
     }
+
+    [TestMethod]
+    public void GenericFileLocalTypeAndAssemblyOutputHaveDistinctDebugIds()
+    {
+        const string sourceA = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            namespace SharedNs;
+
+            file class Box<T>
+            {
+                public static int Eval(int x)
+                {
+                    Func<int, int> fn = v => v + 1;
+                    return fn(x);
+                }
+            }
+
+            public partial class GenericFileContract : SmartContract
+            {
+                public static int CallA(int x) => Box<int>.Eval(x);
+            }
+            """;
+
+        const string sourceB = """
+            namespace SharedNs;
+
+            file class Box<T>
+            {
+                public static int Eval(int x) => x + 10;
+            }
+
+            public partial class GenericFileContract
+            {
+                public static int CallB(int x) => Box<int>.Eval(x);
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        var tempDir = Path.Combine(Path.GetTempPath(), $"neo-file-local-generic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var fileA = Path.Combine(tempDir, "BoxA.cs");
+            var fileB = Path.Combine(tempDir, "BoxB.cs");
+            File.WriteAllText(fileA, sourceA);
+            File.WriteAllText(fileB, sourceB);
+            var contexts = new CompilationEngine(options).CompileSources(fileA, fileB);
+            Assert.AreEqual(1, contexts.Count);
+            var context = contexts[0];
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+            var debugInfo = context.CreateDebugInformation();
+            var ids = ((Neo.Json.JArray)debugInfo["methods"]!).Select(m => m!["id"]!.GetString()!).ToArray();
+            Assert.AreEqual(ids.Length, ids.Distinct().Count());
+            var asm = context.CreateAssembly();
+            Assert.IsTrue(asm.Contains("<int>.Eval", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
