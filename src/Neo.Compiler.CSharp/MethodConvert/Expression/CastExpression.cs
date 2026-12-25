@@ -50,9 +50,9 @@ internal partial class MethodConvert
         ITypeSymbol? sType = rawSourceType is null ? null : ResolveTypeParameters(model, rawSourceType);
         ITypeSymbol tType = ResolveTypeParameters(model, rawTargetType);
 
-        // (Func<int, int>)(x => x + 1) and (Func<int, int>)Method create a delegate exactly like
-        // assigning the lambda or method group to a delegate variable; the operand has no type.
-        if (sType is null && tType.TypeKind == TypeKind.Delegate)
+        // (Func<int, int>)(x => x + 1), (Func<int, int>)Method, and (int[])[1, 2] provide a
+        // target type for an operand that has no natural type of its own.
+        if (sType is null && (tType.TypeKind == TypeKind.Delegate || expression.Expression is CollectionExpressionSyntax))
         {
             ConvertExpression(model, expression.Expression);
             return;

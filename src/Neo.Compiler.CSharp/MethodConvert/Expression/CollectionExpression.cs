@@ -21,6 +21,12 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
+    private readonly record struct EvaluatedByteCollectionItem(
+        bool IsSpread,
+        bool SupportsMemcpy,
+        byte ConstantValue,
+        byte? Slot);
+
     /// <summary>
     /// Converts a collection expression to the appropriate NeoVM instructions.
     /// Determines if the collection is a byte array or a generic collection and calls the appropriate conversion method.
@@ -29,17 +35,41 @@ internal partial class MethodConvert
     /// <param name="expression">The collection expression syntax to convert.</param>
     private void ConvertCollectionExpression(SemanticModel model, CollectionExpressionSyntax expression)
     {
-        var typeSymbol = model.GetTypeInfo(expression).ConvertedType;
+        var typeSymbol = ResolveTypeParameters(
+            model,
+            (model.GetTypeInfo(expression).ConvertedType ?? model.GetOperation(expression)?.Type)!);
+        bool hasSpread = expression.Elements.Any(static p => p is SpreadElementSyntax);
+        bool isReadOnlySpanOfByte = typeSymbol.IsReadOnlySpanOfByte();
 
         // Byte array is considered Buffer type in NeoVM
-        if (IsArrayOfBytes(typeSymbol))
+        if (IsArrayOfBytes(typeSymbol) || isReadOnlySpanOfByte)
         {
-            ConvertByteArrayExpression(model, expression);
+            if (hasSpread)
+                ConvertByteArrayWithSpreads(model, expression);
+            else
+                ConvertByteArrayExpression(model, expression);
+
+            if (isReadOnlySpanOfByte)
+                ChangeType(VM.Types.StackItemType.ByteString);
+            return;
         }
-        else
+
+        if (hasSpread)
         {
-            ConvertGenericCollectionExpression(model, expression);
+            if (typeSymbol is not IArrayTypeSymbol { Rank: 1 } &&
+                !(typeSymbol is INamedTypeSymbol namedTarget &&
+                  (namedTarget.IsFrameworkType("List", 1) || IsSpanType(namedTarget))))
+            {
+                throw CompilationException.UnsupportedSyntax(
+                    expression,
+                    $"Collection expression with spread elements is not supported for target type '{typeSymbol}'.");
+            }
+
+            ConvertGenericCollectionWithSpreads(model, expression);
+            return;
         }
+
+        ConvertGenericCollectionExpression(model, expression);
     }
 
     /// <summary>
@@ -81,7 +111,7 @@ internal partial class MethodConvert
     private static Optional<object?>[] GetConstantValues(SemanticModel model, CollectionExpressionSyntax expression)
     {
         return expression.Elements
-            .Select(p => p is ExpressionElementSyntax exprElement ? model.GetConstantValue(exprElement.Expression) : default)
+            .Select(p => model.GetConstantValue(((ExpressionElementSyntax)p).Expression))
             .ToArray();
     }
 
@@ -100,27 +130,8 @@ internal partial class MethodConvert
         {
             AddInstruction(OpCode.DUP);
             Push(i);
-            ConvertElement(model, expression.Elements[i]);
+            ConvertExpression(model, ((ExpressionElementSyntax)expression.Elements[i]).Expression);
             AddInstruction(OpCode.SETITEM);
-        }
-    }
-
-    /// <summary>
-    /// Converts a single element of a collection expression to NeoVM instructions.
-    /// </summary>
-    /// <param name="model">The semantic model of the code being analyzed.</param>
-    /// <param name="element">The collection element syntax to convert.</param>
-    private void ConvertElement(SemanticModel model, CollectionElementSyntax element)
-    {
-        if (element is ExpressionElementSyntax exprElement)
-        {
-            ConvertExpression(model, exprElement.Expression);
-        }
-        else
-        {
-            throw CompilationException.UnsupportedSyntax(
-                element,
-                $"Collection element type '{element.GetType().Name}' is not supported. Only expression elements are currently supported.");
         }
     }
 
@@ -137,6 +148,180 @@ internal partial class MethodConvert
     }
 
     /// <summary>
+    /// Converts a byte array collection expression containing spread elements into a single
+    /// <see cref="OpCode.NEWBUFFER"/> allocation populated via <see cref="OpCode.MEMCPY"/> and <see cref="OpCode.SETITEM"/>.
+    /// </summary>
+    private void ConvertByteArrayWithSpreads(SemanticModel model, CollectionExpressionSyntax expression)
+    {
+        var items = new EvaluatedByteCollectionItem[expression.Elements.Count];
+        int scalarCount = 0;
+
+        for (int i = 0; i < expression.Elements.Count; i++)
+        {
+            CollectionElementSyntax element = expression.Elements[i];
+            if (element is SpreadElementSyntax spreadElement)
+            {
+                ValidateSpreadOperand(model, spreadElement, out bool requiresNullCheck, out bool supportsMemcpy);
+                ConvertExpression(model, spreadElement.Expression);
+                if (requiresNullCheck)
+                    EmitSpreadNullCheck();
+
+                byte slot = AddAnonymousVariable();
+                AccessSlot(OpCode.STLOC, slot);
+                items[i] = new EvaluatedByteCollectionItem(true, supportsMemcpy, 0, slot);
+            }
+            else
+            {
+                ExpressionSyntax scalarExpression = ((ExpressionElementSyntax)element).Expression;
+                scalarCount++;
+                Optional<object?> constant = model.GetConstantValue(scalarExpression);
+                if (constant.HasValue)
+                {
+                    byte constantByte = (byte)System.Convert.ChangeType(constant.Value, typeof(byte))!;
+                    items[i] = new EvaluatedByteCollectionItem(false, false, constantByte, null);
+                }
+                else
+                {
+                    ConvertExpression(model, scalarExpression);
+                    byte slot = AddAnonymousVariable();
+                    AccessSlot(OpCode.STLOC, slot);
+                    items[i] = new EvaluatedByteCollectionItem(false, false, 0, slot);
+                }
+            }
+        }
+
+        bool hasLengthOnStack = false;
+        if (scalarCount > 0)
+        {
+            Push(scalarCount);
+            hasLengthOnStack = true;
+        }
+
+        foreach (EvaluatedByteCollectionItem item in items)
+        {
+            if (!item.IsSpread)
+                continue;
+
+            AccessSlot(OpCode.LDLOC, item.Slot!.Value);
+            AddInstruction(OpCode.SIZE);
+            if (hasLengthOnStack)
+                AddInstruction(OpCode.ADD);
+            else
+                hasLengthOnStack = true;
+        }
+
+        AddInstruction(OpCode.NEWBUFFER);
+        byte resultSlot = AddAnonymousVariable();
+        AccessSlot(OpCode.STLOC, resultSlot);
+
+        byte offsetSlot = AddAnonymousVariable();
+        Push(0);
+        AccessSlot(OpCode.STLOC, offsetSlot);
+
+        byte? loopLengthSlot = null;
+        byte? loopIndexSlot = null;
+
+        for (int i = 0; i < items.Length; i++)
+        {
+            EvaluatedByteCollectionItem item = items[i];
+            bool advanceOffset = i < items.Length - 1;
+
+            if (!item.IsSpread)
+            {
+                AccessSlot(OpCode.LDLOC, resultSlot);
+                AccessSlot(OpCode.LDLOC, offsetSlot);
+                if (item.Slot.HasValue)
+                    AccessSlot(OpCode.LDLOC, item.Slot.Value);
+                else
+                    Push(item.ConstantValue);
+                AddInstruction(OpCode.SETITEM);
+
+                if (advanceOffset)
+                {
+                    AccessSlot(OpCode.LDLOC, offsetSlot);
+                    AddInstruction(OpCode.INC);
+                    AccessSlot(OpCode.STLOC, offsetSlot);
+                }
+            }
+            else if (item.SupportsMemcpy)
+            {
+                byte spreadSlot = item.Slot!.Value;
+                AccessSlot(OpCode.LDLOC, resultSlot);
+                AccessSlot(OpCode.LDLOC, offsetSlot);
+                AccessSlot(OpCode.LDLOC, spreadSlot);
+                Push(0);
+                AccessSlot(OpCode.LDLOC, spreadSlot);
+                AddInstruction(OpCode.SIZE);
+                if (advanceOffset)
+                {
+                    AddInstruction(OpCode.DUP);
+                    AccessSlot(OpCode.LDLOC, offsetSlot);
+                    AddInstruction(OpCode.ADD);
+                    AccessSlot(OpCode.STLOC, offsetSlot);
+                }
+                AddInstruction(OpCode.MEMCPY);
+            }
+            else
+            {
+                loopLengthSlot ??= AddAnonymousVariable();
+                loopIndexSlot ??= AddAnonymousVariable();
+                EmitByteArraySpreadCopyLoop(resultSlot, offsetSlot, item.Slot!.Value, loopLengthSlot.Value, loopIndexSlot.Value);
+            }
+        }
+
+        AccessSlot(OpCode.LDLOC, resultSlot);
+
+        if (loopIndexSlot.HasValue)
+            RemoveAnonymousVariable(loopIndexSlot.Value);
+        if (loopLengthSlot.HasValue)
+            RemoveAnonymousVariable(loopLengthSlot.Value);
+        RemoveAnonymousVariable(offsetSlot);
+        RemoveAnonymousVariable(resultSlot);
+        foreach (EvaluatedByteCollectionItem item in items)
+        {
+            if (item.Slot.HasValue)
+                RemoveAnonymousVariable(item.Slot.Value);
+        }
+    }
+
+    private void EmitByteArraySpreadCopyLoop(
+        byte resultSlot,
+        byte offsetSlot,
+        byte spreadSlot,
+        byte lengthSlot,
+        byte indexSlot)
+    {
+        AccessSlot(OpCode.LDLOC, spreadSlot);
+        AddInstruction(OpCode.SIZE);
+        AccessSlot(OpCode.STLOC, lengthSlot);
+        Push(0);
+        AccessSlot(OpCode.STLOC, indexSlot);
+
+        JumpTarget loopBody = new();
+        JumpTarget loopCondition = new();
+        Jump(OpCode.JMP_L, loopCondition);
+
+        loopBody.Instruction = AccessSlot(OpCode.LDLOC, resultSlot);
+        AccessSlot(OpCode.LDLOC, offsetSlot);
+        AccessSlot(OpCode.LDLOC, spreadSlot);
+        AccessSlot(OpCode.LDLOC, indexSlot);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.SETITEM);
+
+        AccessSlot(OpCode.LDLOC, offsetSlot);
+        AddInstruction(OpCode.INC);
+        AccessSlot(OpCode.STLOC, offsetSlot);
+
+        AccessSlot(OpCode.LDLOC, indexSlot);
+        AddInstruction(OpCode.INC);
+        AccessSlot(OpCode.STLOC, indexSlot);
+
+        loopCondition.Instruction = AccessSlot(OpCode.LDLOC, indexSlot);
+        AccessSlot(OpCode.LDLOC, lengthSlot);
+        Jump(OpCode.JMPLT_L, loopBody);
+    }
+
+    /// <summary>
     /// Converts a generic collection expression to NeoVM instructions.
     /// Creates an array by pushing elements onto the stack and then packing them.
     /// </summary>
@@ -148,12 +333,140 @@ internal partial class MethodConvert
             expression.Elements.ToArray(),
             element =>
             {
-                ConvertElement(model, element);
-                if (element is ExpressionElementSyntax expressionElement)
-                    CopyStructValueBeforeStore(model, null, expressionElement.Expression);
+                ExpressionSyntax expressionElement = ((ExpressionElementSyntax)element).Expression;
+                ConvertExpression(model, expressionElement);
+                CopyStructValueBeforeStore(model, null, expressionElement);
             },
             OpCode.PACK,
-            element => element is ExpressionElementSyntax expressionElement &&
-                CanDeferExpressionEmission(model, expressionElement.Expression));
+            element => CanDeferExpressionEmission(model, ((ExpressionElementSyntax)element).Expression));
+    }
+
+    /// <summary>
+    /// Converts an array-backed collection expression containing spread elements into
+    /// <see cref="OpCode.NEWARRAY0"/> populated in strict left-to-right order via <see cref="OpCode.APPEND"/>.
+    /// </summary>
+    private void ConvertGenericCollectionWithSpreads(SemanticModel model, CollectionExpressionSyntax expression)
+    {
+        AddInstruction(OpCode.NEWARRAY0);
+        byte resultSlot = AddAnonymousVariable();
+        AccessSlot(OpCode.STLOC, resultSlot);
+
+        byte spreadSlot = AddAnonymousVariable();
+        byte lengthSlot = AddAnonymousVariable();
+        byte indexSlot = AddAnonymousVariable();
+
+        foreach (CollectionElementSyntax element in expression.Elements)
+        {
+            if (element is SpreadElementSyntax spreadElement)
+            {
+                ITypeSymbol spreadElementType = ValidateSpreadOperand(model, spreadElement, out bool requiresNullCheck, out _);
+                ConvertExpression(model, spreadElement.Expression);
+                if (requiresNullCheck)
+                    EmitSpreadNullCheck();
+
+                AddInstruction(OpCode.DUP);
+                AccessSlot(OpCode.STLOC, spreadSlot);
+                AddInstruction(OpCode.SIZE);
+                AccessSlot(OpCode.STLOC, lengthSlot);
+                Push(0);
+                AccessSlot(OpCode.STLOC, indexSlot);
+
+                JumpTarget loopBody = new();
+                JumpTarget loopCondition = new();
+                Jump(OpCode.JMP_L, loopCondition);
+
+                loopBody.Instruction = AccessSlot(OpCode.LDLOC, resultSlot);
+                AccessSlot(OpCode.LDLOC, spreadSlot);
+                AccessSlot(OpCode.LDLOC, indexSlot);
+                AddInstruction(OpCode.PICKITEM);
+                EmitStructCopyForType(spreadElementType);
+                AddInstruction(OpCode.APPEND);
+
+                AccessSlot(OpCode.LDLOC, indexSlot);
+                AddInstruction(OpCode.INC);
+                AccessSlot(OpCode.STLOC, indexSlot);
+
+                loopCondition.Instruction = AccessSlot(OpCode.LDLOC, indexSlot);
+                AccessSlot(OpCode.LDLOC, lengthSlot);
+                Jump(OpCode.JMPLT_L, loopBody);
+            }
+            else
+            {
+                ExpressionSyntax scalarExpression = ((ExpressionElementSyntax)element).Expression;
+                AccessSlot(OpCode.LDLOC, resultSlot);
+                ConvertExpression(model, scalarExpression);
+                CopyStructValueBeforeStore(model, null, scalarExpression);
+                AddInstruction(OpCode.APPEND);
+            }
+        }
+
+        AccessSlot(OpCode.LDLOC, resultSlot);
+        RemoveAnonymousVariable(indexSlot);
+        RemoveAnonymousVariable(lengthSlot);
+        RemoveAnonymousVariable(spreadSlot);
+        RemoveAnonymousVariable(resultSlot);
+    }
+
+    private ITypeSymbol ValidateSpreadOperand(
+        SemanticModel model,
+        SpreadElementSyntax spreadElement,
+        out bool requiresNullCheck,
+        out bool supportsMemcpy)
+    {
+        ITypeSymbol spreadType = ResolveTypeParameters(model, model.GetTypeInfo(spreadElement.Expression).Type!);
+
+        if (spreadType is IArrayTypeSymbol { Rank: 1 } arrayType)
+        {
+            requiresNullCheck = true;
+            supportsMemcpy = arrayType.ElementType.SpecialType == SpecialType.System_Byte;
+            return arrayType.ElementType;
+        }
+
+        if (spreadType is INamedTypeSymbol namedType)
+        {
+            if (namedType.IsFrameworkType("List", 1))
+            {
+                requiresNullCheck = true;
+                supportsMemcpy = false;
+                return namedType.TypeArguments[0];
+            }
+
+            if (namedType.IsReadOnlySpanOfByte())
+            {
+                requiresNullCheck = false;
+                supportsMemcpy = true;
+                return namedType.TypeArguments[0];
+            }
+
+            if (IsSpanType(namedType))
+            {
+                requiresNullCheck = false;
+                supportsMemcpy = false;
+                return namedType.TypeArguments[0];
+            }
+        }
+
+        throw CompilationException.UnsupportedSyntax(
+            spreadElement,
+            $"Collection spread operand of type '{spreadType}' is not supported. Only single-dimensional arrays, Neo.SmartContract.Framework.List<T>, and spans are supported.");
+    }
+
+    private void EmitSpreadNullCheck()
+    {
+        JumpTarget notNullTarget = new();
+        AddInstruction(OpCode.DUP);
+        AddInstruction(OpCode.ISNULL);
+        Jump(OpCode.JMPIFNOT_L, notNullTarget);
+        RestoreMethodStackDepth();
+        Push("Null reference");
+        AddInstruction(OpCode.THROW);
+        notNullTarget.Instruction = AddInstruction(OpCode.NOP);
+    }
+
+    private void EmitStructCopyForType(ITypeSymbol type)
+    {
+        ITypeSymbol underlying = GetNonNullableValueType(type);
+        if (underlying.IsStructArray())
+            EmitLiftedUnaryOperation(type, () => CopyStructValue(underlying));
     }
 }

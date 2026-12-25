@@ -1,0 +1,503 @@
+// Copyright (C) 2015-2026 The Neo Project.
+//
+// UnitTest_CollectionSpread.cs file belongs to the neo project and is free
+// software distributed under the MIT software license, see the
+// accompanying file LICENSE in the main directory of the
+// repository or http://www.opensource.org/licenses/mit-license.php
+// for more details.
+//
+// Redistribution and use in source and binary forms with or without
+// modifications are permitted.
+
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.SmartContract.Testing;
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using System.Numerics;
+
+namespace Neo.Compiler.CSharp.UnitTests;
+
+[TestClass]
+public class UnitTest_CollectionSpread
+{
+    private const string SpreadContractSource = """
+        using Neo.SmartContract.Framework;
+        using Neo.SmartContract.Framework.Attributes;
+        using System;
+        using System.ComponentModel;
+
+        public class SpreadContract : SmartContract
+        {
+            private static int _trace;
+
+            public struct Point
+            {
+                public int X;
+                public int Y;
+            }
+
+            public struct Segment
+            {
+                public Point Start;
+            }
+
+            private static T[] GenericMerge<T>(T[] a, T[] b) => [..a, ..b];
+
+            private static int SpanRoundTripHelper(int[] a)
+            {
+                ReadOnlySpan<int> span = [..a, 5];
+                int[] expanded = [..span, 6];
+                int sum = 0;
+                foreach (int v in expanded)
+                    sum = sum * 10 + v;
+                return sum;
+            }
+
+            private static byte NextByte(int tag, byte value)
+            {
+                _trace = _trace * 10 + tag;
+                return value;
+            }
+
+            private static byte[] NextBytes(int tag, byte first, byte second)
+            {
+                _trace = _trace * 10 + tag;
+                return [first, second];
+            }
+
+            private static int NextInt(int tag, int value)
+            {
+                _trace = _trace * 10 + tag;
+                return value;
+            }
+
+            private static int[] NextInts(int tag, int first, int second)
+            {
+                _trace = _trace * 10 + tag;
+                return [first, second];
+            }
+
+            private static byte[]? GetNullBytes(int tag)
+            {
+                _trace = _trace * 10 + tag;
+                return null;
+            }
+
+            private static int[]? GetNullInts(int tag)
+            {
+                _trace = _trace * 10 + tag;
+                return null;
+            }
+
+            private static int Combine(int[] values, int extra) => values.Length + extra;
+
+            [DisplayName("byteCloneAndMutate")]
+            public static byte[] ByteCloneAndMutate(byte[] a)
+            {
+                byte[] copy = [..a];
+                copy[0] = 0xFF;
+                return [..copy, ..a];
+            }
+
+            [DisplayName("byteMixed")]
+            public static byte[] ByteMixed(byte prefix, byte[] a, byte suffix, byte[] b)
+            {
+                return [0x01, prefix, ..a, 0x02, ..b, suffix];
+            }
+
+            [DisplayName("byteStorageKey")]
+            public static byte[] ByteStorageKey(byte prefix, UInt160 account, ByteString tokenId)
+            {
+                return [prefix, ..(byte[])account, ..(byte[])tokenId];
+            }
+
+            [DisplayName("byteEmptySpreads")]
+            public static byte[] ByteEmptySpreads()
+            {
+                byte[] empty = [];
+                byte[] single = [..empty, 0x05, ..empty];
+                byte[] onlyEmpty = [..empty];
+                return [..onlyEmpty, ..single, ..onlyEmpty];
+            }
+
+            [DisplayName("byteSpanAndListSpreads")]
+            public static byte[] ByteSpanAndListSpreads(byte[] a)
+            {
+                List<byte> list = [0xAA, 0xBB];
+                List<byte> emptyList = [];
+                ReadOnlySpan<byte> span = [0x01, ..a, .."neo"u8];
+                return [..emptyList, ..span, ..ReadOnlySpan<byte>.Empty, ..list, 0xFF];
+            }
+
+            [DisplayName("byteNestedAndGeneric")]
+            public static byte[] ByteNestedAndGeneric(byte[] a, byte[] b)
+            {
+                byte[] nested = [..(byte[])[0x10, ..a], ..(byte[])[..b, 0x20]];
+                return GenericMerge<byte>(nested, [0x30]);
+            }
+
+            [DisplayName("byteEvalOrder")]
+            public static int ByteEvalOrder()
+            {
+                _trace = 0;
+                byte[] result = [NextByte(1, 0x01), ..NextBytes(2, 0x02, 0x03), NextByte(3, 0x04), ..NextBytes(4, 0x05, 0x06)];
+                return _trace * 100 + result.Length * 10 + result[5];
+            }
+
+            [DisplayName("byteNullSpreadCaught")]
+            public static int ByteNullSpreadCaught()
+            {
+                _trace = 0;
+                try
+                {
+                    byte[] result = [NextByte(1, 0x01), ..GetNullBytes(2)!, NextByte(3, 0x02)];
+                    return result.Length;
+                }
+                catch (Exception)
+                {
+                    return _trace * 10 + 9;
+                }
+            }
+
+            [DisplayName("intSpread")]
+            public static int[] IntSpread(int[] a, int[] b)
+            {
+                int[] empty = [];
+                int[] merged = [..empty, ..a, 99, ..b, ..empty];
+                return [..merged];
+            }
+
+            [DisplayName("intEmptyOnly")]
+            public static int[] IntEmptyOnly()
+            {
+                int[] empty = [];
+                return [..empty];
+            }
+
+            [DisplayName("stringSpread")]
+            public static string[] StringSpread(string[] a, string[] b)
+            {
+                return [..a, "mid", ..b];
+            }
+
+            [DisplayName("hashSpread")]
+            public static UInt160[] HashSpread(UInt160[] a, UInt160 extra)
+            {
+                return [..a, extra];
+            }
+
+            [DisplayName("listSpread")]
+            public static int[] ListSpread(int[] a, int[] b)
+            {
+                List<int> listA = [..a, 50];
+                List<int> listB = [60, ..b];
+                List<int> combined = [..listA, ..listB];
+                return [..combined];
+            }
+
+            [DisplayName("byteListTarget")]
+            public static int ByteListTarget(byte[] a)
+            {
+                List<byte> list = [0x01, ..a, 0x02];
+                int total = 0;
+                foreach (byte b in list)
+                    total = total * 100 + b;
+                return total;
+            }
+
+            [DisplayName("spanIntSpread")]
+            public static int SpanIntSpread(int[] a) => SpanRoundTripHelper(a);
+
+            [DisplayName("structSpreadIsolation")]
+            public static int StructSpreadIsolation()
+            {
+                Point p1 = new Point { X = 1, Y = 2 };
+                Point p2 = new Point { X = 3, Y = 4 };
+                Point extra = new Point { X = 5, Y = 6 };
+                Point[] pts = [p1, p2];
+                Point[] all = [..pts, extra];
+                all[0].X = 99;
+                all[2].X = 88;
+
+                Segment[] segs = [new Segment { Start = new Point { X = 7, Y = 8 } }];
+                Segment[] segCopy = [..segs];
+                segCopy[0].Start.X = 77;
+
+                Point[] genericMerged = GenericMerge<Point>(pts, [extra]);
+                genericMerged[0].X = 66;
+
+                return pts[0].X * 1000 + extra.X * 100 + segs[0].Start.X * 10 + all[1].X;
+            }
+
+            [DisplayName("nullableStructSpread")]
+            public static int NullableStructSpread()
+            {
+                Point?[] source = [new Point { X = 4, Y = 1 }, null];
+                Point? extra = new Point { X = 9, Y = 2 };
+                Point?[] merged = [..source, null, extra];
+
+                Point first = merged[0]!.Value;
+                first.X = 55;
+                merged[0] = first;
+
+                int nullCount = (merged[1] is null ? 1 : 0) + (merged[2] is null ? 1 : 0);
+                return source[0]!.Value.X * 1000 + merged[0]!.Value.X * 10 + nullCount + (merged[3]!.Value.X == 9 ? 0 : 10000);
+            }
+
+            [DisplayName("intEvalOrder")]
+            public static int IntEvalOrder()
+            {
+                _trace = 0;
+                int[] values = [NextInt(1, 10), ..NextInts(2, 20, 30), NextInt(3, 40), ..NextInts(4, 50, 60)];
+                return _trace * 100 + values.Length * 10 + (values[5] / 10);
+            }
+
+            [DisplayName("intNullSpreadCaught")]
+            public static int IntNullSpreadCaught()
+            {
+                _trace = 0;
+                int firstResult;
+                try
+                {
+                    firstResult = Combine([NextInt(1, 10), ..GetNullInts(2)!, NextInt(3, 20)], NextInt(4, 1));
+                }
+                catch (Exception)
+                {
+                    firstResult = _trace * 10 + 7;
+                }
+
+                _trace = 0;
+                int secondResult;
+                try
+                {
+                    List<int>? nullList = null;
+                    secondResult = Combine([..nullList!], NextInt(5, 1));
+                }
+                catch (Exception)
+                {
+                    secondResult = _trace == 0 ? 8 : 0;
+                }
+
+                return firstResult * 10 + secondResult;
+            }
+
+            [DisplayName("nestedAndJagged")]
+            public static int[] NestedAndJagged(int[] a, int[] b)
+            {
+                int[] flat = [..(int[])[1, 2], 3, ..(int[])[4, 5]];
+                int[] deep = [..(int[])[0, ..a], 99, ..(int[])[..b, 100]];
+                int[][] jagged = [[..flat], [..deep]];
+                return [..jagged[0], ..jagged[1]];
+            }
+
+            [Safe]
+            [DisplayName("safeSpread")]
+            public static byte[] SafeSpread(byte[] a, byte[] b) => [0xAA, ..a, ..b];
+        }
+        """;
+
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    [TestMethod]
+    public void CollectionSpread_AllScenariosWorkAcrossOptimizations(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(SpreadContractSource, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<SpreadContract>(context.CreateExecutable(), context.CreateManifest());
+
+        // byte[] spreads
+        CollectionAssert.AreEqual(new byte[] { 0xFF, 0x20, 0x10, 0x20 }, contract.ByteCloneAndMutate([0x10, 0x20]));
+        CollectionAssert.AreEqual(
+            new byte[] { 0x01, 0xAA, 0x10, 0x11, 0x02, 0x20, 0x21, 0xBB },
+            contract.ByteMixed(0xAA, [0x10, 0x11], 0xBB, [0x20, 0x21]));
+
+        var account = UInt160.Parse("0x0102030405060708090a0b0c0d0e0f1011121314");
+        byte[] tokenId = [0xDE, 0xAD];
+        byte[] expectedKey = [0x55, ..account.GetSpan().ToArray(), ..tokenId];
+        CollectionAssert.AreEqual(expectedKey, contract.ByteStorageKey(0x55, account, tokenId));
+
+        CollectionAssert.AreEqual(new byte[] { 0x05 }, contract.ByteEmptySpreads());
+        CollectionAssert.AreEqual(
+            new byte[] { 0x01, 0x09, (byte)'n', (byte)'e', (byte)'o', 0xAA, 0xBB, 0xFF },
+            contract.ByteSpanAndListSpreads([0x09]));
+        CollectionAssert.AreEqual(
+            new byte[] { 0x10, 0x01, 0x02, 0x20, 0x30 },
+            contract.ByteNestedAndGeneric([0x01], [0x02]));
+        Assert.AreEqual(new BigInteger(123466), contract.ByteEvalOrder());
+        Assert.AreEqual(new BigInteger(129), contract.ByteNullSpreadCaught());
+
+        // int[], string[], UInt160[], List<T>, ReadOnlySpan<T> spreads
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 1, 2, 99, 3, 4 },
+            contract.IntSpread([1, 2], [3, 4])!.Cast<BigInteger>().ToArray());
+        Assert.AreEqual(0, contract.IntEmptyOnly()!.Count);
+
+        CollectionAssert.AreEqual(
+            new[] { "a", "b", "mid", "c" },
+            contract.StringSpread(["a", "b"], ["c"])!.Cast<VM.Types.ByteString>().Select(p => p.GetString()).ToArray());
+
+        var extraHash = UInt160.Parse("0x1111111111111111111111111111111111111111");
+        var hashes = contract.HashSpread([account], extraHash)!.Cast<VM.Types.ByteString>().Select(p => p.GetSpan().ToArray()).ToArray();
+        Assert.AreEqual(2, hashes.Length);
+        CollectionAssert.AreEqual(account.GetSpan().ToArray(), hashes[0]);
+        CollectionAssert.AreEqual(extraHash.GetSpan().ToArray(), hashes[1]);
+
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 1, 50, 60, 2, 3 },
+            contract.ListSpread([1], [2, 3])!.Cast<BigInteger>().ToArray());
+        Assert.AreEqual(new BigInteger(1050602), contract.ByteListTarget([5, 6]));
+        Assert.AreEqual(new BigInteger(1256), contract.SpanIntSpread([1, 2]));
+
+        // Struct & nullable struct value-copy isolation
+        Assert.AreEqual(new BigInteger(1573), contract.StructSpreadIsolation());
+        Assert.AreEqual(new BigInteger(4552), contract.NullableStructSpread());
+
+        // Evaluation order, null catch, nested/jagged, and [Safe]
+        Assert.AreEqual(new BigInteger(123466), contract.IntEvalOrder());
+        Assert.AreEqual(new BigInteger(1278), contract.IntNullSpreadCaught());
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 1, 2, 3, 4, 5, 0, 7, 99, 8, 100 },
+            contract.NestedAndJagged([7], [8])!.Cast<BigInteger>().ToArray());
+        CollectionAssert.AreEqual(new byte[] { 0xAA, 0x01, 0x02 }, contract.SafeSpread([0x01], [0x02]));
+    }
+
+    [TestMethod]
+    public void CollectionSpread_UnsupportedOperandOrTarget_FailsCompilation()
+    {
+        const string unsupportedOperandSource = """
+            using Neo.SmartContract.Framework;
+            using System.Collections;
+            using System.Collections.Generic;
+
+            public class BadOperandContract : SmartContract
+            {
+                public class CustomSeq : IEnumerable<int>
+                {
+                    public IEnumerator<int> GetEnumerator() => null!;
+                    IEnumerator IEnumerable.GetEnumerator() => null!;
+                }
+
+                public static int[] SpreadCustom(CustomSeq seq) => [..seq];
+            }
+            """;
+
+        var operandContext = TestHelper.CompileSingleContract(unsupportedOperandSource);
+        Assert.IsFalse(operandContext.Success);
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, operandContext.Diagnostics.Select(p => p.ToString())),
+            "Collection spread operand of type");
+
+        const string unsupportedStringSpreadSource = """
+            using Neo.SmartContract.Framework;
+
+            public class BadStringSpreadContract : SmartContract
+            {
+                public static char[] SpreadString(string text) => [..text];
+            }
+            """;
+
+        var stringContext = TestHelper.CompileSingleContract(unsupportedStringSpreadSource);
+        Assert.IsFalse(stringContext.Success);
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, stringContext.Diagnostics.Select(p => p.ToString())),
+            "Collection spread operand of type");
+
+        const string unsupportedTargetSource = """
+            using Neo.SmartContract.Framework;
+            using System.Collections;
+            using System.Collections.Generic;
+
+            public class BadTargetContract : SmartContract
+            {
+                public class CustomCollection : IEnumerable<int>
+                {
+                    public void Add(int item) { }
+                    public IEnumerator<int> GetEnumerator() => null!;
+                    IEnumerator IEnumerable.GetEnumerator() => null!;
+                }
+
+                public static CustomCollection SpreadIntoCustom(int[] values) => [..values];
+            }
+            """;
+
+        var targetContext = TestHelper.CompileSingleContract(unsupportedTargetSource);
+        Assert.IsFalse(targetContext.Success);
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, targetContext.Diagnostics.Select(p => p.ToString())),
+            "Collection expression with spread elements is not supported for target type");
+    }
+
+    public abstract class SpreadContract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("byteCloneAndMutate")]
+        public abstract byte[]? ByteCloneAndMutate(byte[] a);
+
+        [DisplayName("byteMixed")]
+        public abstract byte[]? ByteMixed(BigInteger prefix, byte[] a, BigInteger suffix, byte[] b);
+
+        [DisplayName("byteStorageKey")]
+        public abstract byte[]? ByteStorageKey(BigInteger prefix, UInt160 account, byte[] tokenId);
+
+        [DisplayName("byteEmptySpreads")]
+        public abstract byte[]? ByteEmptySpreads();
+
+        [DisplayName("byteSpanAndListSpreads")]
+        public abstract byte[]? ByteSpanAndListSpreads(byte[] a);
+
+        [DisplayName("byteNestedAndGeneric")]
+        public abstract byte[]? ByteNestedAndGeneric(byte[] a, byte[] b);
+
+        [DisplayName("byteEvalOrder")]
+        public abstract BigInteger? ByteEvalOrder();
+
+        [DisplayName("byteNullSpreadCaught")]
+        public abstract BigInteger? ByteNullSpreadCaught();
+
+        [DisplayName("intSpread")]
+        public abstract IList<object>? IntSpread(IList<object> a, IList<object> b);
+
+        [DisplayName("intEmptyOnly")]
+        public abstract IList<object>? IntEmptyOnly();
+
+        [DisplayName("stringSpread")]
+        public abstract IList<object>? StringSpread(IList<object> a, IList<object> b);
+
+        [DisplayName("hashSpread")]
+        public abstract IList<object>? HashSpread(IList<object> a, UInt160 extra);
+
+        [DisplayName("listSpread")]
+        public abstract IList<object>? ListSpread(IList<object> a, IList<object> b);
+
+        [DisplayName("byteListTarget")]
+        public abstract BigInteger? ByteListTarget(byte[] a);
+
+        [DisplayName("spanIntSpread")]
+        public abstract BigInteger? SpanIntSpread(IList<object> a);
+
+        [DisplayName("structSpreadIsolation")]
+        public abstract BigInteger? StructSpreadIsolation();
+
+        [DisplayName("nullableStructSpread")]
+        public abstract BigInteger? NullableStructSpread();
+
+        [DisplayName("intEvalOrder")]
+        public abstract BigInteger? IntEvalOrder();
+
+        [DisplayName("intNullSpreadCaught")]
+        public abstract BigInteger? IntNullSpreadCaught();
+
+        [DisplayName("nestedAndJagged")]
+        public abstract IList<object>? NestedAndJagged(IList<object> a, IList<object> b);
+
+        [DisplayName("safeSpread")]
+        public abstract byte[]? SafeSpread(byte[] a, byte[] b);
+    }
+}

@@ -797,6 +797,7 @@ internal partial class MethodConvert
                 case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
                 case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
                 case ConditionalAccessExpressionSyntax:
+                case SpreadElementSyntax:
                     return true;
                 case ExpressionSyntax convertedExpression when model.GetConversion(convertedExpression) is { IsUserDefined: true, MethodSymbol: { } conversion } &&
                     !IsNoOpConversion(conversion):
