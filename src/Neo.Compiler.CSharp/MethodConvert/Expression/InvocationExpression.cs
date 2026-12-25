@@ -225,7 +225,7 @@ internal partial class MethodConvert
             AccessSlot(OpCode.LDLOC, targetSlot);
             Instruction callInstruction = AddInstruction(OpCode.CALLA);
             _delegateCallSignatures[callInstruction] = (invoke.Parameters.Length, !invoke.ReturnsVoid);
-            EmitOutStaticFieldSync(invoke.Parameters);
+            EmitOutStaticFieldSync(invoke.Parameters, skipBoundInstanceParams: true);
         }
         finally
         {
