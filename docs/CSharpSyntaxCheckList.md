@@ -20,6 +20,7 @@ The normative support states, evidence requirements, diagnostic policy, and comp
 - [C# 12](csharp-syntax/csharp-12.md)
 - [C# 13](csharp-syntax/csharp-13.md)
 - [C# 14](csharp-syntax/csharp-14.md)
+- [C# 15](csharp-syntax/csharp-15.md)
 
 ## How the probes work
 
