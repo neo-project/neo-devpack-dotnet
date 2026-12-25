@@ -30,7 +30,7 @@ int[] numbers = [1, 2, 3];
 
 Status: supported
 Scope: class
-Notes: Spread elements such as `[..values]` are supported for arrays, byte arrays, Neo framework `List<T>`, and spans, preserving left-to-right evaluation order and struct value semantics.
+Notes: Spread elements such as `[..values]` are supported for arrays, byte arrays, Neo framework `List<T>`, and spans (`Span<T>` and `ReadOnlySpan<T>`), preserving left-to-right evaluation order and struct value semantics. Spread construction is supported for `Span<T>`, while mutable `Span<T>` indexing remains unsupported and is tracked separately.
 ```csharp
 public static int[] Clone(int[] values)
 {

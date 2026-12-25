@@ -351,6 +351,15 @@ public class UnitTest_CollectionSpread
             [DisplayName("safeSpread")]
             public static byte[] SafeSpread(byte[] a, byte[] b) => [0xAA, ..a, ..b];
 
+            [Safe]
+            [DisplayName("safeStringSpanLength")]
+            public static int SafeStringSpanLength(string? text)
+            {
+                ReadOnlySpan<char> chars = text;
+                char[] a = ['a', ..chars, 'b'];
+                return a.Length;
+            }
+
             [DisplayName("byteMutationAfterSpread")]
             public static byte[] ByteMutationAfterSpread()
             {
@@ -546,6 +555,32 @@ public class UnitTest_CollectionSpread
                 ReadOnlySpan<char> explicitNonNullChars = (ReadOnlySpan<char>)nonNullText;
                 char[] a4 = ['a', ..explicitNonNullChars, 'b'];
 
+                string emptyText = "";
+                ReadOnlySpan<char> emptyChars = emptyText;
+                char[] emptySpread = ['a', ..emptyChars, 'b'];
+
+                string latinText = "é";
+                ReadOnlySpan<char> latinChars = latinText;
+                char[] latinWrapped = ['a', ..latinChars, 'b'];
+                char[] latinOnly = [..latinChars];
+                ReadOnlySpan<char> explicitLatinChars = (ReadOnlySpan<char>)latinText;
+                char[] explicitLatinOnly = [..explicitLatinChars];
+
+                string cjkText = "中";
+                ReadOnlySpan<char> cjkChars = cjkText;
+                char[] cjkWrapped = ['a', ..cjkChars, 'b'];
+
+                string emojiText = "😀";
+                ReadOnlySpan<char> emojiChars = emojiText;
+                char[] emojiWrapped = ['a', ..emojiChars, 'b'];
+
+                string mixedText = "aé中😀b";
+                ReadOnlySpan<char> mixedChars = mixedText;
+                char[] mixedSpread = [..mixedChars];
+                int foreachSum = 0;
+                foreach (char c in mixedChars)
+                    foreachSum += c;
+
                 return [
                     a1.Length,
                     a2.Length,
@@ -557,7 +592,31 @@ public class UnitTest_CollectionSpread
                     a4.Length,
                     a4[1],
                     a4[2],
-                    nullChars.IsEmpty && explicitNullChars.Length == 0 ? 1 : 0
+                    nullChars.IsEmpty && explicitNullChars.Length == 0 && emptyChars.IsEmpty && emptySpread.Length == 2 ? 1 : 0,
+                    latinChars.Length,
+                    latinWrapped.Length,
+                    latinWrapped[0],
+                    latinWrapped[1],
+                    latinWrapped[2],
+                    latinOnly.Length,
+                    latinOnly[0],
+                    explicitLatinOnly[0],
+                    cjkChars.Length,
+                    cjkWrapped.Length,
+                    cjkWrapped[1],
+                    emojiChars.Length,
+                    emojiWrapped.Length,
+                    emojiWrapped[1],
+                    emojiWrapped[2],
+                    mixedChars.Length,
+                    mixedSpread.Length,
+                    mixedSpread[0],
+                    mixedSpread[1],
+                    mixedSpread[2],
+                    mixedSpread[3],
+                    mixedSpread[4],
+                    mixedSpread[5],
+                    foreachSum
                 ];
             }
 
@@ -666,6 +725,10 @@ public class UnitTest_CollectionSpread
             new BigInteger[] { 1, 2, 3, 4, 5, 0, 7, 99, 8, 100 },
             contract.NestedAndJagged([7], [8])!.Cast<BigInteger>().ToArray());
         CollectionAssert.AreEqual(new byte[] { 0xAA, 0x01, 0x02 }, contract.SafeSpread([0x01], [0x02]));
+        Assert.AreEqual(new BigInteger(3), contract.SafeStringSpanLength("é"));
+        Assert.AreEqual(new BigInteger(4), contract.SafeStringSpanLength("😀"));
+        Assert.AreEqual(new BigInteger(2), contract.SafeStringSpanLength(""));
+        Assert.AreEqual(new BigInteger(2), contract.SafeStringSpanLength(null));
 
         // Mutation-after-spread snapshot semantics for byte[], List<byte>, Span<byte>, ReadOnlySpan<byte>
         CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, contract.ByteMutationAfterSpread());
@@ -701,7 +764,15 @@ public class UnitTest_CollectionSpread
 
         // Null and non-null string -> ReadOnlySpan<char> conversions (implicit and explicit) and spread
         CollectionAssert.AreEqual(
-            new BigInteger[] { 2, 2, 4, 'a', 'x', 'y', 'b', 4, 'x', 'y', 1 },
+            new BigInteger[]
+            {
+                2, 2, 4, 'a', 'x', 'y', 'b', 4, 'x', 'y', 1,
+                1, 3, 'a', 233, 'b', 1, 233, 233,
+                1, 3, 20013,
+                2, 4, 0xD83D, 0xDE00,
+                6, 6, 'a', 233, 20013, 0xD83D, 0xDE00, 'b',
+                'a' + 233 + 20013 + 0xD83D + 0xDE00 + 'b'
+            },
             contract.StringToReadOnlySpanCharConversions()!.Cast<BigInteger>().ToArray());
 
         // ReadOnlySpan<byte>.ToArray() and Span<byte>.ToArray() always allocate a fresh Buffer copy
@@ -883,6 +954,9 @@ public class UnitTest_CollectionSpread
 
         [DisplayName("safeSpread")]
         public abstract byte[]? SafeSpread(byte[] a, byte[] b);
+
+        [DisplayName("safeStringSpanLength")]
+        public abstract BigInteger? SafeStringSpanLength(string? text);
 
         [DisplayName("byteMutationAfterSpread")]
         public abstract byte[]? ByteMutationAfterSpread();

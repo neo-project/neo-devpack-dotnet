@@ -108,8 +108,13 @@ internal partial class MethodConvert
         if (typeInfo.ConvertedType is null || !typeInfo.ConvertedType.IsSpanType())
             return false;
 
+        if (typeInfo.Type?.SpecialType == SpecialType.System_String)
+        {
+            EmitStringToCharSpan(model);
+            return true;
+        }
+
         if (typeInfo.Type is IArrayTypeSymbol
-            || typeInfo.Type?.SpecialType == SpecialType.System_String
             || UnwrapParentheses(syntax).IsKind(SyntaxKind.NullLiteralExpression))
         {
             ITypeSymbol targetType = ResolveTypeParameters(model, typeInfo.ConvertedType);
