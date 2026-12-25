@@ -642,6 +642,17 @@ namespace Neo.Compiler
             return prefix + name;
         }
 
+        private static readonly Dictionary<RefKind, string> DebugRefKindPrefixes = new()
+        {
+            [RefKind.Ref] = "ref ",
+            [RefKind.Out] = "out ",
+            [RefKind.In] = "in ",
+            [RefKind.RefReadOnlyParameter] = "ref readonly ",
+        };
+
+        private static string FormatDebugParameter(IParameterSymbol parameter)
+            => DebugRefKindPrefixes.GetValueOrDefault(parameter.RefKind, string.Empty) + FormatDebugTypeName(parameter.Type);
+
         private static string FormatDebugMethodId(IMethodSymbol symbol, ISymbol? typeOfContext = null)
         {
             string methodId;
@@ -652,7 +663,7 @@ namespace Neo.Compiler
                 string typeArgs = symbol.TypeArguments.Length > 0
                     ? $"<{string.Join(", ", symbol.TypeArguments.Select(FormatDebugTypeName))}>"
                     : string.Empty;
-                string parameters = string.Join(", ", symbol.Parameters.Select(p => FormatDebugTypeName(p.Type)));
+                string parameters = string.Join(", ", symbol.Parameters.Select(FormatDebugParameter));
                 methodId = $"{FormatDebugTypeName(symbol.ContainingType)}.{symbol.Name}{typeArgs}({parameters})";
             }
             else

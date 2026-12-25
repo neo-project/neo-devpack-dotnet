@@ -618,4 +618,72 @@ public class UnitTest_FileLocalTypes
                 Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [TestMethod]
+    public void FileLocalTypes_ByRefOverloads_HaveDistinctDebugMethodIds()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.ComponentModel;
+
+            file static class Helper
+            {
+                public static int Eval(int x) => x + 1;
+
+                public static int Eval(ref int x)
+                {
+                    x += 2;
+                    return x;
+                }
+
+                public static int Eval(out int x, int seed)
+                {
+                    x = seed + 3;
+                    return x;
+                }
+            }
+
+            public class Sample : SmartContract
+            {
+                [DisplayName("Run")]
+                public static int Run(int x)
+                {
+                    int first = Helper.Eval(x);
+                    int second = Helper.Eval(ref x);
+                    int third = Helper.Eval(out int output, x);
+                    return first * 1000 + second * 100 + third * 10 + output;
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        var debugInfo = context.CreateDebugInformation();
+        var ids = ((JArray)debugInfo["methods"]!).Select(m => m!["id"]!.GetString()!).ToArray();
+        Assert.AreEqual(ids.Length, ids.Distinct(StringComparer.Ordinal).Count(),
+            "Duplicate debug method IDs: " + string.Join(", ", ids));
+        Assert.IsTrue(ids.Any(id => id.EndsWith(".Eval(int)", StringComparison.Ordinal)),
+            "Expected by-value Eval(int) debug ID: " + string.Join(", ", ids));
+        Assert.IsTrue(ids.Any(id => id.EndsWith(".Eval(ref int)", StringComparison.Ordinal)),
+            "Expected ref Eval(ref int) debug ID: " + string.Join(", ", ids));
+        Assert.IsTrue(ids.Any(id => id.EndsWith(".Eval(out int, int)", StringComparison.Ordinal)),
+            "Expected out Eval(out int, int) debug ID: " + string.Join(", ", ids));
+        Assert.IsNotNull(NeoDebugInfo.FromDebugInfoJson(debugInfo));
+
+        var (nef, manifest, _) = context.CreateResults();
+        var testEngine = new TestEngine(true);
+        var contract = testEngine.Deploy<ByRefFileLocalContract>(nef, manifest);
+
+        // x = 5: first = 6, second = 7 (x = 7), third = 10 (output = 10) -> 6000 + 700 + 100 + 10 = 6810
+        Assert.AreEqual(new BigInteger(6810), contract.Run(5));
+    }
+
+    public abstract class ByRefFileLocalContract(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        public abstract BigInteger? Run(BigInteger? x);
+    }
 }
