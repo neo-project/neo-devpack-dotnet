@@ -109,7 +109,7 @@ internal partial class MethodConvert
 
             if (TryProcessSpecialMethods(model, symbol, captureInstance ? evaluatedInstanceExpression : null, arguments))
             {
-                EmitOutStaticFieldSync(symbol.Parameters);
+                EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: IsDelegateInvoke(symbol));
                 return;
             }
 
@@ -203,7 +203,7 @@ internal partial class MethodConvert
 
             if (TryProcessSpecialMethods(model, symbol, instanceExpression, arguments))
             {
-                EmitOutStaticFieldSync(symbol.Parameters);
+                EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: IsDelegateInvoke(symbol));
                 return;
             }
 
@@ -313,10 +313,13 @@ internal partial class MethodConvert
         }
     }
 
+    private static bool IsDelegateInvoke(IMethodSymbol symbol)
+        => symbol.ContainingType.TypeKind == TypeKind.Delegate && symbol.Name == "Invoke";
+
     private static bool IsSpecialMethodWithInstance(IMethodSymbol symbol)
     {
         string? containingNamespace = symbol.ContainingNamespace?.ToDisplayString();
-        return (symbol.ContainingType.TypeKind == TypeKind.Delegate && symbol.Name == "Invoke")
+        return IsDelegateInvoke(symbol)
             || symbol.ContainingType.SpecialType is SpecialType.System_String or SpecialType.System_Enum
             || containingNamespace?.StartsWith("System.", StringComparison.Ordinal) == true;
     }
@@ -351,7 +354,7 @@ internal partial class MethodConvert
             else
                 EmitCall(convert);
 
-            EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern);
+            EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern, skipAliasedStaticFields: !symbol.IsExtern);
         }
         finally
         {
@@ -424,7 +427,7 @@ internal partial class MethodConvert
             syncTargets.Add(target);
     }
 
-    private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters, bool skipBoundInstanceParams = false)
+    private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters, bool skipBoundInstanceParams = false, bool skipAliasedStaticFields = false)
     {
         var scope = GetCurrentOutStaticFieldSyncScope();
         foreach (var parameter in parameters)
@@ -435,6 +438,13 @@ internal partial class MethodConvert
             byte parameterStaticSlot = _context.GetOrAddCapturedStaticField(parameter);
             foreach (var sync in syncTargets)
             {
+                if (skipBoundInstanceParams && sync.Symbol is IFieldSymbol field &&
+                    (!field.IsStatic || _context.IsBoxedStaticField(field)))
+                    continue;
+
+                if (skipAliasedStaticFields && sync.Symbol is IFieldSymbol { IsStatic: true })
+                    continue;
+
                 if (skipBoundInstanceParams &&
                     sync.Symbol is IParameterSymbol boundParam &&
                     _byRefInstanceBindingSlots.TryGetValue(boundParam, out byte bindingSlot))
@@ -571,6 +581,19 @@ internal partial class MethodConvert
         switch (symbol)
         {
             case ILocalSymbol local:
+                if (TryGetRefBinding(local, out RefBinding localRefBinding))
+                {
+                    switch (localRefBinding.Kind)
+                    {
+                        case RefBindingKind.BoxedStaticField:
+                        case RefBindingKind.StaticField when localRefBinding.StaticFieldSymbol is not null:
+                            ProcessByRefField(model, parameter, localRefBinding.StaticFieldSymbol!, isRef, instanceExpression: null, identifierName, captureOnly);
+                            return;
+                        case RefBindingKind.Parameter:
+                            ProcessByRefParameter(parameter, localRefBinding.ParameterSymbol!, isRef, captureOnly);
+                            return;
+                    }
+                }
                 if (captureOnly)
                 {
                     ProcessOutSymbol(parameter, local);
@@ -585,25 +608,7 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 break;
             case IParameterSymbol param:
-                if (captureOnly)
-                {
-                    ProcessOutSymbol(parameter, param);
-                    return;
-                }
-                if (isRef)
-                {
-                    LdArgSlot(param);
-                }
-                else
-                    PushDefault(param.Type);
-                ProcessOutSymbol(parameter, param);
-                if (_byRefInstanceBindingSlots.TryGetValue(param, out byte bindingSlot))
-                {
-                    AccessSlot(OpCode.LDLOC, bindingSlot);
-                    AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
-                }
-                AddInstruction(OpCode.DUP);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                ProcessByRefParameter(parameter, param, isRef, captureOnly);
                 break;
             case IFieldSymbol field:
                 ProcessByRefField(model, parameter, field, isRef, instanceExpression: null, identifierName, captureOnly);
@@ -626,6 +631,27 @@ internal partial class MethodConvert
         }
     }
 
+    private void ProcessByRefParameter(IParameterSymbol parameter, IParameterSymbol param, bool isRef, bool captureOnly)
+    {
+        if (captureOnly)
+        {
+            ProcessOutSymbol(parameter, param);
+            return;
+        }
+        if (isRef)
+            LdArgSlot(param);
+        else
+            PushDefault(param.Type);
+        ProcessOutSymbol(parameter, param);
+        if (_byRefInstanceBindingSlots.TryGetValue(param, out byte bindingSlot))
+        {
+            AccessSlot(OpCode.LDLOC, bindingSlot);
+            AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+        }
+        AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+    }
+
     private void ProcessByRefMemberAccess(SemanticModel model, IParameterSymbol parameter, MemberAccessExpressionSyntax memberAccess, bool isRef, bool captureOnly)
     {
         var symbol = model.GetSymbolInfo(memberAccess).Symbol!;
@@ -643,12 +669,23 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte fieldIndex = _context.AddStaticField(field);
             if (captureOnly)
             {
                 ProcessOutSymbol(parameter, field);
                 return;
             }
+            if (_context.IsBoxedStaticField(field))
+            {
+                if (isRef)
+                    LoadStaticField(field);
+                else
+                    PushDefault(field.Type);
+                ProcessOutSymbol(parameter, field);
+                AddInstruction(OpCode.DUP);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                return;
+            }
+            byte fieldIndex = _context.AddStaticField(field);
             if (isRef)
                 AccessSlot(OpCode.LDSFLD, fieldIndex);
             else
@@ -735,6 +772,9 @@ internal partial class MethodConvert
         if (symbol is IFieldSymbol { IsStatic: false } && receiverSymbol is null && !isThisReceiver)
             return false;
 
+        if (symbol is IFieldSymbol { IsStatic: true } staticField && _context.IsBoxedStaticField(staticField))
+            return false;
+
         var scope = _byRefAliasScopes.Peek();
         ByRefAliasLocation location = new(symbol, receiverSymbol, isThisReceiver);
         if (scope.TryGetValue(location, out IParameterSymbol? alias))
@@ -762,8 +802,13 @@ internal partial class MethodConvert
     {
         if (TryShareByRefAlias(parameter, symbol, receiverSymbol, isThisReceiver))
         {
-            if (symbol is IFieldSymbol { IsStatic: false } aliasedField && instanceSlot is not null)
-                BindByRefInstanceField(parameter, aliasedField, instanceSlot.Value, instanceSlotIsLocal);
+            if (symbol is IFieldSymbol aliasedField)
+            {
+                if (!aliasedField.IsStatic && instanceSlot is not null)
+                    BindByRefInstanceField(parameter, aliasedField, instanceSlot.Value, instanceSlotIsLocal);
+                if (aliasedField.IsStatic || instanceSlot is not null)
+                    AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(aliasedField, instanceSlot, instanceSlotIsLocal));
+            }
             return;
         }
 
@@ -811,6 +856,14 @@ internal partial class MethodConvert
 
     private void ProcessOutFieldSymbol(IParameterSymbol parameter, IFieldSymbol field, byte? instanceSlot, bool instanceSlotIsLocal = false)
     {
+        if (field.IsStatic && _context.IsBoxedStaticField(field))
+        {
+            _context.GetOrAddCapturedStaticField(parameter);
+            BindByRefBoxedStaticField(parameter, field);
+            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field));
+            return;
+        }
+
         bool parameterCaptured = _context.TryGetCapturedStaticField(parameter, out var parameterIndex);
         byte fieldIndex = field.IsStatic
             ? _context.AddStaticField(field)
@@ -827,26 +880,29 @@ internal partial class MethodConvert
             if (instanceSlot is null)
                 throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Missing instance context for field '{field.Name}' in by-ref binding.");
             BindByRefInstanceField(parameter, field, instanceSlot.Value, instanceSlotIsLocal);
+            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field, instanceSlot, instanceSlotIsLocal));
             return;
         }
 
-        if (field.IsStatic && parameterIndex != fieldIndex)
+        if (parameterIndex != fieldIndex)
         {
             // A static field passed by ref must remain the same storage location
             // throughout the call. Delayed writeback would erase direct writes to
-            // the field made by the callee (or one of its callees).
+            // the field made by the callee (or one of its callees). Call sites
+            // that cannot dispatch to an aliased clone (delegates, built-in
+            // TryParse) still need the sync target so writes are copied back.
             _byRefAliasParameters.Peek()[parameter] = (parameterIndex, fieldIndex);
-            return;
+            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field));
         }
+    }
 
-        bool requireSync = !field.IsStatic || parameterIndex != fieldIndex;
-        if (requireSync)
-        {
-            if (!field.IsStatic && instanceSlot is null)
-                throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Missing instance context for field '{field.Name}' in out parameter synchronization.");
-
-            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field, instanceSlot, instanceSlotIsLocal));
-        }
+    private void BindByRefBoxedStaticField(IParameterSymbol parameter, IFieldSymbol field)
+    {
+        AccessSlot(OpCode.LDSFLD, _context.AddStaticField(field));
+        Push(0);
+        Push(2);
+        AddInstruction(OpCode.PACK);
+        AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
     }
 
     private void BindByRefInstanceField(IParameterSymbol parameter, IFieldSymbol field, byte instanceSlot, bool instanceSlotIsLocal)
@@ -862,8 +918,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(field);
             return;
         }
 
@@ -977,7 +1032,7 @@ internal partial class MethodConvert
         else
             EmitCall(convert);
 
-        EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern);
+        EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern, skipAliasedStaticFields: !symbol.IsExtern);
     }
 
     // Helper method to get MethodConvert and CallingConvention
@@ -1128,7 +1183,7 @@ internal partial class MethodConvert
     }
 
     private static bool HasByRefAliasVariants(IMethodSymbol symbol)
-        => symbol.Parameters.Count(p => p.RefKind is RefKind.Ref or RefKind.Out) > 1;
+        => symbol.Parameters.Any(p => IsByRef(p.RefKind));
 
     private void CallVirtual(IMethodSymbol symbol, INamedTypeSymbol receiverType, int byRefAliasIndex = -1)
     {
@@ -1189,6 +1244,10 @@ internal partial class MethodConvert
                 byte target = _context.GetOrAddCapturedStaticField(parameters[i]);
                 if (source != target)
                     aliases[source] = target;
+                byte sourceBinding = _context.GetOrAddByRefInstanceBinding(convert.Symbol.Parameters[i]);
+                byte targetBinding = _context.GetOrAddByRefInstanceBinding(parameters[i]);
+                if (sourceBinding != targetBinding)
+                    aliases[sourceBinding] = targetBinding;
             }
             if (aliases.Count > 0)
                 convert = _context.AddByRefAliasMethod(convert, aliases);

@@ -891,13 +891,17 @@ namespace Neo.Compiler
         private HashSet<int> CollectMutableCarrierStaticSlots(MethodConvert? initializeEntry)
         {
             HashSet<int> candidateSlots = new();
+            HashSet<int> writtenSlots = new();
             foreach (var (field, slot) in _staticFields)
             {
                 if (!field.IsReadOnly && CanCarryExternalDelegate(field.Type))
+                {
                     candidateSlots.Add(slot);
+                    if (_boxedStaticFields.Contains(field))
+                        writtenSlots.Add(slot);
+                }
             }
 
-            HashSet<int> writtenSlots = new();
             if (candidateSlots.Count == 0)
                 return writtenSlots;
 

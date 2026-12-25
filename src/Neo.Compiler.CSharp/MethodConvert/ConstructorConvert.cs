@@ -76,7 +76,8 @@ internal partial class MethodConvert
         HashSet<IFieldSymbol> defaultInitializedFields = new(SymbolEqualityComparer.Default);
         List<Instruction> defaultInitializers = new();
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
-        int staticFieldInitializationStart = _instructions.Count;
+        int initialStart = _instructions.Count;
+        int staticFieldInitializationStart = initialStart;
         bool initializedAny;
 
         // Converting initializers and vtable methods can discover more static slots.
@@ -146,6 +147,20 @@ internal partial class MethodConvert
         }
         while (initializedAny);
 
+        // Create 1-element boxes for boxed static fields before any default or explicit
+        // field initializers run, so initializers and helpers can safely access box[0].
+        int boxedDefaultsStart = _instructions.Count;
+        foreach (IFieldSymbol field in _context.StaticFieldSymbols.Where(_context.IsBoxedStaticField).ToArray())
+        {
+            defaultInitializedFields.Add(field);
+            PushDefault(field.Type);
+            Push(1);
+            AddInstruction(OpCode.PACK);
+            AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
+        }
+        List<Instruction> boxedInitializers = _instructions[boxedDefaultsStart..];
+        _instructions.RemoveRange(boxedDefaultsStart, boxedInitializers.Count);
+
         // INITSSLOT fills every slot with Null. Fields reached by an initializer
         // need their C# defaults before that initializer can read them.
         int defaultsStart = _instructions.Count;
@@ -160,11 +175,18 @@ internal partial class MethodConvert
             PushDefault(field.Type);
             AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
         }
+        defaultInitializers.InsertRange(0, boxedInitializers);
         defaultInitializers.AddRange(_instructions[defaultsStart..]);
         _instructions.RemoveRange(defaultsStart, _instructions.Count - defaultsStart);
         // C# initializes all fields to their defaults before running explicit initializers.
         // A later field without an initializer must not overwrite an earlier assignment.
-        _instructions.InsertRange(0, defaultInitializers);
+        _instructions.InsertRange(initialStart, defaultInitializers);
+        if (initialStart > 0 && _instructions.Count > initialStart)
+        {
+            var staticInitialization = _instructions[initialStart..];
+            _instructions.RemoveRange(initialStart, staticInitialization.Count);
+            _instructions.InsertRange(0, staticInitialization);
+        }
 
         void InitializeClass(INamedTypeSymbol @class)
         {
@@ -191,13 +213,13 @@ internal partial class MethodConvert
                     bool defaultOnly = false;
                     ProcessFieldInitializer(model, field, null, () =>
                     {
-                        byte index = _context.AddStaticField(field);
-                        AccessSlot(OpCode.STSFLD, index);
+                        StoreStaticField(field);
                     }, () => defaultOnly = true);
                     if (defaultOnly)
                     {
                         defaultInitializedFields.Add(field);
-                        defaultInitializers.AddRange(_instructions[start..]);
+                        if (!_context.IsBoxedStaticField(field))
+                            defaultInitializers.AddRange(_instructions[start..]);
                         _instructions.RemoveRange(start, _instructions.Count - start);
                     }
                 }
