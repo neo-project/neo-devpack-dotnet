@@ -233,13 +233,24 @@ int max = System.Math.Max(clamped, 100);
 
 Status: unsupported
 Scope: method
-Notes: `Log2`, `PopCount`, `LeadingZeroCount`, `RotateLeft`, and `RotateRight` support their registered `uint` and `ulong` overloads. Other bound members, including `TrailingZeroCount`, are rejected with `NC4060`; members unavailable in the contract target framework are rejected by the C# compiler. This probe intentionally includes unsupported members.
+Notes: `Log2`, `PopCount`, `LeadingZeroCount`, `RotateLeft`, and `RotateRight` support their registered `uint` and `ulong` overloads, and `IsPow2` supports `int`, `uint`, `long`, and `ulong`. Other bound members, including `TrailingZeroCount`, are rejected with `NC4060`; members unavailable in the contract target framework are rejected by the C# compiler. This probe intentionally includes unsupported members.
 ```csharp
 uint value = 0b_0011_0000u;
 int leadingZeros = System.Numerics.BitOperations.LeadingZeroCount(value);
 int trailingZeros = System.Numerics.BitOperations.TrailingZeroCount(value);
 int popCount = System.Numerics.BitOperations.PopCount(value);
-bool hasSingleBit = System.Numerics.BitOperations.IsPow2(32);
+```
+
+### numerics_bit_operations_is_pow2 - BitOperations.IsPow2
+
+Status: supported
+Scope: method
+Notes: The `int`, `uint`, `long`, and `ulong` overloads compile. The `nint` and `nuint` overloads are rejected with `NC4060`.
+```csharp
+bool fromInt = System.Numerics.BitOperations.IsPow2(32);
+bool fromUInt = System.Numerics.BitOperations.IsPow2(32u);
+bool fromLong = System.Numerics.BitOperations.IsPow2(32L);
+bool fromULong = System.Numerics.BitOperations.IsPow2(32UL);
 ```
 
 ### char_methods - Char helper methods
