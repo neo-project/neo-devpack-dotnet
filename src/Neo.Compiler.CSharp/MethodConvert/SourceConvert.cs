@@ -13,6 +13,7 @@ extern alias scfx;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Neo.VM;
 using System;
 using System.Collections.Generic;
@@ -85,6 +86,10 @@ internal partial class MethodConvert
         {
             if (!argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) &&
                 !argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
+                continue;
+
+            if (model.GetOperation(argument) is IArgumentOperation { Parameter: { } targetParameter } &&
+                !IsByRef(targetParameter.RefKind))
                 continue;
 
             ISymbol? symbol = argument.Expression is DeclarationExpressionSyntax

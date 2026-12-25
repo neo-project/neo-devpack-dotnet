@@ -40,9 +40,9 @@ public static int[] Clone(int[] values)
 
 ### ref_readonly_parameters - `ref readonly` parameters
 
-Status: unsupported
-Scope: method
-Notes: Declaring `ref readonly` parameters requires the C# 12 compiler pipeline. Roslyn enforces the `ref readonly` parameter semantics while Neo consumes the lowered signature.
+Status: supported
+Scope: class
+Notes: Methods, constructors, and delegates can declare `ref readonly` (and `in`) parameters and accept `ref`, `in`, or by-value arguments.
 ```csharp
 public static int Double(ref readonly int value) => value * 2;
 ```

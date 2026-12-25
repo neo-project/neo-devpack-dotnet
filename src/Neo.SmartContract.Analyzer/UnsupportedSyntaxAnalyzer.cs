@@ -46,6 +46,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
     [Obsolete("NC4051 is no longer reported. UTF-8 string literals are supported.")]
     public const string Utf8LiteralRuleId = "NC4051";
     public const string FileLocalTypeRuleId = "NC4053";
+    [Obsolete("NC4054 is no longer reported. 'ref readonly' and 'in' parameters are supported.")]
     public const string RefReadonlyParameterRuleId = "NC4054";
     public const string UsingStatementRuleId = "NC4059";
 
@@ -124,11 +125,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         "File-local types are not supported",
         "Types declared with the 'file' modifier are not supported by the Neo compiler.");
 
-    private static readonly DiagnosticDescriptor RefReadonlyParameterRule = CreateDescriptor(
-        RefReadonlyParameterRuleId,
-        "'ref readonly' or 'in' parameters are not supported",
-        "'ref readonly' or 'in' parameters are not supported by the Neo compiler.");
-
     private static readonly DiagnosticDescriptor UsingStatementRule = CreateDescriptor(
         UsingStatementRuleId,
         "Using statements are not supported",
@@ -161,7 +157,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         FunctionPointerRule,
         ListPatternRule,
         FileLocalTypeRule,
-        RefReadonlyParameterRule,
         UsingStatementRule)
         .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
         .ToImmutableArray();
@@ -188,7 +183,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeUsingLocalDeclaration, SyntaxKind.LocalDeclarationStatement);
         context.RegisterSyntaxNodeAction(AnalyzeListPattern, SyntaxKind.ListPattern);
         context.RegisterSyntaxNodeAction(AnalyzeTypeDeclaration, SyntaxKind.ClassDeclaration, SyntaxKind.StructDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.RecordDeclaration, SyntaxKind.RecordStructDeclaration, SyntaxKind.EnumDeclaration);
-        context.RegisterSyntaxNodeAction(AnalyzeParameter, SyntaxKind.Parameter);
     }
 
     private static Action<SyntaxNodeAnalysisContext> ReportSimpleDiagnostic(DiagnosticDescriptor descriptor) =>
@@ -391,42 +385,5 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         {
             context.ReportDiagnostic(Diagnostic.Create(FileLocalTypeRule, typeDeclaration.Modifiers.First(m => m.IsKind(SyntaxKind.FileKeyword)).GetLocation()));
         }
-    }
-
-    private static void AnalyzeParameter(SyntaxNodeAnalysisContext context)
-    {
-        if (context.Node is not ParameterSyntax parameter)
-            return;
-
-        var modifiers = parameter.Modifiers;
-        bool hasRefReadonly = modifiers.Any(SyntaxKind.RefKeyword) && modifiers.Any(SyntaxKind.ReadOnlyKeyword);
-        bool hasInModifier = modifiers.Any(SyntaxKind.InKeyword);
-
-        if (!hasRefReadonly && !hasInModifier)
-        {
-            return;
-        }
-
-        if (IsDelegateOrLambdaParameter(parameter))
-        {
-            return;
-        }
-
-        var location = hasRefReadonly
-            ? modifiers.First(m => m.IsKind(SyntaxKind.RefKeyword)).GetLocation()
-            : modifiers.First(m => m.IsKind(SyntaxKind.InKeyword)).GetLocation();
-
-        context.ReportDiagnostic(Diagnostic.Create(RefReadonlyParameterRule, location));
-    }
-
-    private static bool IsDelegateOrLambdaParameter(ParameterSyntax parameter)
-    {
-        return parameter.Parent switch
-        {
-            SimpleLambdaExpressionSyntax => true,
-            ParameterListSyntax { Parent: DelegateDeclarationSyntax } => true,
-            ParameterListSyntax { Parent: ParenthesizedLambdaExpressionSyntax } => true,
-            _ => false
-        };
     }
 }

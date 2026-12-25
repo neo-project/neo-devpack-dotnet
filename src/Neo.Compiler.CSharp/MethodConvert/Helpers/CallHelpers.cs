@@ -195,7 +195,7 @@ internal partial class MethodConvert
             if (usePreEvaluatedInstanceSlot)
             {
                 byte slot = AddAnonymousVariable();
-                ConvertInstanceExpression(model, instanceExpression);
+                ConvertInstanceExpression(model, instanceExpression, symbol);
                 AccessSlot(OpCode.STLOC, slot);
                 _preEvaluatedInstanceExpression = instanceExpression;
                 _preEvaluatedInstanceSlot = slot;
@@ -233,7 +233,7 @@ internal partial class MethodConvert
                 if (usePreEvaluatedInstanceSlot)
                     AccessSlot(OpCode.LDLOC, _preEvaluatedInstanceSlot!.Value);
                 else
-                    ConvertInstanceExpression(model, instanceExpression);
+                    ConvertInstanceExpression(model, instanceExpression, symbol);
             }
             else
             {
@@ -894,7 +894,7 @@ internal partial class MethodConvert
                                              : (methodCallingConvention == CallingConvention.Cdecl);
 
         if (shouldConvert)
-            ConvertInstanceExpression(model, instanceExpression);
+            ConvertInstanceExpression(model, instanceExpression, symbol);
     }
 
     private static ExpressionSyntax? TryGetConditionalAccessReceiver(SyntaxNode binding)
@@ -1042,7 +1042,7 @@ internal partial class MethodConvert
     }
 
     // Helper method to convert instance expression
-    private void ConvertInstanceExpression(SemanticModel model, ExpressionSyntax? instanceExpression)
+    private void ConvertInstanceExpression(SemanticModel model, ExpressionSyntax? instanceExpression, IMethodSymbol symbol)
     {
         if (instanceExpression is null ||
             (!NeedInstanceConstructor(Symbol) && UnwrapIdentityReceiver(model, instanceExpression) is ThisExpressionSyntax))
@@ -1055,7 +1055,32 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.LDARG0);
         }
         else
+        {
             ConvertExpression(model, instanceExpression);
+            if (!symbol.IsReadOnly &&
+                !symbol.ContainingType.IsReadOnly &&
+                symbol.ContainingType.IsStructArray() &&
+                IsReadOnlyStructReceiver(model, instanceExpression))
+            {
+                CopyStructValue(symbol.ContainingType);
+            }
+        }
+    }
+
+    private static bool IsReadOnlyStructReceiver(SemanticModel model, ExpressionSyntax expression)
+    {
+        expression = UnwrapParentheses(expression);
+        return expression switch
+        {
+            IdentifierNameSyntax => model.GetSymbolInfo(expression).Symbol is IParameterSymbol
+            {
+                RefKind: RefKind.RefReadOnlyParameter or RefKind.In
+            },
+            MemberAccessExpressionSyntax member =>
+                model.GetSymbolInfo(member).Symbol is IFieldSymbol { IsStatic: false } &&
+                IsReadOnlyStructReceiver(model, member.Expression),
+            _ => false
+        };
     }
 
     private void EmitCall(MethodConvert target)
