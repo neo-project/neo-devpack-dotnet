@@ -31,7 +31,8 @@ internal static partial class IrOutliner
             if (!function.BlocksById.TryGetValue(slowEntryId, out IrBasicBlock? slow1) ||
                 slow1.PredecessorBlockIds.Count != 1 ||
                 slow1.IsCatchHandlerEntry || slow1.IsFinallyHandlerEntry ||
-                !IsPureOutlinableBlock(slow1))
+                !IsPureOutlinableBlock(slow1) ||
+                CanReachSelf(function, slow1))
             {
                 continue;
             }
@@ -109,6 +110,36 @@ internal static partial class IrOutliner
                 }
             }
         }
+    }
+
+    private static bool CanReachSelf(IrFunction function, IrBasicBlock startBlock)
+    {
+        HashSet<int> visited = [];
+        Queue<int> queue = new();
+
+        foreach (IrControlFlowEdge edge in startBlock.OutgoingEdges)
+        {
+            if (edge.TargetBlockId == startBlock.Id)
+                return true;
+            if (visited.Add(edge.TargetBlockId))
+                queue.Enqueue(edge.TargetBlockId);
+        }
+
+        while (queue.TryDequeue(out int blockId))
+        {
+            if (!function.BlocksById.TryGetValue(blockId, out IrBasicBlock? block))
+                continue;
+
+            foreach (IrControlFlowEdge edge in block.OutgoingEdges)
+            {
+                if (edge.TargetBlockId == startBlock.Id)
+                    return true;
+                if (visited.Add(edge.TargetBlockId))
+                    queue.Enqueue(edge.TargetBlockId);
+            }
+        }
+
+        return false;
     }
 
     private static bool LooksLikeColdOverflowGuard(IrBasicBlock block, out int fastMergeId, out int slowEntryId)

@@ -318,4 +318,27 @@ public partial class UnitTest_NeoIr
         [DisplayName("runCombined")]
         public abstract BigInteger? RunCombined(BigInteger code, BigInteger x);
     }
+
+    public abstract class NestedFinallyDivisionProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("m")]
+        public abstract BigInteger? M(BigInteger x, BigInteger y);
+
+        [DisplayName("inlineTwice")]
+        public abstract BigInteger? InlineTwice(BigInteger x, BigInteger y);
+
+        [DisplayName("inlineLoop")]
+        public abstract BigInteger? InlineLoop(BigInteger x, BigInteger y, BigInteger n);
+
+        [DisplayName("inlineExpr")]
+        public abstract BigInteger? InlineExpr(BigInteger x, BigInteger y);
+    }
+
+    public abstract class LoopHashProxy(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("hash")]
+        public abstract BigInteger? ComputeHash(BigInteger n);
+    }
 }

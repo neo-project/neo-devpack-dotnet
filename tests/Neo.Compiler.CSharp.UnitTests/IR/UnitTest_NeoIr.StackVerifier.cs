@@ -1084,4 +1084,128 @@ public partial class UnitTest_NeoIr
         Assert.IsTrue(devirtCaller.BasicBlocks[0].Instructions.Any(static i => i.OpCode == OpCode.CALL_L && i.TargetFunction?.Name == "VtableTarget"));
         Assert.AreEqual(0, IrStackVerifier.Verify(devirtMod).Count);
     }
+
+    [TestMethod]
+    public void Test_NestedFinallyAndInlinedFinallyDivision()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Runtime.CompilerServices;
+
+            public class NestedFinallyDivisionSample : SmartContract
+            {
+                public static int M(int x, int y)
+                {
+                    int r = 0;
+                    try { r = 1; }
+                    finally
+                    {
+                        try { try { r = 2; } finally { r = x / y; } }
+                        catch { r = 5; }
+                    }
+                    return r;
+                }
+
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                private static int InlineFinallyDiv(int x, int y)
+                {
+                    int r = 0;
+                    try { }
+                    finally { r = x / y; }
+                    return r;
+                }
+
+                public static int InlineTwice(int x, int y)
+                {
+                    try
+                    {
+                        int a = InlineFinallyDiv(x, y);
+                        int b = InlineFinallyDiv(x + 2, y);
+                        return a + b;
+                    }
+                    catch
+                    {
+                        return -1;
+                    }
+                }
+
+                public static int InlineLoop(int x, int y, int n)
+                {
+                    int sum = 0;
+                    try
+                    {
+                        for (int i = 0; i < n; i++)
+                            sum += InlineFinallyDiv(x + i, y);
+                        return sum;
+                    }
+                    catch
+                    {
+                        return -2;
+                    }
+                }
+
+                public static int InlineExpr(int x, int y)
+                {
+                    try
+                    {
+                        return 10 + InlineFinallyDiv(x, y) + InlineFinallyDiv(x + 2, y);
+                    }
+                    catch
+                    {
+                        return -3;
+                    }
+                }
+            }
+            """;
+
+        CompilationOptions.OptimizationType[] modes =
+        [
+            CompilationOptions.OptimizationType.Basic,
+            CompilationOptions.OptimizationType.Basic | CompilationOptions.OptimizationType.NeoIr,
+            CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr,
+        ];
+
+        List<(BigInteger? MOk, BigInteger? MZero, BigInteger? TwiceOk, BigInteger? TwiceZero, BigInteger? LoopOk, BigInteger? LoopZero, BigInteger? ExprOk, BigInteger? ExprZero)> results = [];
+
+        foreach (CompilationOptions.OptimizationType mode in modes)
+        {
+            CompilationOptions options = TestHelper.CreateDefaultOptions();
+            options.Optimize = mode;
+            CompilationContext ctx = TestHelper.CompileSingleContract(source, options);
+            Assert.IsTrue(ctx.Success, $"Failed for {mode}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+
+            if (mode.HasFlag(CompilationOptions.OptimizationType.NeoIr))
+            {
+                var verifyDiags = ctx.CreateIrModule().VerifyStack();
+                Assert.AreEqual(0, verifyDiags.Count, $"Verifier failed for {mode}: {string.Join(Environment.NewLine, verifyDiags)}");
+            }
+
+            var (nef, manifest, _) = ctx.CreateResults();
+            TestEngine engine = new(true);
+            NestedFinallyDivisionProxy contract = engine.Deploy<NestedFinallyDivisionProxy>(nef, manifest);
+
+            BigInteger? mOk = contract.M(7, 2);
+            BigInteger? mZero = contract.M(7, 0);
+            BigInteger? twiceOk = contract.InlineTwice(7, 2);
+            BigInteger? twiceZero = contract.InlineTwice(7, 0);
+            BigInteger? loopOk = contract.InlineLoop(7, 2, 3);
+            BigInteger? loopZero = contract.InlineLoop(7, 0, 3);
+            BigInteger? exprOk = contract.InlineExpr(7, 2);
+            BigInteger? exprZero = contract.InlineExpr(7, 0);
+
+            Assert.AreEqual((BigInteger)3, mOk, $"M(7, 2) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)5, mZero, $"M(7, 0) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)7, twiceOk, $"InlineTwice(7, 2) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)(-1), twiceZero, $"InlineTwice(7, 0) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)11, loopOk, $"InlineLoop(7, 2, 3) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)(-2), loopZero, $"InlineLoop(7, 0, 3) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)17, exprOk, $"InlineExpr(7, 2) mismatch for {mode}");
+            Assert.AreEqual((BigInteger)(-3), exprZero, $"InlineExpr(7, 0) mismatch for {mode}");
+
+            results.Add((mOk, mZero, twiceOk, twiceZero, loopOk, loopZero, exprOk, exprZero));
+        }
+
+        Assert.AreEqual(results[0], results[1]);
+        Assert.AreEqual(results[0], results[2]);
+    }
 }

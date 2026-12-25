@@ -17,6 +17,7 @@ using Neo.VM;
 using Neo.VM.Types;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Numerics;
 
@@ -811,5 +812,85 @@ public partial class UnitTest_NeoIr
         Assert.IsTrue(gvnSqrtRep.InstructionsEliminated >= 1);
         Assert.AreEqual(1, gvnSqrtOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.SQRT));
         Assert.AreEqual(2, gvnSqrtOut.BasicBlocks[0].Instructions.Count(static i => i.OpCode == OpCode.LDLOC && i.Operand.Length == 1 && i.Operand.Span[0] == 7));
+    }
+
+    [TestMethod]
+    public void Test_OutlinerSkipsLoopOverflowGuards()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class LoopHashSample : SmartContract
+            {
+                public static int Hash(int n)
+                {
+                    int h = 17;
+                    for (int i = 0; i < n; i++)
+                    {
+                        h = unchecked(h * 31);
+                        h = unchecked(h + i);
+                        h = unchecked(h * 131);
+                        h = unchecked(h ^ 7919);
+                    }
+                    return h;
+                }
+            }
+            """;
+
+        int expectedHash = 17;
+        for (int i = 0; i < 300; i++)
+        {
+            expectedHash = unchecked(expectedHash * 31);
+            expectedHash = unchecked(expectedHash + i);
+            expectedHash = unchecked(expectedHash * 131);
+            expectedHash = unchecked(expectedHash ^ 7919);
+        }
+
+        static (NefFile Nef, SmartContract.Manifest.ContractManifest Manifest, IrModule? Ir) Compile(CompilationOptions.OptimizationType mode)
+        {
+            CompilationOptions options = TestHelper.CreateDefaultOptions();
+            options.Optimize = mode;
+            CompilationContext ctx = TestHelper.CompileSingleContract(source, options);
+            Assert.IsTrue(ctx.Success, $"Failed for {mode}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+            var (nef, manifest, _) = ctx.CreateResults();
+            IrModule? ir = mode.HasFlag(CompilationOptions.OptimizationType.NeoIr) ? ctx.CreateIrModule() : null;
+            if (ir is not null)
+                Assert.AreEqual(0, ir.VerifyStack().Count);
+            return (nef, manifest, ir);
+        }
+
+        var basic = Compile(CompilationOptions.OptimizationType.Basic);
+        var basicIr = Compile(CompilationOptions.OptimizationType.Basic | CompilationOptions.OptimizationType.NeoIr);
+        var allIr = Compile(CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr);
+
+        Assert.IsFalse(basicIr.Ir!.Functions.Any(static f => f.Kind == IrFunctionKind.OutlinedHelper),
+            "Loop overflow guards must not be outlined under Basic,NeoIr.");
+        Assert.IsFalse(allIr.Ir!.Functions.Any(static f => f.Kind == IrFunctionKind.OutlinedHelper),
+            "Loop overflow guards must not be outlined under All,NeoIr.");
+
+        static (BigInteger? Result, long Gas) RunAtHardfork(NefFile nef, SmartContract.Manifest.ContractManifest manifest, Hardfork fork)
+        {
+            var settings = TestEngine.Default with
+            {
+                Hardforks = TestEngine.Default.Hardforks.ToImmutableDictionary(p => p.Key, p => p.Key <= fork ? 0u : uint.MaxValue)
+            };
+            TestEngine engine = new(settings, true);
+            LoopHashProxy contract = engine.Deploy<LoopHashProxy>(nef, manifest);
+            BigInteger? result = contract.ComputeHash(300);
+            return (result, engine.FeeConsumed.Value);
+        }
+
+        foreach (Hardfork fork in new[] { Hardfork.HF_Gorgon, Hardfork.HF_Huyao })
+        {
+            var (baseRes, baseGas) = RunAtHardfork(basic.Nef, basic.Manifest, fork);
+            var (irRes, irGas) = RunAtHardfork(basicIr.Nef, basicIr.Manifest, fork);
+            var (allIrRes, allIrGas) = RunAtHardfork(allIr.Nef, allIr.Manifest, fork);
+
+            Assert.AreEqual((BigInteger)expectedHash, baseRes, $"Basic mismatch at {fork}");
+            Assert.AreEqual((BigInteger)expectedHash, irRes, $"Basic,NeoIr mismatch at {fork}");
+            Assert.AreEqual((BigInteger)expectedHash, allIrRes, $"All,NeoIr mismatch at {fork}");
+            Assert.IsLessThanOrEqualTo(baseGas, irGas, $"Basic,NeoIr GAS regression at {fork}: ir={irGas}, basic={baseGas}");
+            Assert.IsLessThanOrEqualTo(baseGas, allIrGas, $"All,NeoIr GAS regression at {fork}: allIr={allIrGas}, basic={baseGas}");
+        }
     }
 }

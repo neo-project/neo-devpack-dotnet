@@ -398,72 +398,37 @@ public static partial class IrStackVerifier
 
     private static ImmutableDictionary<int, int> ExtractEntrySavedDepths(IrFunction function)
     {
-        // Only treat an entry DEPTH; STLOC s snapshot as immutable if slot s is written exactly once
-        // across the entire function.
-        Dictionary<int, int> totalLocalWrites = [];
+        // A local slot is a valid saved-depth snapshot for finally-region restore loops when it is
+        // written at least once and every write to it in the function is a `DEPTH; STLOC s` pair.
+        // This covers function-entry snapshots, try-in-finally depth snapshots in non-entry blocks,
+        // and repeated snapshots in inlined helpers or loops. VerifyFinallyRegion marks paths
+        // restored via this map with isAbsoluteRestoredDepth: true (rejecting ENDFINALLY afterward).
+        Dictionary<int, bool> allWritesFromDepth = [];
         foreach (IrBasicBlock block in function.BasicBlocks)
         {
+            OpCode? prevNonNop = null;
             foreach (IrInstruction ins in block.Instructions)
             {
-                if (IrOpStackEffect.TryDecodeSlotAccess(ins.OpCode, ins.Operand.Span, out var k, out bool isSt, out int s) &&
+                OpCode op = ins.OpCode;
+                if (op == OpCode.NOP)
+                    continue;
+
+                if (IrOpStackEffect.TryDecodeSlotAccess(op, ins.Operand.Span, out var k, out bool isSt, out int s) &&
                     k == IrSlotKind.Local && isSt)
                 {
-                    totalLocalWrites[s] = totalLocalWrites.GetValueOrDefault(s) + 1;
+                    bool isDepthStore = prevNonNop == OpCode.DEPTH;
+                    allWritesFromDepth[s] = allWritesFromDepth.GetValueOrDefault(s, true) && isDepthStore;
                 }
+
+                prevNonNop = op;
             }
         }
 
         ImmutableDictionary<int, int>.Builder savedDepths = ImmutableDictionary.CreateBuilder<int, int>();
-        int depth = function.EntryStackDepth;
-        int? topSavedDepth = null;
-
-        foreach (IrInstruction instruction in function.EntryBlock.Instructions)
+        foreach (var (slotIdx, isOnlyDepthWritten) in allWritesFromDepth)
         {
-            OpCode op = instruction.OpCode;
-            if (op == OpCode.INITSLOT)
-            {
-                depth = 0;
-                topSavedDepth = null;
-                continue;
-            }
-
-            if (op == OpCode.DEPTH)
-            {
-                topSavedDepth = depth;
-                depth++;
-                continue;
-            }
-
-            if (IrOpStackEffect.TryDecodeSlotAccess(op, instruction.Operand.Span, out var kind, out bool isStore, out int slotIdx) &&
-                kind == IrSlotKind.Local && isStore)
-            {
-                if (depth < 1)
-                    break;
-                // Only base-depth 0 is guaranteed to be <= actual runtime stack height across all finally entries.
-                if (topSavedDepth is 0 && totalLocalWrites.GetValueOrDefault(slotIdx) == 1)
-                    savedDepths[slotIdx] = 0;
-                else
-                    savedDepths.Remove(slotIdx);
-                depth--;
-                topSavedDepth = null;
-                continue;
-            }
-
-            topSavedDepth = null;
-            if (IrOpStackEffect.TryGetStaticEffect(op, out IrStackEffect effect) && !effect.IsDynamic)
-            {
-                if (effect.ClearsStack)
-                {
-                    depth = 0;
-                    continue;
-                }
-                if (depth < effect.PopCount)
-                    break;
-                depth = depth - effect.PopCount + effect.PushCount;
-                continue;
-            }
-
-            break;
+            if (isOnlyDepthWritten)
+                savedDepths[slotIdx] = 0;
         }
 
         return savedDepths.ToImmutable();
