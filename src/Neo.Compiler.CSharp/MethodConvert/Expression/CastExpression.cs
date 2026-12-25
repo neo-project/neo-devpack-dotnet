@@ -461,7 +461,68 @@ internal partial class MethodConvert
 
     private static bool IsByteArrayToByteStringCast(ITypeSymbol sourceType, ITypeSymbol targetType)
     {
-        return sourceType is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte }
+        return sourceType is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte, Rank: 1 }
             && targetType.ToString() == "Neo.SmartContract.Framework.ByteString";
+    }
+
+    private bool IsFreshByteArrayCastToByteString(SemanticModel model, ExpressionSyntax expression)
+    {
+        return TryGetFreshByteArrayCreationForByteStringCast(model, expression, out _);
+    }
+
+    private bool TryGetFreshByteArrayCreationForByteStringCast(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        out ExpressionSyntax arrayCreation)
+    {
+        arrayCreation = null!;
+        if (IsPreEvaluatedInstanceExpression(expression, out _))
+            return false;
+
+        SemanticModel expressionModel = model.GetModelForNode(expression);
+        if (expressionModel.GetConversion(expression) is { IsImplicit: true, IsUserDefined: true, MethodSymbol: { } conversion } &&
+            IsDeclaredByCurrentCompilation(expressionModel, conversion))
+            return false;
+
+        ExpressionSyntax unwrapped = UnwrapParentheses(expression);
+        if (IsPreEvaluatedInstanceExpression(unwrapped, out _) || unwrapped is not CastExpressionSyntax cast)
+            return false;
+
+        SemanticModel castModel = model.GetModelForNode(cast);
+        ITypeSymbol? rawSourceType = castModel.GetTypeInfo(cast.Expression).Type;
+        ITypeSymbol? rawTargetType = castModel.GetTypeInfo(cast.Type).Type;
+        if (rawSourceType is null || rawTargetType is null)
+            return false;
+
+        ITypeSymbol sType = ResolveTypeParameters(castModel, rawSourceType);
+        ITypeSymbol tType = ResolveTypeParameters(castModel, rawTargetType);
+        if (!IsByteArrayToByteStringCast(sType, tType))
+            return false;
+
+        ExpressionSyntax inner = UnwrapParentheses(cast.Expression);
+        if (inner is not (ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax))
+            return false;
+
+        arrayCreation = inner;
+        return true;
+    }
+
+    private bool TryConvertFreshByteArrayCastForByteConsumer(
+        SemanticModel model,
+        ExpressionSyntax expression,
+        out bool resultIsBuffer)
+    {
+        resultIsBuffer = false;
+        if (!TryGetFreshByteArrayCreationForByteStringCast(model, expression, out ExpressionSyntax arrayCreation))
+            return false;
+
+        using var sequence = InsertSequencePoint(expression);
+        SemanticModel innerModel = model.GetModelForNode(arrayCreation);
+        if (TryConvertConstantByteArrayToByteString(innerModel, arrayCreation))
+            return true;
+
+        ConvertExpression(innerModel, arrayCreation);
+        resultIsBuffer = true;
+        return true;
     }
 }
