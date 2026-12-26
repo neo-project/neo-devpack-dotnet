@@ -25,9 +25,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using System.Xml.Linq;
 using BigInteger = System.Numerics.BigInteger;
 
@@ -72,7 +74,19 @@ namespace Neo.Compiler
         // parallelization make progress instead of funneling every restore/evaluate through a single
         // permit, which turned total suite time into the sum of every invocation.
         private static readonly SemaphoreSlim DotnetProcessSemaphore = new(2, 2);
-        private static readonly ConcurrentDictionary<string, CachedReferencedProject> ReferencedProjectCache = new(ProjectPathComparer);
+        internal const int MaxReferencedProjectCacheEntries = 32;
+        private static readonly BoundedReferencedProjectCache ReferencedProjectCache = new(MaxReferencedProjectCacheEntries);
+        private static readonly HashSet<string> UncacheableImportProperties = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "DirectoryBuildPropsPath",
+            "DirectoryBuildTargetsPath",
+            "CustomBeforeMicrosoftCommonProps",
+            "CustomAfterMicrosoftCommonProps",
+            "CustomBeforeMicrosoftCommonTargets",
+            "CustomAfterMicrosoftCommonTargets",
+            "MSBuildProjectExtensionsPath",
+            "BaseIntermediateOutputPath",
+        };
 
         internal ImmutableArray<Diagnostic> GetSemanticDiagnostics(SyntaxTree tree)
         {
@@ -281,7 +295,7 @@ namespace Neo.Compiler
             }
 
             string[] projectPaths = references.Projects ?? [];
-            List<CachedReferencedProject> resolvedProjects = new(projectPaths.Length);
+            List<ResolvedReferencedProject> resolvedProjects = new(projectPaths.Length);
             HashSet<string> seenProjects = new(ProjectPathComparer);
             foreach (string project in projectPaths)
             {
@@ -296,18 +310,18 @@ namespace Neo.Compiler
                     continue;
                 }
 
-                if (!TryGetLeafReferencedProject(fullProjectPath, out var cachedProject))
+                if (!TryGetLeafReferencedProject(fullProjectPath, out var resolvedProject))
                 {
                     return false;
                 }
 
-                resolvedProjects.Add(cachedProject);
+                resolvedProjects.Add(resolvedProject);
             }
 
             ResetProjectState();
             List<MetadataReference> metadataReferences = new(CommonReferences.Length + resolvedProjects.Count);
             metadataReferences.AddRange(CommonReferences);
-            foreach (CachedReferencedProject project in resolvedProjects)
+            foreach (ResolvedReferencedProject project in resolvedProjects)
             {
                 metadataReferences.Add(project.MetadataReference);
                 ApplyReferencedProjectVersionIfUnset(project.ProjectVersion, project.ProjectVersionPrefix, project.ProjectVersionSuffix);
@@ -646,12 +660,13 @@ namespace Neo.Compiler
 
         public Compilation GetCompilation(string csproj)
         {
-            return GetCompilation(csproj, skipRestoreIfAssetsPresent: Options.SkipRestoreIfAssetsPresent, out _, out _, out _);
+            return GetCompilation(csproj, skipRestoreIfAssetsPresent: Options.SkipRestoreIfAssetsPresent, requireLeafProject: false, out _, out _, out _)!;
         }
 
-        private Compilation GetCompilation(
+        private Compilation? GetCompilation(
             string csproj,
             bool skipRestoreIfAssetsPresent,
+            bool requireLeafProject,
             out bool isLeafProject,
             out string assemblyName,
             out string[] evaluatedSourceFiles)
@@ -668,6 +683,16 @@ namespace Neo.Compiler
                 throw new FileNotFoundException($"Unable to locate '{assetsPath}'. Ensure the project has been restored.");
             }
 
+            var assets = (JObject)JToken.Parse(File.ReadAllBytes(assetsPath))!;
+            var targetPackages = ((JObject)assets["targets"]![0]!).Properties;
+            isLeafProject = targetPackages.Count == 0;
+            if (requireLeafProject && !isLeafProject)
+            {
+                assemblyName = string.Empty;
+                evaluatedSourceFiles = [];
+                return null;
+            }
+
             // Parse csproj
 
             XDocument document = XDocument.Load(csproj);
@@ -675,11 +700,8 @@ namespace Neo.Compiler
             // Extract Version information from the project file or its Directory.Build.props
             ExtractVersionInfo(document, folder);
 
-            var assets = (JObject)JToken.Parse(File.ReadAllBytes(assetsPath))!;
             List<MetadataReference> references = new(CommonReferences);
             CSharpCompilationOptions compilationOptions = new(OutputKind.DynamicallyLinkedLibrary, deterministic: true, nullableContextOptions: Options.Nullable, allowUnsafe: false);
-            var targetPackages = ((JObject)assets["targets"]![0]!).Properties;
-            isLeafProject = targetPackages.Count == 0;
             foreach (var (name, package) in targetPackages)
             {
                 MetadataReference? reference = GetReference(name, (JObject)package!, assets, folder, compilationOptions);
@@ -712,7 +734,6 @@ namespace Neo.Compiler
             {
                 startInfo.ArgumentList.Add("-restore");
                 startInfo.ArgumentList.Add("-t:GetTargetFrameworks");
-                startInfo.ArgumentList.Add("-p:NuGetAudit=false");
             }
             startInfo.ArgumentList.Add("-nologo");
             startInfo.ArgumentList.Add("-verbosity:quiet");
@@ -887,59 +908,78 @@ namespace Neo.Compiler
             Compilation compilation = dependencyEngine.GetCompilation(
                 csproj,
                 skipRestoreIfAssetsPresent: true,
+                requireLeafProject: false,
                 out bool isLeafProject,
                 out string assemblyName,
-                out string[] evaluatedSourceFiles);
+                out string[] evaluatedSourceFiles)!;
             ApplyReferencedProjectVersionIfUnset(
                 dependencyEngine.ProjectVersion,
                 dependencyEngine.ProjectVersionPrefix,
                 dependencyEngine.ProjectVersionSuffix);
             MetadataReference metadataReference = compilation.ToMetadataReference();
 
-            if (isLeafProject)
-            {
-                CacheReferencedProject(
-                    csproj,
-                    assemblyName,
-                    metadataReference,
-                    dependencyEngine.ProjectVersion,
-                    dependencyEngine.ProjectVersionPrefix,
-                    dependencyEngine.ProjectVersionSuffix,
-                    evaluatedSourceFiles);
-            }
-
-            return metadataReference;
-        }
-
-        private bool TryGetLeafReferencedProject(string csproj, out CachedReferencedProject cachedProject)
-        {
-            if (TryGetCachedReferencedProject(csproj, out cachedProject!))
-            {
-                return true;
-            }
-
-            var dependencyEngine = new CompilationEngine(Options);
-            Compilation compilation = dependencyEngine.GetCompilation(
-                csproj,
-                skipRestoreIfAssetsPresent: true,
-                out bool isLeafProject,
-                out string assemblyName,
-                out string[] evaluatedSourceFiles);
-            if (!isLeafProject)
-            {
-                cachedProject = null!;
-                return false;
-            }
-
-            MetadataReference metadataReference = compilation.ToMetadataReference();
-            cachedProject = CacheReferencedProject(
+            if (!isLeafProject || !TryCacheReferencedProject(
                 csproj,
                 assemblyName,
                 metadataReference,
                 dependencyEngine.ProjectVersion,
                 dependencyEngine.ProjectVersionPrefix,
                 dependencyEngine.ProjectVersionSuffix,
-                evaluatedSourceFiles);
+                evaluatedSourceFiles))
+            {
+                ReferencedProjectCache.Remove(CreateReferencedProjectCacheKey(csproj));
+            }
+
+            return metadataReference;
+        }
+
+        private bool TryGetLeafReferencedProject(string csproj, out ResolvedReferencedProject resolvedProject)
+        {
+            if (TryGetCachedReferencedProject(csproj, out var cachedProject))
+            {
+                resolvedProject = new ResolvedReferencedProject(
+                    cachedProject.AssemblyName,
+                    cachedProject.MetadataReference,
+                    cachedProject.ProjectVersion,
+                    cachedProject.ProjectVersionPrefix,
+                    cachedProject.ProjectVersionSuffix);
+                return true;
+            }
+
+            var dependencyEngine = new CompilationEngine(Options);
+            Compilation? compilation = dependencyEngine.GetCompilation(
+                csproj,
+                skipRestoreIfAssetsPresent: Options.SkipRestoreIfAssetsPresent,
+                requireLeafProject: true,
+                out bool isLeafProject,
+                out string assemblyName,
+                out string[] evaluatedSourceFiles);
+            if (!isLeafProject || compilation is null)
+            {
+                ReferencedProjectCache.Remove(CreateReferencedProjectCacheKey(csproj));
+                resolvedProject = default;
+                return false;
+            }
+
+            MetadataReference metadataReference = compilation.ToMetadataReference();
+            if (!TryCacheReferencedProject(
+                csproj,
+                assemblyName,
+                metadataReference,
+                dependencyEngine.ProjectVersion,
+                dependencyEngine.ProjectVersionPrefix,
+                dependencyEngine.ProjectVersionSuffix,
+                evaluatedSourceFiles))
+            {
+                ReferencedProjectCache.Remove(CreateReferencedProjectCacheKey(csproj));
+            }
+
+            resolvedProject = new ResolvedReferencedProject(
+                assemblyName,
+                metadataReference,
+                dependencyEngine.ProjectVersion,
+                dependencyEngine.ProjectVersionPrefix,
+                dependencyEngine.ProjectVersionSuffix);
             return true;
         }
 
@@ -957,18 +997,12 @@ namespace Neo.Compiler
 
         internal bool TryGetCachedReferencedProject(string csproj, out CachedReferencedProject cached)
         {
-            var key = CreateReferencedProjectCacheKey(csproj);
-            if (ReferencedProjectCache.TryGetValue(key, out var entry) && IsReferencedProjectCacheFresh(csproj, entry))
-            {
-                cached = entry;
-                return true;
-            }
-
-            cached = null!;
-            return false;
+            string fullProjectPath = Path.GetFullPath(csproj);
+            string key = CreateReferencedProjectCacheKey(fullProjectPath);
+            return ReferencedProjectCache.TryGetFresh(key, fullProjectPath, out cached);
         }
 
-        private CachedReferencedProject CacheReferencedProject(
+        private bool TryCacheReferencedProject(
             string csproj,
             string assemblyName,
             MetadataReference metadataReference,
@@ -977,40 +1011,32 @@ namespace Neo.Compiler
             string? projectVersionSuffix,
             string[] evaluatedSourceFiles)
         {
-            string folder = Path.GetDirectoryName(csproj)!;
-            string assetsPath = Path.Combine(folder, "obj", "project.assets.json");
-            string[] directoryBuildFiles = CollectDirectoryBuildFiles(folder);
-            FileFingerprint[] projectDirectorySources = CollectProjectDirectorySources(folder);
-            HashSet<string> projectSourceSet = new(projectDirectorySources.Select(f => f.Path), ProjectPathComparer);
-
-            List<FileFingerprint> trackedFiles = new();
-            AddFileFingerprintIfExists(trackedFiles, csproj);
-            AddFileFingerprintIfExists(trackedFiles, assetsPath);
-            foreach (string buildFile in directoryBuildFiles)
+            string fullProjectPath = Path.GetFullPath(csproj);
+            if (!TryCollectReferencedProjectInputs(
+                fullProjectPath,
+                evaluatedSourceFiles,
+                out var trackedFiles,
+                out var directoryBuildFiles,
+                out var projectDirectorySources,
+                out var watchedSourceDirectories))
             {
-                AddFileFingerprintIfExists(trackedFiles, buildFile);
-            }
-            foreach (string sourceFile in evaluatedSourceFiles)
-            {
-                string fullSource = Path.GetFullPath(sourceFile);
-                if (!projectSourceSet.Contains(fullSource))
-                {
-                    AddFileFingerprintIfExists(trackedFiles, fullSource);
-                }
+                return false;
             }
 
             var entry = new CachedReferencedProject(
+                fullProjectPath,
                 assemblyName,
                 metadataReference,
                 projectVersion,
                 projectVersionPrefix,
                 projectVersionSuffix,
-                trackedFiles.ToArray(),
-                directoryBuildFiles.Length,
-                projectDirectorySources);
+                trackedFiles,
+                directoryBuildFiles,
+                projectDirectorySources,
+                watchedSourceDirectories);
 
-            ReferencedProjectCache[CreateReferencedProjectCacheKey(csproj)] = entry;
-            return entry;
+            ReferencedProjectCache.Set(CreateReferencedProjectCacheKey(fullProjectPath), entry);
+            return true;
         }
 
         private string CreateReferencedProjectCacheKey(string csproj)
@@ -1018,7 +1044,261 @@ namespace Neo.Compiler
             return $"{csproj}\0{(int)Options.Nullable}\0{Options.Debug != CompilationOptions.DebugType.None}";
         }
 
-        private static bool IsReferencedProjectCacheFresh(string csproj, CachedReferencedProject cached)
+        internal static bool TryCollectReferencedProjectInputs(
+            string csproj,
+            string[] evaluatedSourceFiles,
+            out FileFingerprint[] trackedFiles,
+            out string[] directoryBuildFiles,
+            out FileFingerprint[] projectDirectorySources,
+            out WatchedSourceDirectory[] watchedSourceDirectories)
+        {
+            trackedFiles = [];
+            directoryBuildFiles = [];
+            projectDirectorySources = [];
+            watchedSourceDirectories = [];
+
+            string folder = Path.GetDirectoryName(csproj)!;
+            string projectFileName = Path.GetFileName(csproj);
+            directoryBuildFiles = CollectDirectoryBuildFiles(folder);
+            projectDirectorySources = CollectDirectorySources(folder, recursive: true, excludeBinAndObj: true);
+            HashSet<string> projectSourceSet = new(projectDirectorySources.Select(f => f.Path), ProjectPathComparer);
+
+            Dictionary<string, bool> trackedPaths = new(ProjectPathComparer);
+            Dictionary<string, bool> watchedDirs = new(ProjectPathComparer);
+            Queue<string> pendingXmlFiles = new();
+            HashSet<string> visitedXmlFiles = new(ProjectPathComparer);
+
+            void TrackPath(string path, bool includeContentHash)
+            {
+                trackedPaths[path] = trackedPaths.TryGetValue(path, out bool existing)
+                    ? existing || includeContentHash
+                    : includeContentHash;
+            }
+
+            void EnqueueXml(string path)
+            {
+                TrackPath(path, includeContentHash: true);
+                pendingXmlFiles.Enqueue(path);
+            }
+
+            EnqueueXml(csproj);
+            TrackPath(Path.Combine(folder, "obj", "project.assets.json"), includeContentHash: false);
+            EnqueueXml(Path.Combine(folder, "obj", $"{projectFileName}.nuget.g.props"));
+            EnqueueXml(Path.Combine(folder, "obj", $"{projectFileName}.nuget.g.targets"));
+            EnqueueXml($"{csproj}.user");
+            foreach (string buildFile in directoryBuildFiles)
+            {
+                EnqueueXml(buildFile);
+            }
+
+            while (pendingXmlFiles.Count > 0)
+            {
+                string xmlPath = pendingXmlFiles.Dequeue();
+                if (!visitedXmlFiles.Add(xmlPath) || !File.Exists(xmlPath))
+                {
+                    continue;
+                }
+
+                XDocument doc;
+                try
+                {
+                    doc = XDocument.Load(xmlPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+                {
+                    return false;
+                }
+
+                XElement? root = doc.Root;
+                if (root is null)
+                {
+                    return false;
+                }
+
+                string? projectSdk = GetAttributeValueIgnoreCase(root, "Sdk");
+                if (!string.IsNullOrWhiteSpace(projectSdk) &&
+                    !string.Equals(projectSdk.Trim(), "Microsoft.NET.Sdk", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                string xmlDir = Path.GetDirectoryName(xmlPath)!;
+                foreach (XElement element in root.Descendants())
+                {
+                    string name = element.Name.LocalName;
+                    if (string.Equals(name, "Sdk", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    if (string.Equals(name, "Import", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (GetAttributeValueIgnoreCase(element, "Sdk") is not null)
+                        {
+                            return false;
+                        }
+
+                        string? importProject = GetAttributeValueIgnoreCase(element, "Project");
+                        if (string.IsNullOrWhiteSpace(importProject))
+                        {
+                            return false;
+                        }
+
+                        string expandedImport = ExpandStaticProjectPathTokens(importProject.Trim(), xmlDir);
+                        if (expandedImport.IndexOfAny(['$', '@', '%', '*', '?']) >= 0)
+                        {
+                            return false;
+                        }
+
+                        EnqueueXml(Path.GetFullPath(expandedImport, xmlDir));
+                    }
+                    else if (string.Equals(name, "Compile", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? include = GetAttributeValueIgnoreCase(element, "Include");
+                        if (!string.IsNullOrWhiteSpace(include))
+                        {
+                            foreach (string spec in include.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            {
+                                if (!TryRegisterCompileIncludeSpec(spec, xmlDir, folder, TrackPath, watchedDirs))
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                    else if (string.Equals(name, "PropertyGroup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (XElement prop in element.Elements())
+                        {
+                            if (UncacheableImportProperties.Contains(prop.Name.LocalName))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+
+            foreach (string sourceFile in evaluatedSourceFiles)
+            {
+                string fullSource = Path.GetFullPath(sourceFile);
+                if (!projectSourceSet.Contains(fullSource))
+                {
+                    TrackPath(fullSource, includeContentHash: false);
+                }
+            }
+
+            try
+            {
+                trackedFiles = trackedPaths
+                    .OrderBy(p => p.Key, StringComparer.Ordinal)
+                    .Select(p => GetFileFingerprint(p.Key, p.Value))
+                    .ToArray();
+                watchedSourceDirectories = watchedDirs
+                    .OrderBy(p => p.Key, StringComparer.Ordinal)
+                    .Select(p => new WatchedSourceDirectory(
+                        p.Key,
+                        p.Value,
+                        CollectDirectorySources(p.Key, p.Value, excludeBinAndObj: false)))
+                    .ToArray();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static string? GetAttributeValueIgnoreCase(XElement element, string attributeName)
+        {
+            foreach (XAttribute attribute in element.Attributes())
+            {
+                if (string.Equals(attribute.Name.LocalName, attributeName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return attribute.Value;
+                }
+            }
+
+            return null;
+        }
+
+        private static string ExpandStaticProjectPathTokens(string value, string xmlDir)
+        {
+            string dirWithSep = Path.EndsInDirectorySeparator(xmlDir) ? xmlDir : xmlDir + Path.DirectorySeparatorChar;
+            return value.Replace("$(MSBuildThisFileDirectory)", dirWithSep, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryRegisterCompileIncludeSpec(
+            string rawSpec,
+            string xmlDir,
+            string projectDir,
+            Action<string, bool> trackPath,
+            Dictionary<string, bool> watchedDirs)
+        {
+            string expanded = ExpandStaticProjectPathTokens(rawSpec, xmlDir);
+            if (expanded.IndexOfAny(['$', '@', '%']) >= 0)
+            {
+                return false;
+            }
+
+            if (expanded.IndexOfAny(['*', '?']) < 0)
+            {
+                trackPath(Path.GetFullPath(expanded, xmlDir), false);
+                return true;
+            }
+
+            string normalized = expanded.Replace('\\', '/');
+            int firstWildcard = normalized.IndexOfAny(['*', '?']);
+            int lastSlashBeforeWildcard = normalized.LastIndexOf('/', firstWildcard);
+            string prefixDir = lastSlashBeforeWildcard < 0 ? string.Empty : normalized[..(lastSlashBeforeWildcard + 1)];
+            string wildcardPattern = lastSlashBeforeWildcard < 0 ? normalized : normalized[(lastSlashBeforeWildcard + 1)..];
+            string[] patternParts = wildcardPattern.Split('/');
+
+            bool recursive;
+            if (patternParts.Length == 1 && patternParts[0].EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                recursive = false;
+            }
+            else if (patternParts.Length == 2 &&
+                string.Equals(patternParts[0], "**", StringComparison.Ordinal) &&
+                patternParts[1].EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                recursive = true;
+            }
+            else
+            {
+                return false;
+            }
+
+            string baseDir = string.IsNullOrEmpty(prefixDir) ? xmlDir : Path.GetFullPath(prefixDir, xmlDir);
+            bool coveredByProjectDirectory =
+                IsSameOrSubDirectory(baseDir, projectDir) &&
+                !IsSameOrSubDirectory(baseDir, Path.Combine(projectDir, "bin")) &&
+                !IsSameOrSubDirectory(baseDir, Path.Combine(projectDir, "obj"));
+            if (!coveredByProjectDirectory)
+            {
+                watchedDirs[baseDir] = watchedDirs.TryGetValue(baseDir, out bool existingRecursive)
+                    ? existingRecursive || recursive
+                    : recursive;
+            }
+
+            return true;
+        }
+
+        private static bool IsSameOrSubDirectory(string candidateDir, string rootDir)
+        {
+            string normalizedCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidateDir));
+            string normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDir));
+            if (string.Equals(normalizedCandidate, normalizedRoot, ProjectPathComparison))
+            {
+                return true;
+            }
+
+            return normalizedCandidate.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, ProjectPathComparison);
+        }
+
+        internal static bool IsReferencedProjectCacheFresh(string csproj, CachedReferencedProject cached)
         {
             string folder = Path.GetDirectoryName(csproj)!;
             if (!Directory.Exists(folder))
@@ -1026,33 +1306,45 @@ namespace Neo.Compiler
                 return false;
             }
 
-            foreach (FileFingerprint expected in cached.TrackedFiles)
+            try
             {
-                if (!TryGetFileFingerprint(expected.Path, out var current) || current != expected)
+                foreach (FileFingerprint expected in cached.TrackedFiles)
+                {
+                    if (GetFileFingerprint(expected.Path, expected.ContentHash is not null) != expected)
+                    {
+                        return false;
+                    }
+                }
+
+                string[] currentBuildFiles = CollectDirectoryBuildFiles(folder);
+                if (!currentBuildFiles.SequenceEqual(cached.DirectoryBuildFiles, ProjectPathComparer))
                 {
                     return false;
                 }
-            }
 
-            if (CollectDirectoryBuildFiles(folder).Length != cached.DirectoryBuildFileCount)
-            {
-                return false;
-            }
-
-            FileFingerprint[] currentSources = CollectProjectDirectorySources(folder);
-            if (currentSources.Length != cached.ProjectDirectorySources.Length)
-            {
-                return false;
-            }
-            for (int i = 0; i < currentSources.Length; i++)
-            {
-                if (currentSources[i] != cached.ProjectDirectorySources[i])
+                if (!CollectDirectorySources(folder, recursive: true, excludeBinAndObj: true)
+                    .AsSpan()
+                    .SequenceEqual(cached.ProjectDirectorySources))
                 {
                     return false;
                 }
-            }
 
-            return true;
+                foreach (WatchedSourceDirectory watched in cached.WatchedSourceDirectories)
+                {
+                    if (!CollectDirectorySources(watched.DirectoryPath, watched.Recursive, excludeBinAndObj: false)
+                        .AsSpan()
+                        .SequenceEqual(watched.Sources))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
 
         private static string[] CollectDirectoryBuildFiles(string folder)
@@ -1083,8 +1375,13 @@ namespace Neo.Compiler
             return files.ToArray();
         }
 
-        private static FileFingerprint[] CollectProjectDirectorySources(string folder)
+        private static FileFingerprint[] CollectDirectorySources(string folder, bool recursive, bool excludeBinAndObj)
         {
+            if (!Directory.Exists(folder))
+            {
+                return [];
+            }
+
             List<FileFingerprint> sources = new();
             Stack<string> pendingDirs = new();
             pendingDirs.Push(folder);
@@ -1093,19 +1390,30 @@ namespace Neo.Compiler
                 string dir = pendingDirs.Pop();
                 foreach (string file in Directory.EnumerateFiles(dir, "*.cs"))
                 {
-                    if (TryGetFileFingerprint(file, out var fp))
+                    FileFingerprint fp = GetFileFingerprint(file, includeContentHash: false);
+                    if (fp.Exists)
                     {
                         sources.Add(fp);
                     }
                 }
+
+                if (!recursive)
+                {
+                    continue;
+                }
+
                 foreach (string subDir in Directory.EnumerateDirectories(dir))
                 {
-                    string name = Path.GetFileName(subDir);
-                    if (string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase))
+                    if (excludeBinAndObj)
                     {
-                        continue;
+                        string name = Path.GetFileName(subDir);
+                        if (string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, "obj", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
                     }
+
                     pendingDirs.Push(subDir);
                 }
             }
@@ -1114,38 +1422,178 @@ namespace Neo.Compiler
             return sources.ToArray();
         }
 
-        private static void AddFileFingerprintIfExists(List<FileFingerprint> list, string path)
-        {
-            if (TryGetFileFingerprint(path, out var fp))
-            {
-                list.Add(fp);
-            }
-        }
-
-        private static bool TryGetFileFingerprint(string path, out FileFingerprint fingerprint)
+        private static FileFingerprint GetFileFingerprint(string path, bool includeContentHash)
         {
             var info = new FileInfo(path);
             if (!info.Exists)
             {
-                fingerprint = default;
-                return false;
+                return new FileFingerprint(path, Exists: false, Length: 0, LastWriteTimeUtcTicks: 0);
             }
 
-            fingerprint = new FileFingerprint(path, info.Length, info.LastWriteTimeUtc.Ticks);
-            return true;
+            string? contentHash = includeContentHash
+                ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))
+                : null;
+            return new FileFingerprint(path, Exists: true, info.Length, info.LastWriteTimeUtc.Ticks, contentHash);
         }
 
-        internal readonly record struct FileFingerprint(string Path, long Length, long LastWriteTimeUtcTicks);
+        private readonly record struct ResolvedReferencedProject(
+            string AssemblyName,
+            MetadataReference MetadataReference,
+            string? ProjectVersion,
+            string? ProjectVersionPrefix,
+            string? ProjectVersionSuffix);
+
+        internal readonly record struct FileFingerprint(
+            string Path,
+            bool Exists,
+            long Length,
+            long LastWriteTimeUtcTicks,
+            string? ContentHash = null);
+
+        internal readonly record struct WatchedSourceDirectory(
+            string DirectoryPath,
+            bool Recursive,
+            FileFingerprint[] Sources);
 
         internal sealed record CachedReferencedProject(
+            string ProjectPath,
             string AssemblyName,
             MetadataReference MetadataReference,
             string? ProjectVersion,
             string? ProjectVersionPrefix,
             string? ProjectVersionSuffix,
             FileFingerprint[] TrackedFiles,
-            int DirectoryBuildFileCount,
-            FileFingerprint[] ProjectDirectorySources);
+            string[] DirectoryBuildFiles,
+            FileFingerprint[] ProjectDirectorySources,
+            WatchedSourceDirectory[] WatchedSourceDirectories);
+
+        internal sealed class BoundedReferencedProjectCache
+        {
+            private readonly int _capacity;
+            private readonly Lock _gate = new();
+            private readonly Dictionary<string, LinkedListNode<(string Key, CachedReferencedProject Entry)>> _entries;
+            private readonly LinkedList<(string Key, CachedReferencedProject Entry)> _lru = new();
+
+            public BoundedReferencedProjectCache(int capacity)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+                _capacity = capacity;
+                _entries = new Dictionary<string, LinkedListNode<(string Key, CachedReferencedProject Entry)>>(ProjectPathComparer);
+            }
+
+            public int Count
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _entries.Count;
+                    }
+                }
+            }
+
+            public bool ContainsKey(string key)
+            {
+                lock (_gate)
+                {
+                    return _entries.ContainsKey(key);
+                }
+            }
+
+            public bool TryGetFresh(string key, string csproj, out CachedReferencedProject cached)
+            {
+                CachedReferencedProject candidate;
+                lock (_gate)
+                {
+                    if (!_entries.TryGetValue(key, out var node))
+                    {
+                        cached = null!;
+                        return false;
+                    }
+
+                    candidate = node.Value.Entry;
+                }
+
+                if (IsReferencedProjectCacheFresh(csproj, candidate))
+                {
+                    lock (_gate)
+                    {
+                        if (_entries.TryGetValue(key, out var currentNode) && ReferenceEquals(currentNode.Value.Entry, candidate))
+                        {
+                            _lru.Remove(currentNode);
+                            _lru.AddFirst(currentNode);
+                        }
+                    }
+
+                    cached = candidate;
+                    return true;
+                }
+
+                lock (_gate)
+                {
+                    if (_entries.TryGetValue(key, out var currentNode) && ReferenceEquals(currentNode.Value.Entry, candidate))
+                    {
+                        _lru.Remove(currentNode);
+                        _entries.Remove(key);
+                    }
+                }
+
+                cached = null!;
+                return false;
+            }
+
+            public void Set(string key, CachedReferencedProject entry)
+            {
+                lock (_gate)
+                {
+                    if (_entries.TryGetValue(key, out var existing))
+                    {
+                        existing.Value = (key, entry);
+                        _lru.Remove(existing);
+                        _lru.AddFirst(existing);
+                        return;
+                    }
+
+                    PruneDeletedProjectsLocked();
+
+                    while (_entries.Count >= _capacity && _lru.Last is { } oldest)
+                    {
+                        _lru.RemoveLast();
+                        _entries.Remove(oldest.Value.Key);
+                    }
+
+                    var node = _lru.AddFirst((key, entry));
+                    _entries.Add(key, node);
+                }
+            }
+
+            public void Remove(string key)
+            {
+                lock (_gate)
+                {
+                    if (_entries.Remove(key, out var node))
+                    {
+                        _lru.Remove(node);
+                    }
+                }
+            }
+
+            private void PruneDeletedProjectsLocked()
+            {
+                var node = _lru.Last;
+                while (node is not null)
+                {
+                    var prev = node.Previous;
+                    if (!File.Exists(node.Value.Entry.ProjectPath))
+                    {
+                        _lru.Remove(node);
+                        _entries.Remove(node.Value.Key);
+                    }
+
+                    node = prev;
+                }
+            }
+        }
 
         /// <summary>
         /// Extracts the Version information from a project file or its referenced Directory.Build.props
