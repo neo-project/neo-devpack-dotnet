@@ -2658,6 +2658,319 @@ public class UnitTest_RefReadonlyParameters
         Assert.AreEqual<BigInteger?>(1023, actual);
     }
 
+    public static System.Collections.Generic.IEnumerable<object[]> AliasCases()
+    {
+        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
+                     CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
+            foreach (var modifier in new[] { "in", "ref readonly" })
+            {
+                yield return new object[] { optimization, modifier, "Local", 42 };
+                yield return new object[] { optimization, modifier, "Field", 42 };
+                yield return new object[] { optimization, modifier, "Swap", 27 };
+            }
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(AliasCases))]
+    public void ReadonlyAliasesSurviveForwardingAndRecursion(
+        CompilationOptions.OptimizationType optimization, string modifier, string scenario, int expected)
+    {
+        var source = $$"""
+            using Neo.SmartContract.Framework;
+
+            public class AliasContract : SmartContract
+            {
+                public struct S { public int V; }
+                private static int X;
+
+                private static int Read(ref int a, {{modifier}} int b)
+                {
+                    a = 42;
+                    return b;
+                }
+
+                private static int Forward(ref int a, {{modifier}} int b) => Read(ref a, in b);
+
+                private static int Local()
+                {
+                    int x = 1;
+                    return Forward(ref x, in x);
+                }
+
+                private static int Replace(ref S s, {{modifier}} int x)
+                {
+                    s = new S { V = 42 };
+                    return x;
+                }
+
+                private static int ForwardField(ref S s, {{modifier}} int x) => Replace(ref s, in x);
+
+                private static int Field()
+                {
+                    S s = new S { V = 1 };
+                    return ForwardField(ref s, in s.V);
+                }
+
+                private static int Recurse({{modifier}} int a, {{modifier}} int b, int n)
+                {
+                    if (n > 0) return Recurse(in b, in a, n - 1);
+                    X = 7;
+                    return a * 10 + b;
+                }
+
+                private static int Swap()
+                {
+                    X = 1;
+                    int y = 2;
+                    return Recurse(in X, in y, 1);
+                }
+
+                public static int Get() => {{scenario}}();
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<AliasProxy>(context.CreateExecutable(), context.CreateManifest());
+        Assert.AreEqual(new BigInteger(expected), contract.Get());
+    }
+
+    public static System.Collections.Generic.IEnumerable<object[]> RecursiveSwapWritebackCases()
+    {
+        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
+                     CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
+            foreach (var modifier in new[] { "in", "ref readonly" })
+                foreach (var forwarded in new[] { "a", "b" })
+                    foreach (var depth in new[] { 1, 2, 3 })
+                        yield return new object[] { optimization, modifier, forwarded, depth };
+    }
+
+    [TestMethod]
+    [DynamicData(nameof(RecursiveSwapWritebackCases))]
+    public void RecursiveSwapWithReadonlyAlias_PreservesWritableWritebacks(
+        CompilationOptions.OptimizationType optimization, string modifier, string forwarded, int depth)
+    {
+        int expectedDistinctX = depth % 2 == 0 ? 10 : 20;
+        int expectedDistinctY = depth % 2 == 0 ? 20 : 10;
+
+        string src = $$"""
+            using Neo.SmartContract.Framework;
+
+            public class RecursiveSwapWritebackContract : SmartContract
+            {
+                private static void R(ref int a, ref int b, {{modifier}} int c, int n)
+                {
+                    if (n == 0) { a = 10; b = a; return; }
+                    R(ref b, ref a, in {{forwarded}}, n - 1);
+                }
+
+                private static int RDistinct(ref int a, ref int b, {{modifier}} int c, int n)
+                {
+                    if (n == 0) { a = 10; b = 20; return c; }
+                    int inner = RDistinct(ref b, ref a, in {{forwarded}}, n - 1);
+                    return inner * 100 + c;
+                }
+
+                public static int Get()
+                {
+                    int x = 1, y = 2, z = 3;
+                    R(ref x, ref y, in z, {{depth}});
+                    return x == 10 && y == 10 && z == 3 ? x * 100 + y : -1;
+                }
+
+                public static int GetDistinct()
+                {
+                    int x = 1, y = 2, z = 3;
+                    int r = RDistinct(ref x, ref y, in z, {{depth}});
+                    return x == {{expectedDistinctX}} && y == {{expectedDistinctY}} && z == 3 && (r % 100) == 3
+                        ? x * 100 + y
+                        : -1;
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}/{modifier}/{forwarded}/{depth}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var proxy = engine.Deploy<RecursiveSwapWritebackProxy>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(1010, proxy.Get());
+        Assert.AreEqual<BigInteger?>(expectedDistinctX * 100 + expectedDistinctY, proxy.GetDistinct());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ReadonlyAliasForwardingChainsAndStaticFieldSwaps_ExecuteCorrectly(
+        CompilationOptions.OptimizationType optimization)
+    {
+        const string src = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class AliasForwardingAndSwapContract : SmartContract
+            {
+                public struct Inner { public int V; }
+                public struct Outer { public Inner Inner; public int Tag; }
+
+                private static int s_x;
+                private static Inner s_struct;
+
+                private static int Read(ref int a, ref readonly int b) { a = 42; return b; }
+                private static int F3(ref int a, in int b) => Read(ref a, in b);
+                private static int F2(ref int a, ref readonly int b) => F3(ref a, in b);
+                private static int F1(ref int a, in int b) => F2(ref a, in b);
+
+                private static int ReadReversed(in int b, ref int a) { a = 55; return b; }
+                private static int ForwardReversed(ref int a, in int b) => ReadReversed(in b, ref a);
+
+                private static int ReadOut(out int a, in int b) { int before = b; a = 66; return before * 100 + b; }
+                private static int ForwardOut(out int a, in int b) => ReadOut(out a, in b);
+
+                private static int ReadBothRef(ref int a, ref int b) { a = 77; return b; }
+                private static int ForwardBothRef(ref int a, ref int b) => ReadBothRef(ref a, ref b);
+
+                private static int ReplaceInner(ref Inner s, ref readonly int x) { s = new Inner { V = 88 }; return x; }
+                private static int ForwardInner2(ref Inner s, in int x) => ReplaceInner(ref s, in x);
+                private static int ForwardInner1(ref Inner s, ref readonly int x) => ForwardInner2(ref s, in x);
+
+                private static int ReplaceOuter(ref Outer o, in int x) { o = new Outer { Inner = new Inner { V = 99 }, Tag = 5 }; return x; }
+                private static int ForwardOuter(ref Outer o, ref readonly int x) => ReplaceOuter(ref o, in x);
+
+                private static int ReadStaticOne(in int a) { s_x = 9; return a; }
+                private static int ForwardStaticOne(ref readonly int a) => ReadStaticOne(in a);
+
+                private static int ReadStaticStructField(in int x) { s_struct = new Inner { V = 33 }; return x; }
+                private static int ForwardStaticStructField(ref readonly int x) => ReadStaticStructField(in x);
+
+                private static int SwapStaticDepth(in int a, ref readonly int b, int n)
+                {
+                    if (n > 0)
+                    {
+                        s_x += 1;
+                        int inner = SwapStaticDepth(in b, in a, n - 1);
+                        return inner * 100 + a * 10 + b;
+                    }
+                    s_x = 7;
+                    return a * 10 + b;
+                }
+
+                private static void SwapStaticRef(ref int a, ref int b, int n)
+                {
+                    if (n == 0)
+                    {
+                        s_x += 10;
+                        a += 1;
+                        b += 2;
+                        return;
+                    }
+                    SwapStaticRef(ref b, ref a, n - 1);
+                }
+
+                private static int PingStatic(in int a, in int b, int n)
+                {
+                    if (n == 0) { s_x = 7; return a * 10 + b; }
+                    return PongStatic(in b, in a, n - 1);
+                }
+
+                private static int PongStatic(ref readonly int x, ref readonly int y, int n)
+                {
+                    if (n == 0) { s_x = 7; return x * 10 + y; }
+                    return PingStatic(in y, in x, n - 1);
+                }
+
+                private static int ReadCaptured(in int a, Action mutate)
+                {
+                    mutate();
+                    return a;
+                }
+
+                private static int ForwardCaptured(ref readonly int a, Action mutate) => ReadCaptured(in a, mutate);
+
+                public static int Get()
+                {
+                    // 1. 3-hop local forwarding
+                    int x1 = 1;
+                    int r1 = F1(ref x1, in x1);
+
+                    // 2. Reversed parameter order forwarding
+                    int x2 = 2;
+                    int r2 = ForwardReversed(ref x2, in x2);
+
+                    // 3. out + in forwarding
+                    int x3 = 3;
+                    int r3 = ForwardOut(out x3, in x3);
+
+                    // 4. ref + ref forwarding
+                    int x4 = 4;
+                    int r4 = ForwardBothRef(ref x4, ref x4);
+
+                    // 5. 2-hop struct field forwarding
+                    Inner s5 = new Inner { V = 5 };
+                    int r5 = ForwardInner1(ref s5, in s5.V);
+
+                    // 6. Nested struct field forwarding
+                    Outer o6 = new Outer { Inner = new Inner { V = 6 }, Tag = 1 };
+                    int r6 = ForwardOuter(ref o6, in o6.Inner.V);
+
+                    // 7. Single-param static field & static struct field forwarding
+                    s_x = 1;
+                    int r7a = ForwardStaticOne(in s_x);
+                    int sx7 = s_x;
+                    s_struct = new Inner { V = 1 };
+                    int r7b = ForwardStaticStructField(in s_struct.V);
+
+                    // 8. Static field recursive swap at depths 0, 1, 2, 3 (checking post-recursion reads & final s_x)
+                    s_x = 1; int y8 = 2; int d0 = SwapStaticDepth(in s_x, in y8, 0); int sx0 = s_x;
+                    s_x = 1; int d1 = SwapStaticDepth(in s_x, in y8, 1); int sx1 = s_x;
+                    s_x = 1; int d2 = SwapStaticDepth(in s_x, in y8, 2); int sx2 = s_x;
+                    s_x = 1; int d3 = SwapStaticDepth(in s_x, in y8, 3); int sx3 = s_x;
+
+                    // 9. Static field mutable ref swap at depths 1 and 2 + self-aliased ref swap
+                    s_x = 1; int y9a = 2; SwapStaticRef(ref s_x, ref y9a, 1); int rx1 = s_x; int ry1 = y9a;
+                    s_x = 1; int y9b = 2; SwapStaticRef(ref s_x, ref y9b, 2); int rx2 = s_x; int ry2 = y9b;
+                    s_x = 1; SwapStaticRef(ref s_x, ref s_x, 1); int rself = s_x;
+
+                    // 10. Mutual recursion static field swap
+                    s_x = 1; int y10 = 2; int m1 = PingStatic(in s_x, in y10, 1);
+                    s_x = 1; int m2 = PingStatic(in s_x, in y10, 2);
+
+                    // 11. Lambda-captured local forwarded through helper
+                    int cap = 10;
+                    int r11 = ForwardCaptured(in cap, () => cap = 61);
+
+                    return (r1 == 42 && x1 == 42 ? 1 : 0)
+                        + (r2 == 55 && x2 == 55 ? 2 : 0)
+                        + (r3 == 366 && x3 == 66 ? 4 : 0)
+                        + (r4 == 77 && x4 == 77 ? 8 : 0)
+                        + (r5 == 88 && s5.V == 88 ? 16 : 0)
+                        + (r6 == 99 && o6.Inner.V == 99 && o6.Tag == 5 ? 32 : 0)
+                        + (r7a == 9 && sx7 == 9 && r7b == 33 && s_struct.V == 33 ? 64 : 0)
+                        + (d0 == 72 && sx0 == 7 && d1 == 2772 && sx1 == 7 && d2 == 722772 && sx2 == 7 && d3 == 27722772 && sx3 == 7 ? 128 : 0)
+                        + (rx1 == 13 && ry1 == 3 && rx2 == 12 && ry2 == 4 && rself == 14 ? 256 : 0)
+                        + (m1 == 27 && m2 == 72 ? 512 : 0)
+                        + (r11 == 61 && cap == 61 ? 1024 : 0);
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<RecursiveAliasSingleGetProxy>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(2047, actual);
+    }
+
     [TestMethod]
     public void RefIndexerBinding_ReportsUnsupportedSyntax()
     {
@@ -2737,5 +3050,18 @@ public class UnitTest_RefReadonlyParameters
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
         [DisplayName("get")] public abstract BigInteger? Get();
+    }
+
+    public abstract class AliasProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("get")] public abstract BigInteger? Get();
+    }
+
+    public abstract class RecursiveSwapWritebackProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("get")] public abstract BigInteger? Get();
+        [DisplayName("getDistinct")] public abstract BigInteger? GetDistinct();
     }
 }

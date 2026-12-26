@@ -41,7 +41,8 @@ namespace Neo.Compiler
                     if (symbol is ILocalSymbol or IParameterSymbol &&
                         SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol.OriginalDefinition, Symbol.OriginalDefinition))
                     {
-                        _context.GetOrAddCapturedStaticField(symbol);
+                        byte slot = _context.GetOrAddCapturedStaticField(symbol);
+                        _context.MarkLambdaCapturedStaticSlot(slot);
                         _lambdaCapturedSymbols.Add(symbol);
                     }
                 }
@@ -60,7 +61,8 @@ namespace Neo.Compiler
                 {
                     if (symbol is ILocalSymbol or IParameterSymbol)
                     {
-                        _context.GetOrAddCapturedStaticField(symbol);
+                        byte slot = _context.GetOrAddCapturedStaticField(symbol);
+                        _context.MarkLambdaCapturedStaticSlot(slot);
                         _lambdaCapturedSymbols.Add(symbol);
                     }
                 }

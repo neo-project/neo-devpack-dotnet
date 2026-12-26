@@ -351,7 +351,7 @@ internal partial class MethodConvert
         {
             var savedByRefParameters = arguments is not null
                 ? SaveRecursiveByRefParameters(model, symbol, arguments)
-                : new List<(byte, byte)>();
+                : [];
             if (arguments is not null)
                 PrepareArgumentsForMethod(model, symbol, arguments, CallingConvention.Cdecl);
             if (instanceExpression is not null)

@@ -65,11 +65,14 @@ namespace Neo.Compiler
         private readonly System.Collections.Generic.List<IReadOnlyDictionary<byte, byte>> _byRefAliasSignatures = new();
         private readonly System.Collections.Generic.List<MethodToken> _methodTokens = new();
         private readonly Dictionary<IFieldSymbol, byte> _staticFields = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<byte> _staticFieldSlots = new();
+        private readonly HashSet<byte> _lambdaCapturedStaticSlots = new();
         private readonly System.Collections.Generic.List<byte> _anonymousStaticFields = new();
         private readonly Dictionary<ITypeSymbol, byte> _vtables = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, byte> _capturedStaticFields = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, byte> _byRefInstanceBindings = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<byte, byte> _recursiveShadowSlots = new();
+        private bool _hasRecursiveShadowSlots;
         private readonly ConcurrentDictionary<IMethodSymbol, bool> _needInstanceConstructorCache = new(SymbolEqualityComparer.Default);
         internal readonly struct OutSyncTarget
         {
@@ -984,6 +987,7 @@ namespace Neo.Compiler
         {
             var pending = new Queue<(MethodConvert Method, int Signature)>(
                 _byRefAliasMethods.Keys);
+            var referencedSlotCache = new Dictionary<MethodConvert, HashSet<byte>>();
 
             while (pending.Count > 0)
             {
@@ -992,66 +996,381 @@ namespace Neo.Compiler
                 if (alias.Instructions.Count > 0)
                     continue;
 
-                MethodConvert clone = method.CloneWithCapturedStaticFields(_byRefAliasSignatures[signature]);
-                alias.CopyAliasFrom(clone);
-                if (alias.HasRecursiveNonForwardedSlots)
+                IReadOnlyDictionary<byte, byte> currentAliases = _byRefAliasSignatures[signature];
+                Dictionary<MethodConvert.ByRefCallSiteInfo, MethodConvert.ByRefCallSitePlan>? callSitePlans = null;
+                Dictionary<MethodConvert.ByRefCallSiteInfo, MethodConvert>? plannedTargets = null;
+
+                if (method.ByRefCallSites.Count > 0)
                 {
-                    HashSet<MethodConvert> replacedTargets = new();
-                    IReadOnlyDictionary<byte, byte> currentAliases = _byRefAliasSignatures[signature];
-                    foreach ((Instruction callInstruction, MethodConvert callee) in alias.DirectCallTargets.ToArray())
+                    callSitePlans = new Dictionary<MethodConvert.ByRefCallSiteInfo, MethodConvert.ByRefCallSitePlan>();
+                    plannedTargets = new Dictionary<MethodConvert.ByRefCallSiteInfo, MethodConvert>();
+
+                    foreach (MethodConvert.ByRefCallSiteInfo callInfo in method.ByRefCallSites)
                     {
-                        if (_byRefAliasMethods.Values.Contains(callee))
+                        if (callInfo.DirectCallInstruction is null || callInfo.OriginalCallee is null)
                             continue;
 
-                        int callSignature = signature;
-                        if (alias.TryGetRecursiveByRefCallInfo(callInstruction, out MethodConvert.RecursiveByRefCallInfo callInfo))
+                        MethodConvert.ByRefCallSitePlan plan = PlanByRefAliasCallSite(callInfo, currentAliases, referencedSlotCache);
+                        callSitePlans[callInfo] = plan;
+
+                        MethodConvert targetCallee;
+                        if (plan.CalleeAliases.Count > 0)
                         {
-                            HashSet<byte> forwardedTargets = new();
-                            foreach (byte forwardedSlot in callInfo.ForwardedSlots)
-                                forwardedTargets.Add(currentAliases.TryGetValue(forwardedSlot, out byte target) ? target : forwardedSlot);
+                            int callSignature = GetOrAddByRefAliasSignature(plan.CalleeAliases);
+                            targetCallee = AddByRefAliasMethod(callInfo.OriginalCallee, callSignature);
+                            if (targetCallee.Instructions.Count == 0)
+                                pending.Enqueue((callInfo.OriginalCallee, callSignature));
+                        }
+                        else
+                        {
+                            targetCallee = callInfo.OriginalCallee;
+                        }
+                        plannedTargets[callInfo] = targetCallee;
+                    }
+                }
 
-                            var filteredAliases = currentAliases
-                                .Where(p => !callInfo.NonForwardedSlots.Contains(p.Key))
-                                .ToDictionary(p => p.Key, p => p.Value);
+                MethodConvert clone = method.CloneWithCapturedStaticFields(currentAliases, callSitePlans);
+                alias.CopyAliasFrom(clone);
 
-                            foreach (byte nonForwardedSlot in callInfo.NonForwardedSlots)
-                            {
-                                if (!callInfo.CallSiteAliases.Values.Contains(nonForwardedSlot) &&
-                                    forwardedTargets.Contains(nonForwardedSlot))
-                                {
-                                    filteredAliases[nonForwardedSlot] = GetOrAddRecursiveShadowSlot(nonForwardedSlot);
-                                }
-                            }
+                HashSet<Instruction> retargetedCalls = new();
+                HashSet<MethodConvert> replacedTargets = new();
 
-                            if (filteredAliases.Count == 0)
-                            {
-                                alias.ReplaceByRefAliasCall(callInstruction, callee);
-                                continue;
-                            }
-                            callSignature = GetOrAddByRefAliasSignature(filteredAliases);
+                if (plannedTargets is { Count: > 0 })
+                {
+                    int clonedIndex = 0;
+                    foreach (MethodConvert.ByRefCallSiteInfo originalCallInfo in method.ByRefCallSites)
+                    {
+                        if (originalCallInfo.DirectCallInstruction is null)
+                            continue;
+
+                        MethodConvert.ByRefCallSiteInfo clonedCallInfo = alias.ByRefCallSites[clonedIndex++];
+                        if (!plannedTargets.TryGetValue(originalCallInfo, out MethodConvert? targetCallee) ||
+                            clonedCallInfo.DirectCallInstruction is null)
+                            continue;
+
+                        if (alias.DirectCallTargets.TryGetValue(clonedCallInfo.DirectCallInstruction, out MethodConvert? previousTarget) &&
+                            previousTarget != targetCallee)
+                        {
+                            replacedTargets.Add(previousTarget);
                         }
 
-                        MethodConvert aliasCallee = AddByRefAliasMethod(callee, callSignature);
-                        alias.ReplaceByRefAliasCall(callInstruction, aliasCallee);
-                        replacedTargets.Add(callee);
-                        if (aliasCallee.Instructions.Count == 0)
-                            pending.Enqueue((callee, callSignature));
+                        alias.ReplaceByRefAliasCall(clonedCallInfo.DirectCallInstruction, targetCallee);
+                        retargetedCalls.Add(clonedCallInfo.DirectCallInstruction);
                     }
+                }
+
+                foreach ((Instruction callInstruction, MethodConvert callee) in alias.DirectCallTargets.ToArray())
+                {
+                    if (retargetedCalls.Contains(callInstruction) || _byRefAliasMethods.Values.Contains(callee))
+                        continue;
+
+                    HashSet<byte> referencedSlots = GetReferencedStaticSlots(callee, referencedSlotCache);
+                    Dictionary<byte, byte> filteredAliases = new();
+                    foreach ((byte key, byte value) in currentAliases)
+                    {
+                        if (referencedSlots.Contains(key))
+                            filteredAliases[key] = value;
+                    }
+
+                    if (filteredAliases.Count == 0)
+                        continue;
+
+                    int callSignature = GetOrAddByRefAliasSignature(filteredAliases);
+                    MethodConvert aliasCallee = AddByRefAliasMethod(callee, callSignature);
+                    alias.ReplaceByRefAliasCall(callInstruction, aliasCallee);
+                    replacedTargets.Add(callee);
+                    if (aliasCallee.Instructions.Count == 0)
+                        pending.Enqueue((callee, callSignature));
+                }
+
+                if (replacedTargets.Count > 0)
                     alias.PruneUnusedByRefAliasCallees(replacedTargets);
+            }
+        }
+
+        private static byte ResolveAliasSlot(IReadOnlyDictionary<byte, byte> aliases, byte slot)
+            => aliases.TryGetValue(slot, out byte target) ? target : slot;
+
+        private MethodConvert.ByRefCallSitePlan PlanByRefAliasCallSite(
+            MethodConvert.ByRefCallSiteInfo callInfo,
+            IReadOnlyDictionary<byte, byte> callerAliases,
+            Dictionary<MethodConvert, HashSet<byte>> referencedSlotCache)
+        {
+            MethodConvert.ByRefCallSitePlan plan = new();
+            System.Collections.Generic.List<MethodConvert.ByRefParameterArgumentInfo> paramList = [.. callInfo.Parameters.Values];
+            int count = paramList.Count;
+
+            HashSet<byte> calleeParamSlots = new();
+            HashSet<byte> calleeBindingSlots = new();
+            Dictionary<byte, int> slotToIndex = new();
+            byte?[] effectiveSources = new byte?[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                MethodConvert.ByRefParameterArgumentInfo p = paramList[i];
+                calleeParamSlots.Add(p.CalleeSlot);
+                calleeBindingSlots.Add(p.CalleeBindingSlot);
+                slotToIndex[p.CalleeSlot] = i;
+                plan.EffectiveBindingSlots[p.CalleeBindingSlot] = p.CalleeBindingSlot;
+
+                if (p.SourceSlot is byte src)
+                {
+                    effectiveSources[i] = ResolveAliasSlot(callerAliases, src);
+                }
+                else if (callInfo.CallSiteAliases.TryGetValue(p.CalleeSlot, out byte directAlias))
+                {
+                    byte resolvedDirect = ResolveAliasSlot(callerAliases, directAlias);
+                    if (IsDirectAliasSlot(resolvedDirect))
+                        effectiveSources[i] = resolvedDirect;
+                }
+            }
+
+            // Union-find to group callee parameters that refer to the same underlying storage location.
+            int[] parent = new int[count];
+            for (int i = 0; i < count; i++)
+                parent[i] = i;
+
+            int Find(int x)
+            {
+                while (parent[x] != x)
+                {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                return x;
+            }
+
+            void Union(int a, int b)
+            {
+                int ra = Find(a);
+                int rb = Find(b);
+                if (ra != rb)
+                    parent[rb] = ra;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (callInfo.CallSiteAliases.TryGetValue(paramList[i].CalleeSlot, out byte aliasTarget) &&
+                    slotToIndex.TryGetValue(aliasTarget, out int targetIndex))
+                {
+                    Union(i, targetIndex);
+                }
+
+                if (effectiveSources[i] is not byte srcI)
+                    continue;
+
+                for (int j = i + 1; j < count; j++)
+                {
+                    if (effectiveSources[j] == srcI)
+                        Union(i, j);
+                }
+            }
+
+            Dictionary<int, System.Collections.Generic.List<int>> groupMap = new();
+            for (int i = 0; i < count; i++)
+            {
+                int root = Find(i);
+                if (!groupMap.TryGetValue(root, out System.Collections.Generic.List<int>? members))
+                {
+                    members = [];
+                    groupMap[root] = members;
+                }
+                members.Add(i);
+            }
+
+            HashSet<byte> usedCalleeSlots = new();
+            System.Collections.Generic.List<System.Collections.Generic.List<int>> unpinnedGroups = [];
+
+            foreach (System.Collections.Generic.List<int> members in groupMap.Values)
+            {
+                byte? pinnedSlot = null;
+                foreach (int i in members)
+                {
+                    if (effectiveSources[i] is byte src && IsDirectAliasSlot(src))
+                    {
+                        pinnedSlot = src;
+                        break;
+                    }
+                }
+
+                if (pinnedSlot is null)
+                {
+                    foreach (int i in members)
+                    {
+                        MethodConvert.ByRefParameterArgumentInfo p = paramList[i];
+                        if (p.IsForwardedInPlace &&
+                            !callInfo.CallSiteAliases.ContainsKey(p.CalleeSlot) &&
+                            effectiveSources[i] is byte inPlace)
+                        {
+                            pinnedSlot = inPlace;
+                            break;
+                        }
+                    }
+                }
+
+                if (pinnedSlot is byte target)
+                {
+                    usedCalleeSlots.Add(target);
+                    foreach (int i in members)
+                    {
+                        byte c = paramList[i].CalleeSlot;
+                        plan.EffectiveCalleeSlots[c] = target;
+                        if (target != c)
+                            plan.CalleeAliases[c] = target;
+                    }
                 }
                 else
                 {
-                    foreach (MethodConvert callee in method.Callees)
-                    {
-                        if (_byRefAliasMethods.Values.Contains(callee))
-                            continue;
-                        MethodConvert aliasCallee = AddByRefAliasMethod(callee, signature);
-                        alias.ReplaceByRefAliasCallee(callee, aliasCallee);
-                        if (aliasCallee.Instructions.Count == 0)
-                            pending.Enqueue((callee, signature));
-                    }
+                    unpinnedGroups.Add(members);
                 }
             }
+
+            // Assign multi-parameter alias groups before singletons so co-aliased parameters
+            // can keep their canonical leader slot when available.
+            foreach (System.Collections.Generic.List<int> members in unpinnedGroups.OrderByDescending(g => g.Count))
+            {
+                byte leader;
+                if (members.Count >= 2)
+                {
+                    byte? preferred = null;
+                    foreach (int i in members)
+                    {
+                        if (callInfo.CallSiteAliases.TryGetValue(paramList[i].CalleeSlot, out byte aliasTarget) &&
+                            slotToIndex.TryGetValue(aliasTarget, out int targetIdx) &&
+                            members.Contains(targetIdx) &&
+                            !usedCalleeSlots.Contains(aliasTarget))
+                        {
+                            preferred = aliasTarget;
+                            break;
+                        }
+                    }
+
+                    if (preferred is null)
+                    {
+                        foreach (int i in members)
+                        {
+                            if (!paramList[i].IsReadOnly && !usedCalleeSlots.Contains(paramList[i].CalleeSlot))
+                            {
+                                preferred = paramList[i].CalleeSlot;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (preferred is null)
+                    {
+                        foreach (int i in members)
+                        {
+                            if (!usedCalleeSlots.Contains(paramList[i].CalleeSlot))
+                            {
+                                preferred = paramList[i].CalleeSlot;
+                                break;
+                            }
+                        }
+                    }
+
+                    leader = preferred ?? GetOrAddRecursiveShadowSlot(paramList[members[0]].CalleeSlot, usedCalleeSlots);
+                }
+                else
+                {
+                    byte canonical = paramList[members[0]].CalleeSlot;
+                    leader = !usedCalleeSlots.Contains(canonical)
+                        ? canonical
+                        : GetOrAddRecursiveShadowSlot(canonical, usedCalleeSlots);
+                }
+
+                usedCalleeSlots.Add(leader);
+                foreach (int i in members)
+                {
+                    byte c = paramList[i].CalleeSlot;
+                    plan.EffectiveCalleeSlots[c] = leader;
+                    if (leader != c)
+                        plan.CalleeAliases[c] = leader;
+                }
+            }
+
+            // Propagate outer non-parameter aliases only if referenced by the callee or its callees.
+            HashSet<byte> calleeReferencedSlots = GetReferencedStaticSlots(callInfo.OriginalCallee!, referencedSlotCache);
+            foreach ((byte key, byte value) in callerAliases)
+            {
+                if (!calleeParamSlots.Contains(key) &&
+                    !calleeBindingSlots.Contains(key) &&
+                    calleeReferencedSlots.Contains(key))
+                {
+                    plan.CalleeAliases[key] = value;
+                }
+            }
+
+            // Determine which saved recursive slots must be suppressed so we never clobber
+            // static fields, lambda-captured slots, or writable ref/out writebacks.
+            HashSet<byte> outSyncWriteSlots = new();
+            foreach (byte targetSlot in callInfo.OutSyncWriteTargetSlots)
+                outSyncWriteSlots.Add(ResolveAliasSlot(callerAliases, targetSlot));
+
+            HashSet<byte> inPlaceWritableSlots = new();
+            foreach (MethodConvert.ByRefParameterArgumentInfo p in paramList)
+            {
+                if (!p.IsReadOnly &&
+                    p.IsForwardedInPlace &&
+                    !callInfo.CallSiteAliases.ContainsKey(p.CalleeSlot) &&
+                    plan.EffectiveCalleeSlots.TryGetValue(p.CalleeSlot, out byte effective))
+                {
+                    inPlaceWritableSlots.Add(effective);
+                }
+            }
+
+            HashSet<byte> keptSavedSlots = new();
+            for (int i = 0; i < callInfo.SavedSlots.Count; i++)
+            {
+                byte canonical = callInfo.SavedSlots[i].CalleeSlot;
+                byte effective = plan.EffectiveCalleeSlots.TryGetValue(canonical, out byte mapped)
+                    ? mapped
+                    : canonical;
+                if (IsDirectAliasSlot(effective) ||
+                    outSyncWriteSlots.Contains(effective) ||
+                    inPlaceWritableSlots.Contains(effective) ||
+                    !keptSavedSlots.Add(effective))
+                {
+                    plan.SuppressedSavedSlotIndices.Add(i);
+                }
+            }
+
+            return plan;
+        }
+
+        private HashSet<byte> GetReferencedStaticSlots(
+            MethodConvert root,
+            Dictionary<MethodConvert, HashSet<byte>> cache)
+        {
+            if (cache.TryGetValue(root, out HashSet<byte>? cached))
+                return cached;
+
+            HashSet<byte> slots = new();
+            HashSet<MethodConvert> visited = new();
+            Queue<MethodConvert> worklist = new();
+            visited.Add(root);
+            worklist.Enqueue(root);
+
+            while (worklist.Count > 0)
+            {
+                MethodConvert current = worklist.Dequeue();
+                slots.UnionWith(current.GetDirectStaticFieldSlots());
+
+                foreach (MethodConvert callee in current.Callees)
+                {
+                    if (visited.Add(callee))
+                        worklist.Enqueue(callee);
+                }
+
+                foreach (MethodConvert delegateTarget in current.DelegateTargets)
+                {
+                    if (visited.Add(delegateTarget))
+                        worklist.Enqueue(delegateTarget);
+                }
+            }
+
+            cache[root] = slots;
+            return slots;
         }
 
         internal int GetOrAddByRefAliasSignature(IReadOnlyDictionary<byte, byte> aliases)
@@ -1099,9 +1418,18 @@ namespace Neo.Compiler
             {
                 index = GetNextStaticSlot(symbol);
                 _staticFields.Add(symbol, index);
+                _staticFieldSlots.Add(index);
             }
             return index;
         }
+
+        internal void MarkLambdaCapturedStaticSlot(byte slot)
+        {
+            _lambdaCapturedStaticSlots.Add(slot);
+        }
+
+        internal bool IsDirectAliasSlot(byte slot)
+            => _staticFieldSlots.Contains(slot) || _lambdaCapturedStaticSlots.Contains(slot);
 
         internal byte AddAnonymousStaticField()
         {
@@ -1139,19 +1467,25 @@ namespace Neo.Compiler
             return index;
         }
 
-        internal byte GetOrAddRecursiveShadowSlot(byte slot)
+        internal byte GetOrAddRecursiveShadowSlot(byte slot, HashSet<byte>? forbidden = null)
         {
             if (!_recursiveShadowSlots.TryGetValue(slot, out byte shadow))
             {
                 shadow = AddAnonymousStaticField();
                 _recursiveShadowSlots.Add(slot, shadow);
+                _hasRecursiveShadowSlots = true;
+            }
+            if (forbidden is not null && forbidden.Contains(shadow))
+            {
+                shadow = AddAnonymousStaticField();
+                _hasRecursiveShadowSlots = true;
             }
             return shadow;
         }
 
         private void UpdateStaticFieldSlotCount()
         {
-            if (_recursiveShadowSlots.Count == 0)
+            if (!_hasRecursiveShadowSlots)
                 return;
             byte count = (byte)StaticFieldCount;
             foreach (MethodConvert method in _methodsConverted)

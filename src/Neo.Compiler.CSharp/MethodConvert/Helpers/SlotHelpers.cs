@@ -470,7 +470,7 @@ internal partial class MethodConvert
             if (IsByRef(parameter.RefKind))
             {
                 AddInstruction(OpCode.PUSHNULL);
-                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+                AccessCalleeByRefBindingSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
             }
         }
     }

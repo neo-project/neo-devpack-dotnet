@@ -60,18 +60,43 @@ namespace Neo.Compiler
         private readonly HashSet<MethodConvert> _callees = new();
         private readonly HashSet<MethodConvert> _delegateTargets = new();
         private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
-        internal sealed class RecursiveByRefCallInfo
+        internal readonly record struct ByRefParameterArgumentInfo(
+            byte CalleeSlot,
+            byte CalleeBindingSlot,
+            bool IsReadOnly,
+            byte? SourceSlot,
+            bool IsForwardedInPlace);
+
+        internal readonly record struct SavedByRefSlotPair(
+            byte CalleeSlot,
+            Instruction SaveLoad,
+            Instruction SaveStoreLoc,
+            Instruction RestoreLoadLoc,
+            Instruction RestoreStore);
+
+        internal sealed class ByRefCallSiteInfo
         {
             public IMethodSymbol? CalleeSymbol { get; set; }
-            public HashSet<byte> ForwardedSlots { get; } = new();
-            public HashSet<byte> NonForwardedSlots { get; } = new();
-            public Dictionary<byte, byte> CallSiteAliases { get; } = new();
-            public Dictionary<Instruction, (byte Slot, bool IsSaveOrRestore)> SlotInstructions { get; } = new();
+            public MethodConvert? OriginalCallee { get; set; }
             public Instruction? DirectCallInstruction { get; set; }
+            public Dictionary<byte, ByRefParameterArgumentInfo> Parameters { get; } = new();
+            public Dictionary<byte, byte> CallSiteAliases { get; } = new();
+            public Dictionary<Instruction, byte> CalleeSlotInstructions { get; } = new();
+            public Dictionary<Instruction, byte> CalleeBindingInstructions { get; } = new();
+            public List<SavedByRefSlotPair> SavedSlots { get; } = new();
+            public HashSet<byte> OutSyncWriteTargetSlots { get; } = new();
+        }
+
+        internal sealed class ByRefCallSitePlan
+        {
+            public Dictionary<byte, byte> CalleeAliases { get; } = new();
+            public Dictionary<byte, byte> EffectiveCalleeSlots { get; } = new();
+            public Dictionary<byte, byte> EffectiveBindingSlots { get; } = new();
+            public HashSet<int> SuppressedSavedSlotIndices { get; } = new();
         }
 
         private readonly Dictionary<Instruction, MethodConvert> _directCallTargets = new();
-        private readonly List<RecursiveByRefCallInfo> _recursiveByRefCalls = new();
+        private readonly List<ByRefCallSiteInfo> _byRefCallSites = new();
         private readonly Dictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> _delegateCallSignatures = new();
         private readonly Dictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCallInstructions = new();
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
@@ -123,19 +148,38 @@ namespace Neo.Compiler
         /// Maps direct <c>CALL</c>/<c>CALL_L</c> instructions to their target methods.
         /// </summary>
         internal IReadOnlyDictionary<Instruction, MethodConvert> DirectCallTargets => _directCallTargets;
-        internal bool HasRecursiveNonForwardedSlots => _recursiveByRefCalls.Count > 0;
+        internal IReadOnlyList<ByRefCallSiteInfo> ByRefCallSites => _byRefCallSites;
 
-        internal bool TryGetRecursiveByRefCallInfo(Instruction instruction, out RecursiveByRefCallInfo info)
+        internal HashSet<byte> GetDirectStaticFieldSlots()
         {
-            foreach (RecursiveByRefCallInfo call in _recursiveByRefCalls)
+            HashSet<byte> slots = new();
+            foreach (Instruction instruction in _instructions)
             {
-                if (ReferenceEquals(call.DirectCallInstruction, instruction))
-                {
-                    info = call;
-                    return true;
-                }
+                if (TryGetStaticFieldSlot(instruction, out byte slot))
+                    slots.Add(slot);
             }
-            info = null!;
+            return slots;
+        }
+
+        private static bool TryGetStaticFieldSlot(Instruction instruction, out byte slot)
+        {
+            OpCode opCode = instruction.OpCode;
+            if (opCode is OpCode.LDSFLD or OpCode.STSFLD)
+            {
+                slot = instruction.Operand![0];
+                return true;
+            }
+            if (opCode is >= OpCode.LDSFLD0 and <= OpCode.LDSFLD6)
+            {
+                slot = (byte)(opCode - OpCode.LDSFLD0);
+                return true;
+            }
+            if (opCode is >= OpCode.STSFLD0 and <= OpCode.STSFLD6)
+            {
+                slot = (byte)(opCode - OpCode.STSFLD0);
+                return true;
+            }
+            slot = 0;
             return false;
         }
 
@@ -306,48 +350,54 @@ namespace Neo.Compiler
             _startTarget.Instruction = _instructions[0];
         }
 
-        internal MethodConvert CloneWithCapturedStaticFields(IReadOnlyDictionary<byte, byte> aliases)
+        internal MethodConvert CloneWithCapturedStaticFields(
+            IReadOnlyDictionary<byte, byte> aliases,
+            IReadOnlyDictionary<ByRefCallSiteInfo, ByRefCallSitePlan>? callSitePlans = null)
         {
             var clone = new MethodConvert(_context, Symbol);
             var instructions = new Dictionary<Instruction, Instruction>();
             Dictionary<Instruction, byte>? instructionRebindOverrides = null;
+            HashSet<Instruction>? suppressedInstructions = null;
 
-            if (_recursiveByRefCalls.Count > 0)
+            if (callSitePlans is { Count: > 0 })
             {
                 instructionRebindOverrides = new Dictionary<Instruction, byte>();
-                foreach (RecursiveByRefCallInfo callInfo in _recursiveByRefCalls)
+                foreach ((ByRefCallSiteInfo callInfo, ByRefCallSitePlan plan) in callSitePlans)
                 {
-                    HashSet<byte> forwardedTargets = new();
-                    foreach (byte forwardedSlot in callInfo.ForwardedSlots)
-                        forwardedTargets.Add(aliases.TryGetValue(forwardedSlot, out byte target) ? target : forwardedSlot);
-
-                    foreach (byte nonForwardedSlot in callInfo.NonForwardedSlots)
+                    foreach ((Instruction inst, byte canonicalSlot) in callInfo.CalleeSlotInstructions)
                     {
-                        bool targetedByCallSiteAlias = callInfo.CallSiteAliases.Values.Contains(nonForwardedSlot);
-                        bool collidesWithForwarded = forwardedTargets.Contains(nonForwardedSlot);
-                        if (targetedByCallSiteAlias)
+                        byte effectiveSlot = plan.EffectiveCalleeSlots.TryGetValue(canonicalSlot, out byte mapped)
+                            ? mapped
+                            : canonicalSlot;
+                        instructionRebindOverrides[inst] = effectiveSlot;
+                    }
+
+                    foreach ((Instruction inst, byte bindingSlot) in callInfo.CalleeBindingInstructions)
+                    {
+                        byte effectiveBinding = plan.EffectiveBindingSlots.TryGetValue(bindingSlot, out byte mapped)
+                            ? mapped
+                            : bindingSlot;
+                        instructionRebindOverrides[inst] = effectiveBinding;
+                    }
+
+                    for (int i = 0; i < callInfo.SavedSlots.Count; i++)
+                    {
+                        SavedByRefSlotPair pair = callInfo.SavedSlots[i];
+                        if (plan.SuppressedSavedSlotIndices.Contains(i))
                         {
-                            byte effectiveSaveSlot = collidesWithForwarded
-                                ? _context.GetOrAddRecursiveShadowSlot(nonForwardedSlot)
-                                : nonForwardedSlot;
-                            foreach ((Instruction inst, (byte slot, bool isSaveOrRestore)) in callInfo.SlotInstructions)
-                            {
-                                if (slot != nonForwardedSlot)
-                                    continue;
-                                if (isSaveOrRestore || !collidesWithForwarded)
-                                    instructionRebindOverrides[inst] = isSaveOrRestore ? effectiveSaveSlot : nonForwardedSlot;
-                            }
+                            suppressedInstructions ??= new HashSet<Instruction>();
+                            suppressedInstructions.Add(pair.SaveLoad);
+                            suppressedInstructions.Add(pair.SaveStoreLoc);
+                            suppressedInstructions.Add(pair.RestoreLoadLoc);
+                            suppressedInstructions.Add(pair.RestoreStore);
                         }
                         else
                         {
-                            byte effectiveSlot = collidesWithForwarded
-                                ? _context.GetOrAddRecursiveShadowSlot(nonForwardedSlot)
-                                : nonForwardedSlot;
-                            foreach ((Instruction inst, (byte slot, _)) in callInfo.SlotInstructions)
-                            {
-                                if (slot == nonForwardedSlot)
-                                    instructionRebindOverrides[inst] = effectiveSlot;
-                            }
+                            byte effectiveSlot = plan.EffectiveCalleeSlots.TryGetValue(pair.CalleeSlot, out byte mapped)
+                                ? mapped
+                                : pair.CalleeSlot;
+                            instructionRebindOverrides[pair.SaveLoad] = effectiveSlot;
+                            instructionRebindOverrides[pair.RestoreStore] = effectiveSlot;
                         }
                     }
                 }
@@ -355,17 +405,28 @@ namespace Neo.Compiler
 
             foreach (Instruction instruction in _instructions)
             {
-                var copy = new Instruction
+                var copy = suppressedInstructions is not null && suppressedInstructions.Contains(instruction)
+                    ? new Instruction
+                    {
+                        OpCode = OpCode.NOP,
+                        Location = instruction.Location
+                    }
+                    : new Instruction
+                    {
+                        OpCode = instruction.OpCode,
+                        Operand = instruction.Operand,
+                        Location = instruction.Location
+                    };
+
+                if (suppressedInstructions is null || !suppressedInstructions.Contains(instruction))
                 {
-                    OpCode = instruction.OpCode,
-                    Operand = instruction.Operand,
-                    Location = instruction.Location
-                };
-                if (instructionRebindOverrides is not null &&
-                    instructionRebindOverrides.TryGetValue(instruction, out byte overrideSlot))
-                    RebindStaticFieldTo(copy, overrideSlot);
-                else
-                    RebindCapturedStaticField(copy, aliases);
+                    if (instructionRebindOverrides is not null &&
+                        instructionRebindOverrides.TryGetValue(instruction, out byte overrideSlot))
+                        RebindStaticFieldTo(copy, overrideSlot);
+                    else
+                        RebindCapturedStaticField(copy, aliases);
+                }
+
                 clone._instructions.Add(copy);
                 if (_virtualCallInstructions.TryGetValue(instruction, out var vcall))
                     clone._virtualCallInstructions[copy] = vcall;
@@ -378,28 +439,31 @@ namespace Neo.Compiler
                 instructions.Add(instruction, copy);
             }
 
-            foreach (RecursiveByRefCallInfo callInfo in _recursiveByRefCalls)
+            foreach (ByRefCallSiteInfo callInfo in _byRefCallSites)
             {
-                RecursiveByRefCallInfo clonedInfo = new() { CalleeSymbol = callInfo.CalleeSymbol };
-                clonedInfo.ForwardedSlots.UnionWith(callInfo.ForwardedSlots);
-                clonedInfo.NonForwardedSlots.UnionWith(callInfo.NonForwardedSlots);
-                foreach (var kv in callInfo.CallSiteAliases)
-                    clonedInfo.CallSiteAliases[kv.Key] = kv.Value;
-                foreach ((Instruction inst, var entry) in callInfo.SlotInstructions)
-                {
-                    if (instructions.TryGetValue(inst, out Instruction? clonedInst))
-                        clonedInfo.SlotInstructions[clonedInst] = entry;
-                }
                 if (callInfo.DirectCallInstruction is not null &&
                     instructions.TryGetValue(callInfo.DirectCallInstruction, out Instruction? clonedCall))
-                    clonedInfo.DirectCallInstruction = clonedCall;
-                clone._recursiveByRefCalls.Add(clonedInfo);
+                {
+                    ByRefCallSiteInfo clonedInfo = new()
+                    {
+                        CalleeSymbol = callInfo.CalleeSymbol,
+                        OriginalCallee = callInfo.OriginalCallee,
+                        DirectCallInstruction = clonedCall
+                    };
+                    clone._byRefCallSites.Add(clonedInfo);
+                }
             }
 
             foreach ((Instruction source, Instruction target) in instructions)
             {
                 target.Target = CloneJumpTarget(source.Target, instructions);
                 target.Target2 = CloneJumpTarget(source.Target2, instructions);
+            }
+
+            if (suppressedInstructions is not null &&
+                _context.Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Basic))
+            {
+                BasicOptimizer.RemoveNops(clone._instructions);
             }
 
             foreach (MethodConvert callee in _callees)
@@ -427,7 +491,7 @@ namespace Neo.Compiler
                 if (source._delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
                     _delegateCallSignatures[instruction] = delegateSig;
             }
-            _recursiveByRefCalls.AddRange(source._recursiveByRefCalls);
+            _byRefCallSites.AddRange(source._byRefCallSites);
             foreach (MethodConvert callee in source._callees)
                 _callees.Add(callee);
             foreach (MethodConvert delegateTarget in source._delegateTargets)
