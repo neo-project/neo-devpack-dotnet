@@ -10,13 +10,11 @@
 // modifications are permitted.
 
 using Neo.Json;
-using Neo.Optimizer;
 using Neo.SmartContract;
 using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Native;
 using Neo.VM;
 using System;
-using System.Linq;
 
 namespace Neo.Compiler.SecurityAnalyzer
 {
@@ -31,24 +29,24 @@ namespace Neo.Compiler.SecurityAnalyzer
         /// <returns>whether it is possible to update the contract. May be wrong.</returns>
         public static bool AnalyzeUpdate
             (NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
-        {
-            return AnalyzeContractManagementMethod(nef, manifest, "update", debugInfo);
-        }
+            => AnalyzeUpdate(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
 
         public static bool AnalyzeDestroy
             (NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
-        {
-            return AnalyzeContractManagementMethod(nef, manifest, "destroy", debugInfo);
-        }
+            => AnalyzeDestroy(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
+
+        internal static bool AnalyzeUpdate(SecurityAnalysisContext context)
+            => AnalyzeContractManagementMethod(context, "update");
+
+        internal static bool AnalyzeDestroy(SecurityAnalysisContext context)
+            => AnalyzeContractManagementMethod(context, "destroy");
 
         private static bool AnalyzeContractManagementMethod(
-            NefFile nef,
-            ContractManifest manifest,
-            string methodName,
-            JToken? debugInfo = null)
+            SecurityAnalysisContext context,
+            string methodName)
         {
-            (nef, manifest, _) = Strategies.RemoveUnreachable(nef, manifest, null);
-            (int addr, VM.Instruction instruction)[] instructions = ((Script)nef.Script).EnumerateInstructions().ToArray();
+            NefFile nef = context.Nef;
+            (int addr, VM.Instruction instruction)[] instructions = context.ReachableInstructions;
             byte[] methodBytes = System.Text.Encoding.UTF8.GetBytes(methodName);
             for (int i = 0; i < instructions.Length; ++i)
             {
@@ -67,7 +65,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                 VM.Instruction instruction1 = instructions[i + 1].instruction;
                 VM.Instruction instruction2 = instructions[i + 2].instruction;
                 if (instruction.OpCode == OpCode.PUSHDATA1
-                 && instruction.Operand.ToArray().SequenceEqual(methodBytes)
+                 && instruction.Operand.Span.SequenceEqual(methodBytes)
                  && instruction1.OpCode == OpCode.PUSHDATA1 && instruction1.Operand.Span.SequenceEqual(NativeContract.ContractManagement.Hash.GetSpan())
                  && instruction2.OpCode == OpCode.SYSCALL && instruction2.TokenU32 == ApplicationEngine.System_Contract_Call.Hash)
                     return true;

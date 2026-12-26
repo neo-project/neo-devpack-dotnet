@@ -61,6 +61,7 @@ namespace Neo.Compiler.SecurityAnalyzer
             public readonly Dictionary<BasicBlock, HashSet<int>> callOtherContractInstructions;
             public readonly Dictionary<BasicBlock, HashSet<int>> writeStorageInstructions;
             public JToken? DebugInfo { get; init; }
+            internal SecurityAnalysisContext? AnalysisContext { get; init; }
 
             public ReEntrancyVulnerabilityPair(
                 Dictionary<BasicBlock, HashSet<BasicBlock>> vulnerabilityPairs,
@@ -80,19 +81,9 @@ namespace Neo.Compiler.SecurityAnalyzer
                 if (vulnerabilityPairs.Count <= 0) return "";
 
                 // Parse debug info if available
-                NeoDebugInfo? debugInfo = null;
-                if (DebugInfo != null)
-                {
-                    try
-                    {
-                        if (DebugInfo is JObject jObj)
-                            debugInfo = NeoDebugInfo.FromDebugInfoJson(jObj);
-                    }
-                    catch
-                    {
-                        // Fallback to address-only warnings if debug info parsing fails
-                    }
-                }
+                NeoDebugInfo? debugInfo = AnalysisContext is not null
+                    ? AnalysisContext.ParsedDebugInfo
+                    : SecurityAnalysisContext.TryParseDebugInfo(DebugInfo);
 
                 StringBuilder result = new();
                 foreach ((BasicBlock callBlock, HashSet<BasicBlock> writeBlocks) in vulnerabilityPairs)
@@ -177,8 +168,12 @@ namespace Neo.Compiler.SecurityAnalyzer
         /// <param name="debugInfo">Debug information</param>
         public static ReEntrancyVulnerabilityPair AnalyzeSingleContractReEntrancy
             (NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+            => AnalyzeSingleContractReEntrancy(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
+
+        internal static ReEntrancyVulnerabilityPair AnalyzeSingleContractReEntrancy(SecurityAnalysisContext context)
         {
-            ContractInBasicBlocks contractInBasicBlocks = new(nef, manifest, debugInfo);
+            NefFile nef = context.Nef;
+            ContractInBasicBlocks contractInBasicBlocks = context.BasicBlocks;
             List<BasicBlock> basicBlocks = contractInBasicBlocks.sortedBasicBlocks;
             // key block calls another contract; value blocks write storage
             Dictionary<BasicBlock, HashSet<BasicBlock>> vulnerabilityPairs =
@@ -258,7 +253,14 @@ namespace Neo.Compiler.SecurityAnalyzer
                         q.Enqueue(current.prevBlock);
                 }
             }
-            return new(vulnerabilityPairs, callOtherContractInstructions, writeStorageInstructions, debugInfo);
+            return new ReEntrancyVulnerabilityPair(
+                vulnerabilityPairs,
+                callOtherContractInstructions,
+                writeStorageInstructions,
+                context.DebugInfo)
+            {
+                AnalysisContext = context
+            };
         }
 
         private static bool IsKnownSafeNativeCallT(MethodToken token)

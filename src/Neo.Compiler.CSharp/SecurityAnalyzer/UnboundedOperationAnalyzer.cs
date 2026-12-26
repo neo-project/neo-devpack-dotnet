@@ -80,24 +80,15 @@ namespace Neo.Compiler.SecurityAnalyzer
         /// <param name="debugInfo">Debug information</param>
         public static UnboundedOperationVulnerability AnalyzeUnboundedOperations(
             NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+            => AnalyzeUnboundedOperations(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
+
+        internal static UnboundedOperationVulnerability AnalyzeUnboundedOperations(SecurityAnalysisContext context)
         {
-            (int addr, VM.Instruction instruction)[] instructions =
-                ((Script)nef.Script).EnumerateInstructions().ToArray();
+            (int addr, VM.Instruction instruction)[] instructions = context.Instructions;
 
             List<int> backwardJumps = new();
             List<int> recursiveCalls = new();
-
-            HashSet<int> methodStartOffsets = manifest.Abi.Methods.Select(m => m.Offset).ToHashSet();
-            foreach ((int addr, VM.Instruction instruction) in instructions)
-            {
-                if (instruction.OpCode != OpCode.CALL && instruction.OpCode != OpCode.CALL_L)
-                    continue;
-
-                int target = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
-                if (target >= 0)
-                    methodStartOffsets.Add(target);
-            }
-            int[] sortedOffsets = methodStartOffsets.OrderBy(o => o).ToArray();
+            int[] sortedOffsets = context.SortedMethodOffsets;
 
             foreach ((int addr, VM.Instruction instruction) in instructions)
             {
@@ -144,7 +135,7 @@ namespace Neo.Compiler.SecurityAnalyzer
 
             recursiveCalls.Sort();
 
-            return new UnboundedOperationVulnerability(backwardJumps, recursiveCalls, debugInfo);
+            return new UnboundedOperationVulnerability(backwardJumps, recursiveCalls, context.DebugInfo);
         }
 
         private static HashSet<int> FindRecursiveMethods(Dictionary<int, List<(int address, int target)>> callGraph)
