@@ -1103,7 +1103,7 @@ public partial class UnitTest_NeoIr
         var baseCtx = TestHelper.CompileSingleContract(Source, options);
         Assert.IsTrue(baseCtx.Success, string.Join(Environment.NewLine, baseCtx.Diagnostics));
 
-        // Inject placeholder NOP blocks (entry NOP, interior [NOP] block targeted by jump) and lower via IrLowerer.
+        // Inject placeholder NOPs in the entry block and lower via IrLowerer.
         IrModule originalIr = baseCtx.CreateIrModule();
         IrFunction computeFn = originalIr.Functions.Single(static f => f.AbiName == "compute");
         var mutable = IrOptimizer.ToMutableBlocks(computeFn);
@@ -1156,6 +1156,142 @@ public partial class UnitTest_NeoIr
                 $"NopCleanup({v})",
                 loweredOff,
                 irOff);
+        }
+    }
+
+    [TestMethod]
+    public void Test_Parity_LowererStandaloneNopBlockRedirectedByConditionalJump()
+    {
+        const string Source = """
+            using Neo.SmartContract.Framework;
+
+            public class StandaloneNopTargetContract : SmartContract
+            {
+                public static int Branch(int x) => x > 0 ? x + 10 : x - 10;
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        options.Debug = CompilationOptions.DebugType.Extended;
+        options.VerifyIr = true;
+        options.UseNeoIr = false;
+
+        var ctx = TestHelper.CompileSingleContract(Source, options);
+        Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+
+        IrModule originalIr = ctx.CreateIrModule();
+        IrFunction branchFn = originalIr.Functions.Single(static f => f.AbiName == "branch");
+        var sampleLoc = branchFn.BasicBlocks[0].Instructions
+            .Select(static i => i.SourceLocation)
+            .FirstOrDefault(static l => l is not null);
+
+        // Standalone NOP-only block (id=2) targeted by conditional jump JMPGT_L,
+        // falling through to the live target block (id=3).
+        List<IrOptimizer.MutableBlock> mutable =
+        [
+            new()
+            {
+                Id = 0,
+                Instructions =
+                [
+                    new IrInstruction(0, 0, OpCode.INITSLOT, new byte[] { 0, 1 }),
+                    new IrInstruction(0, 0, OpCode.LDARG0) { SourceLocation = sampleLoc },
+                    new IrInstruction(0, 0, OpCode.PUSH0),
+                    new IrInstruction(0, 0, OpCode.JMPGT_L, branchTargetOffset: 0),
+                ],
+                PrimaryTargetBlockId = 2,
+                FallThroughBlockId = 1,
+            },
+            new()
+            {
+                Id = 1,
+                Instructions =
+                [
+                    new IrInstruction(0, 0, OpCode.LDARG0),
+                    new IrInstruction(0, 0, OpCode.PUSH10),
+                    new IrInstruction(0, 0, OpCode.SUB),
+                    new IrInstruction(0, 0, OpCode.RET),
+                ],
+            },
+            new()
+            {
+                Id = 2,
+                Instructions =
+                [
+                    new IrInstruction(0, 0, OpCode.NOP) { SourceLocation = sampleLoc },
+                ],
+                FallThroughBlockId = 3,
+            },
+            new()
+            {
+                Id = 3,
+                Instructions =
+                [
+                    new IrInstruction(0, 0, OpCode.LDARG0),
+                    new IrInstruction(0, 0, OpCode.PUSH10),
+                    new IrInstruction(0, 0, OpCode.ADD),
+                    new IrInstruction(0, 0, OpCode.RET),
+                ],
+            },
+        ];
+
+        IrFunction fnWithNopBlock = IrOptimizer.RebuildFunction(branchFn, mutable, hasInitSlot: true, localSlotCount: 0, locals: []);
+        Assert.AreEqual(4, fnWithNopBlock.BasicBlocks.Count);
+        Assert.AreEqual(1, fnWithNopBlock.BasicBlocks[2].Instructions.Count);
+        Assert.AreEqual(OpCode.NOP, fnWithNopBlock.BasicBlocks[2].Instructions[0].OpCode);
+        Assert.IsTrue(fnWithNopBlock.BasicBlocks[0].OutgoingEdges.Any(
+            static e => e.Kind == IrEdgeKind.ConditionalTrue && e.TargetBlockId == 2));
+        Assert.AreEqual(0, IrStackVerifier.Verify(fnWithNopBlock).Count);
+
+        IrModule moduleWithNopBlock = new(
+            originalIr.ContractName,
+            originalIr.StaticSlotCount,
+            originalIr.Functions.Select(f => ReferenceEquals(f, branchFn) ? fnWithNopBlock : f).ToArray(),
+            originalIr.StaticFields,
+            originalIr.MethodTokens);
+
+        IrLowerer.ApplyToContext(ctx, moduleWithNopBlock);
+
+        IrModule loweredIr = ctx.CreateIrModule();
+        Assert.AreEqual(0, loweredIr.VerifyStack().Count);
+
+        IrFunction loweredBranchFn = loweredIr.Functions.Single(static f => f.AbiName == "branch");
+        Assert.IsFalse(
+            loweredBranchFn.BasicBlocks.SelectMany(static b => b.Instructions).Any(static i => i.OpCode == OpCode.NOP),
+            "Standalone NOP block must be removed during lowering.");
+
+        IrControlFlowEdge takenEdge = loweredBranchFn.BasicBlocks[0].OutgoingEdges
+            .Single(static e => e.Kind == IrEdgeKind.ConditionalTrue);
+        IrBasicBlock redirectedTarget = loweredBranchFn.BlocksById[takenEdge.TargetBlockId];
+        CollectionAssert.AreEqual(
+            new[] { OpCode.LDARG0, OpCode.PUSH10, OpCode.ADD, OpCode.RET },
+            redirectedTarget.Instructions.Select(static i => i.OpCode).ToArray(),
+            "Conditional jump target must be redirected to the live block following the removed NOP block.");
+
+        var (loweredNef, loweredManifest, _) = ctx.CreateResults();
+        (int address, Neo.VM.Instruction instruction)[] loweredIns =
+            Neo.Optimizer.DumpNef.EnumerateInstructions(loweredNef.Script).ToArray();
+        Assert.IsFalse(loweredIns.Any(static p => p.instruction.OpCode == OpCode.NOP));
+
+        (int jumpAddr, Neo.VM.Instruction jumpIns) = loweredIns.Single(
+            static p => p.instruction.OpCode is OpCode.JMPGT or OpCode.JMPGT_L);
+        int resolvedTargetAddr = jumpAddr + (jumpIns.OpCode == OpCode.JMPGT ? jumpIns.TokenI8 : jumpIns.TokenI32);
+        int targetIndex = System.Array.FindIndex(loweredIns, p => p.address == resolvedTargetAddr);
+        Assert.IsGreaterThanOrEqualTo(0, targetIndex, "Redirected conditional jump target must land on a valid instruction.");
+        Assert.AreEqual(OpCode.LDARG0, loweredIns[targetIndex].instruction.OpCode);
+        Assert.AreEqual(OpCode.PUSH10, loweredIns[targetIndex + 1].instruction.OpCode);
+        Assert.AreEqual(OpCode.ADD, loweredIns[targetIndex + 2].instruction.OpCode);
+        Assert.AreEqual(OpCode.RET, loweredIns[targetIndex + 3].instruction.OpCode);
+
+        byte[] script = loweredNef.Script.AsMemory().ToArray();
+        int branchOff = loweredManifest.Abi.GetMethod("branch", 1)!.Offset;
+        foreach ((int input, int expected) in new[] { (-5, -15), (0, -10), (1, 11), (42, 52) })
+        {
+            using BoundedVmEngine engine = RunBounded(script, [(Integer)input], branchOff);
+            Assert.AreEqual(VMState.HALT, engine.State, $"Branch({input}) faulted: {engine.LastFault?.Message}");
+            Assert.AreEqual(1, engine.ResultStack.Count);
+            Assert.AreEqual((BigInteger)expected, engine.ResultStack.Peek().GetInteger());
         }
     }
 }
