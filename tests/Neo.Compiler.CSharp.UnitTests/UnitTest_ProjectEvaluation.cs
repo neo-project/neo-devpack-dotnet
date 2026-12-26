@@ -69,6 +69,52 @@ public class Excluded
         CollectionAssert.AreEqual(new[] { "Contract.cs" }, sourceFileNames);
     }
 
+    [TestMethod]
+    public void ParseProjectEvaluationOutput_ValidatesOutputFileAndSchema()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var missingFile = Path.Combine(tempDir, "missing.json");
+            var missingException = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                CompilationEngine.ParseProjectEvaluationOutput("Test.csproj", missingFile));
+            StringAssert.Contains(missingException.Message, "did not write project evaluation output");
+
+            var jsonFile = Path.Combine(tempDir, "eval.json");
+
+            string[] incompletePayloads =
+            [
+                "{}",
+                """{"Items":{}}""",
+                """{"Items":{"Compile":[]}}""",
+                """{"Items":{"Compile":[]},"Properties":{}}"""
+            ];
+
+            foreach (var payload in incompletePayloads)
+            {
+                File.WriteAllText(jsonFile, payload);
+                var incompleteException = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                    CompilationEngine.ParseProjectEvaluationOutput("Test.csproj", jsonFile));
+                StringAssert.Contains(incompleteException.Message, "incomplete project evaluation data");
+            }
+
+            File.WriteAllText(jsonFile, """{"Items":{"Compile":[{"FullPath":null}]},"Properties":{"DefineConstants":""}}""");
+            var nullPathException = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                CompilationEngine.ParseProjectEvaluationOutput("Test.csproj", jsonFile));
+            StringAssert.Contains(nullPathException.Message, "did not have a FullPath");
+
+            File.WriteAllText(jsonFile, """{"Items":{"Compile":[{"FullPath":"Contract.cs"}]},"Properties":{"DefineConstants":null}}""");
+            var (files, symbols) = CompilationEngine.ParseProjectEvaluationOutput("Test.csproj", jsonFile);
+            CollectionAssert.AreEqual(new[] { "Contract.cs" }, files);
+            Assert.AreEqual(0, symbols.Length);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private sealed class TempContractProject : IDisposable
     {
         public string ProjectDirectory { get; }
