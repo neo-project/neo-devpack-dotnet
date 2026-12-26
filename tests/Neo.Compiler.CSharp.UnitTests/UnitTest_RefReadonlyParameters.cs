@@ -2452,6 +2452,213 @@ public class UnitTest_RefReadonlyParameters
     }
 
     [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "in", 1)]
+    [DataRow(CompilationOptions.OptimizationType.None, "in", 2)]
+    [DataRow(CompilationOptions.OptimizationType.None, "ref readonly", 1)]
+    [DataRow(CompilationOptions.OptimizationType.None, "ref readonly", 2)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "in", 1)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "in", 2)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "ref readonly", 1)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "ref readonly", 2)]
+    [DataRow(CompilationOptions.OptimizationType.All, "in", 1)]
+    [DataRow(CompilationOptions.OptimizationType.All, "in", 2)]
+    [DataRow(CompilationOptions.OptimizationType.All, "ref readonly", 1)]
+    [DataRow(CompilationOptions.OptimizationType.All, "ref readonly", 2)]
+    public void RecursiveMutableAndReadonlyByRefSelfAliasing_PreservesWriteback(
+        CompilationOptions.OptimizationType optimization, string modifier, int depth)
+    {
+        string src = $$"""
+            using Neo.SmartContract.Framework;
+            public class Contract : SmartContract
+            {
+                private static int R(ref int a, {{modifier}} int b, int n)
+                {
+                    if (n == 0) { a += 10; return a; }
+                    return R(ref a, in a, n - 1);
+                }
+                public static int Get()
+                {
+                    int x = 1, y = 2;
+                    int z = R(ref x, in y, {{depth}});
+                    return x * 100 + z;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}/{modifier}/{depth}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<RecursiveAliasSingleGetProxy>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(1111, actual);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void RecursiveByRefAliasingVariants_PreserveWritebackAndReadonlyRestore(
+        CompilationOptions.OptimizationType optimization)
+    {
+        const string src = """
+            using Neo.SmartContract.Framework;
+
+            public class RecursiveAliasVariantsContract : SmartContract
+            {
+                private struct Pair
+                {
+                    public int X;
+                    public int Y;
+                }
+
+                private sealed class IntBox
+                {
+                    public int Value;
+                }
+
+                // ref first, in second; reads b after recursion
+                private static int RefThenIn(ref int a, in int b, int n)
+                {
+                    if (n == 0) { a += 10; return a; }
+                    int inner = RefThenIn(ref a, in a, n - 1);
+                    return inner * 100 + b;
+                }
+
+                // in first, ref second (reversed parameter order); reads b after recursion
+                private static int InThenRef(in int b, ref int a, int n)
+                {
+                    if (n == 0) { a += 10; return a; }
+                    int inner = InThenRef(in a, ref a, n - 1);
+                    return inner * 100 + b;
+                }
+
+                // ref readonly first, ref second
+                private static int RefReadonlyThenRef(ref readonly int b, ref int a, int n)
+                {
+                    if (n == 0) { a += 10; return a; }
+                    int inner = RefReadonlyThenRef(in a, ref a, n - 1);
+                    return inner * 100 + b;
+                }
+
+                // ref + ref self-aliasing
+                private static int RefAndRefAlias(ref int a, ref int b, int n)
+                {
+                    if (n == 0) { a += 10; b += 5; return a; }
+                    int inner = RefAndRefAlias(ref a, ref a, n - 1);
+                    return inner * 100 + b;
+                }
+
+                // out + in self-aliasing
+                private static int OutAndInAlias(out int a, in int b, int n)
+                {
+                    if (n == 0) { a = b + 10; return a; }
+                    a = 5;
+                    int inner = OutAndInAlias(out a, in a, n - 1);
+                    return inner * 100 + b;
+                }
+
+                // Indirect recursion with ref + in self-aliasing
+                private static int IndirectA(ref int a, in int b, int n)
+                {
+                    if (n == 0) { a += 10; return a; }
+                    int inner = IndirectB(ref a, in a, n - 1);
+                    return inner * 100 + b;
+                }
+
+                private static int IndirectB(ref int x, in int y, int n)
+                {
+                    if (n == 0) { x += 10; return x; }
+                    int inner = IndirectA(ref x, in x, n - 1);
+                    return inner * 100 + y;
+                }
+
+                // Ref local forwarding into self-aliased recursive call
+                private static int RefLocalSelfAlias(ref int a, in int b, int n)
+                {
+                    if (n == 0) { a += 10; return a; }
+                    ref int ra = ref a;
+                    int inner = RefLocalSelfAlias(ref ra, in ra, n - 1);
+                    return inner * 100 + b;
+                }
+
+                // Struct local self-aliasing
+                private static int StructSelfAlias(ref Pair a, in Pair b, int n)
+                {
+                    if (n == 0) { a.X += 10; return a.X; }
+                    int inner = StructSelfAlias(ref a, in a, n - 1);
+                    return inner * 100 + b.X;
+                }
+
+                public static int Get()
+                {
+                    // 1. RefThenIn depth 2: x=1, y=2 -> inner=11 -> depth1=1111 -> depth2=111102, x=11, y=2
+                    int x1 = 1, y1 = 2;
+                    int r1 = RefThenIn(ref x1, in y1, 2);
+
+                    // 2. InThenRef depth 2: x=1, y=2 -> 111102, x=11, y=2
+                    int x2 = 1, y2 = 2;
+                    int r2 = InThenRef(in y2, ref x2, 2);
+
+                    // 3. RefReadonlyThenRef depth 3: x=1, y=2 -> depth0=11 -> d1=1111 -> d2=111111 -> d3=11111102, x=11, y=2
+                    int x3 = 1, y3 = 2;
+                    int r3 = RefReadonlyThenRef(in y3, ref x3, 3);
+
+                    // 4. RefAndRefAlias depth 2: x=1, y=2 -> depth0: a+=10, b+=5 -> x=16 -> d1=1616 -> d2=161602, x=16, y=2
+                    int x4 = 1, y4 = 2;
+                    int r4 = RefAndRefAlias(ref x4, ref y4, 2);
+
+                    // 5. OutAndInAlias depth 1: y=2 -> d1 sets a=5 -> d0 sets a=15 -> d1 returns 1502, x=15, y=2
+                    int y5 = 2;
+                    int r5 = OutAndInAlias(out int x5, in y5, 1);
+
+                    // 6. IndirectA depth 2: x=1, y=2 -> 111102, x=11, y=2
+                    int x6 = 1, y6 = 2;
+                    int r6 = IndirectA(ref x6, in y6, 2);
+
+                    // 7. RefLocalSelfAlias depth 2: x=1, y=2 -> 111102, x=11, y=2
+                    int x7 = 1, y7 = 2;
+                    int r7 = RefLocalSelfAlias(ref x7, in y7, 2);
+
+                    // 8. Struct local self-aliasing depth 2: p.X=1, q.X=2 -> 111102, p.X=11, q.X=2
+                    Pair p8 = new Pair { X = 1, Y = 9 };
+                    Pair q8 = new Pair { X = 2, Y = 8 };
+                    int r8 = StructSelfAlias(ref p8, in q8, 2);
+
+                    // 9. Struct field aliasing: p.X and p.Y passed to RefThenIn depth 2 -> 111102, p.X=11, p.Y=2
+                    Pair p9 = new Pair { X = 1, Y = 2 };
+                    int r9 = RefThenIn(ref p9.X, in p9.Y, 2);
+
+                    // 10. Instance field aliasing: box1.Value and box2.Value depth 2 -> 111102, box1=11, box2=2
+                    IntBox bx = new IntBox { Value = 1 };
+                    IntBox by = new IntBox { Value = 2 };
+                    int r10 = RefThenIn(ref bx.Value, in by.Value, 2);
+
+                    return (r1 == 111102 && x1 == 11 && y1 == 2 ? 1 : 0)
+                        + (r2 == 111102 && x2 == 11 && y2 == 2 ? 2 : 0)
+                        + (r3 == 11111102 && x3 == 11 && y3 == 2 ? 4 : 0)
+                        + (r4 == 161602 && x4 == 16 && y4 == 2 ? 8 : 0)
+                        + (r5 == 1502 && x5 == 15 && y5 == 2 ? 16 : 0)
+                        + (r6 == 111102 && x6 == 11 && y6 == 2 ? 32 : 0)
+                        + (r7 == 111102 && x7 == 11 && y7 == 2 ? 64 : 0)
+                        + (r8 == 111102 && p8.X == 11 && p8.Y == 9 && q8.X == 2 ? 128 : 0)
+                        + (r9 == 111102 && p9.X == 11 && p9.Y == 2 ? 256 : 0)
+                        + (r10 == 111102 && bx.Value == 11 && by.Value == 2 ? 512 : 0);
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<RecursiveAliasSingleGetProxy>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(1023, actual);
+    }
+
+    [TestMethod]
     public void RefIndexerBinding_ReportsUnsupportedSyntax()
     {
         var options = TestHelper.CreateDefaultOptions();
@@ -2524,5 +2731,11 @@ public class UnitTest_RefReadonlyParameters
         [DisplayName("getInSwap")] public abstract BigInteger? GetInSwap();
         [DisplayName("getRefReadonlySwap")] public abstract BigInteger? GetRefReadonlySwap();
         [DisplayName("testAllSwaps")] public abstract BigInteger? TestAllSwaps();
+    }
+
+    public abstract class RecursiveAliasSingleGetProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("get")] public abstract BigInteger? Get();
     }
 }
