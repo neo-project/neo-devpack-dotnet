@@ -1816,6 +1816,402 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(121), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GenericStaticFieldAssignmentsFieldKeywordAndCompoundOutConversionsWork(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public static class PlainHelper
+            {
+                public static int Value = 4;
+            }
+
+            public static class FieldKeywordHolder<T>
+            {
+                public static int BackedProp
+                {
+                    get => field;
+                    set => field = value;
+                }
+            }
+
+            public static class ArrayHolder<T>
+            {
+                public static int Prop { get; set; } = 3;
+                public static int OutField = 0;
+            }
+
+            public static class MutHolder<T>
+            {
+                public static int Seed = 10;
+                public static int Value = 5;
+                public static string? Text = null;
+
+                public static void MutateInside()
+                {
+                    Value += 2;
+                    Text ??= "a";
+                    ++Seed;
+                    Seed++;
+                }
+            }
+
+            public class GenericBox<T>
+            {
+                public int Item;
+                public GenericBox(int item) { Item = item; }
+            }
+
+            public struct SumResult
+            {
+                public int Total;
+                public static implicit operator NumBox(SumResult s) => new NumBox { Value = s.Total };
+            }
+
+            public struct NumBox
+            {
+                public int Value;
+                public static SumResult operator +(NumBox a, NumBox b) => new SumResult { Total = a.Value + b.Value };
+            }
+
+            public struct NullableOutSum
+            {
+                public int Total;
+                public static implicit operator NullableOutBox(NullableOutSum s) => new NullableOutBox { Value = s.Total };
+            }
+
+            public struct NullableOutBox
+            {
+                public int Value;
+                public static NullableOutSum? operator +(NullableOutBox? a, NullableOutBox? b) =>
+                    a is { } av && b is { } bv ? new NullableOutSum { Total = av.Value + bv.Value } : null;
+            }
+
+            public class Sample : SmartContract
+            {
+                private static void SetOut(out int target) => target = 8;
+                private static int PlainGeneric<U>() => 2;
+                private static int RecMethod<U>(int n) => n <= 0 ? 1 : RecMethod<GenericBox<U>>(n - 1);
+
+                private static int RunGeneric<T>()
+                {
+                    MutHolder<T>.MutateInside();
+                    MutHolder<T>.Seed = 20;
+                    (MutHolder<T>.Seed, MutHolder<T>.Value) = (3, 4);
+                    MutHolder<T>.Value += 6;
+                    MutHolder<T>.Text = null;
+                    MutHolder<T>.Text ??= "bc";
+                    ++MutHolder<T>.Value;
+                    MutHolder<T>.Value++;
+
+                    FieldKeywordHolder<T>.BackedProp = 9;
+                    int kw = FieldKeywordHolder<T>.BackedProp;
+
+                    ArrayHolder<T[]>.Prop = 5;
+                    SetOut(out ArrayHolder<T[]>.OutField);
+                    ref int arrayRef = ref ArrayHolder<T[]>.OutField;
+                    arrayRef += 1;
+
+                    var box = new GenericBox<T>(7);
+                    _ = typeof(GenericBox<>);
+                    _ = typeof(int[]);
+
+                    return MutHolder<T>.Seed
+                        + MutHolder<T>.Value
+                        + MutHolder<T>.Text.Length
+                        + kw
+                        + ArrayHolder<T[]>.Prop
+                        + ArrayHolder<T[]>.OutField
+                        + box.Item
+                        + PlainHelper.Value
+                        + PlainGeneric<int>()
+                        + RecMethod<T>(0);
+                }
+
+                public static BigInteger Get()
+                {
+                    // 3 (Seed) + 12 (Value: 4+6+1+1) + 2 (Text.Length) + 9 (kw) + 5 (Prop)
+                    // + 9 (OutField: 8+1) + 7 (box) + 4 (PlainHelper) + 2 (PlainGeneric) + 1 (RecMethod) = 54
+                    int g = RunGeneric<int>();
+
+                    NumBox n1 = new NumBox { Value = 2 };
+                    n1 += new NumBox { Value = 3 };
+                    NumBox? n2 = new NumBox { Value = 4 };
+                    n2 += new NumBox { Value = 5 };
+                    NumBox? n3 = new NumBox { Value = 6 };
+                    NumBox? n4 = new NumBox { Value = 7 };
+                    n3 += n4;
+                    NullableOutBox? n5 = new NullableOutBox { Value = 1 };
+                    n5 += new NullableOutBox { Value = 2 };
+
+                    // 54 + 5 + 9 + 13 + 3 = 84
+                    return g + n1.Value + n2!.Value.Value + n3!.Value.Value + n5!.Value.Value;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(84), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void ConstantControlFlowVirtualDispatchAndPropertyMutationScans(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public static class LogHelper
+            {
+                public static int Mark(string key, int val)
+                {
+                    Storage.Put(Storage.CurrentContext, key, val);
+                    return val;
+                }
+            }
+
+            public static class DeadCoalesce { private static readonly int B = LogHelper.Mark("dc", 1); public static string Ping() => "bad"; }
+            public static class DeadParen { private static readonly int B = LogHelper.Mark("dp", 1); public static int Ping() => 1; }
+            public static class DeadNot { private static readonly int B = LogHelper.Mark("dn", 1); public static int Ping() => 1; }
+            public static class DeadSwitchDefault { private static readonly int B = LogHelper.Mark("dsd", 1); public static int Ping() => 1; }
+            public static class DeadLongSwitch { private static readonly int B = LogHelper.Mark("dls", 1); public static int Ping() => 1; }
+            public static class DeadNullSwitch { private static readonly int B = LogHelper.Mark("dns", 1); public static int Ping() => 1; }
+            public static class DeadStrSwitch { private static readonly int B = LogHelper.Mark("dss", 1); public static int Ping() => 1; }
+            public static class DeadBaseSub { private static readonly int B = LogHelper.Mark("dbs", 1); public static int Ping() => 1; }
+            public static class DeadCondNull { private static readonly int B = LogHelper.Mark("dcn", 1); public static int Ping() => 1; }
+
+            public static class LiveCoalesce { private static readonly int B = LogHelper.Mark("lc", 2); public static string Ping() => "ok"; }
+            public static class LiveSwitchLabel { private static readonly int B = LogHelper.Mark("lsl", 3); public static int Ping() => 1; }
+            public static class LiveGotoCase { private static readonly int B = LogHelper.Mark("lgc", 4); public static int Ping() => 1; }
+            public static class LiveGotoDefault { private static readonly int B = LogHelper.Mark("lgd", 5); public static int Ping() => 1; }
+            public static class LiveSwitchDefault { private static readonly int B = LogHelper.Mark("lsd", 6); public static int Ping() => 1; }
+            public static class LivePatternSwitch { private static readonly int B = LogHelper.Mark("lps", 7); public static int Ping() => 1; }
+            public static class LiveDispHelper { private static readonly int B = LogHelper.Mark("liop", 8); public static int Ping() => 1; }
+            public static class CustomBoolHelper { private static readonly int B = LogHelper.Mark("cbh", 10); public static bool Flag() => true; }
+            public static class PropMutSetterHelper { private static readonly int B = LogHelper.Mark("pms", 11); public static int Delta() => 0; }
+            public static class PropMutGetterHelper { private static readonly int B = LogHelper.Mark("pmg", 12); public static int Delta() => 0; }
+            public static class InstFieldDep { public static readonly int Seed = 13; }
+
+            public struct DefaultStruct
+            {
+                public int X;
+            }
+
+            public struct CustomFlag
+            {
+                public bool On;
+                public static bool operator true(CustomFlag f) => f.On;
+                public static bool operator false(CustomFlag f) => !f.On;
+                public static CustomFlag operator &(CustomFlag a, CustomFlag b) => new CustomFlag { On = a.On && b.On };
+                public static CustomFlag operator |(CustomFlag a, CustomFlag b) => new CustomFlag { On = a.On || b.On };
+            }
+
+            public class LiveDisposable : IDisposable
+            {
+                public void Dispose() => _ = LiveDispHelper.Ping();
+            }
+
+            public class BaseOp
+            {
+                public virtual int Tag => 1;
+                public virtual int Eval() => 1;
+                public virtual int NullOnly() => DeadCondNull.Ping();
+            }
+
+            public class MidOp : BaseOp
+            {
+                public override int Tag => 2;
+                public override int Eval() => base.Eval() + 1;
+            }
+
+            public class DeadSubOp : MidOp
+            {
+                public override int Eval() => DeadBaseSub.Ping();
+            }
+
+            public static class PropMutHolder
+            {
+                private static int s_val = 1;
+                public static int Prop
+                {
+                    get => s_val + PropMutGetterHelper.Delta();
+                    set => s_val = value + PropMutSetterHelper.Delta();
+                }
+            }
+
+            public class Sample : SmartContract
+            {
+                private readonly int _instanceSeed = InstFieldDep.Seed;
+
+                private static int CallConstrained<T>(T op) where T : BaseOp => op.Eval();
+
+                public BigInteger Get()
+                {
+                    int acc = _instanceSeed;
+                    bool runtimeFlag = Runtime.Time >= 0;
+                    int runtimeInt = runtimeFlag ? 1 : 2;
+
+                    string s1 = "ok" ?? DeadCoalesce.Ping();
+                    string s2 = ((string?)null) ?? LiveCoalesce.Ping();
+                    acc += s1.Length + s2.Length;
+
+                    int? skipped = ((BaseOp?)null)?.NullOnly();
+                    _ = skipped;
+                    BaseOp? liveOp = new MidOp();
+                    acc += (liveOp?.Eval() ?? 0) + (liveOp?.Tag ?? 0);
+                    acc += (liveOp!).Eval();
+                    acc += CallConstrained(new MidOp());
+
+                    using IDisposable disp = new LiveDisposable();
+
+                    if ((false)) acc += DeadParen.Ping();
+                    if (!true) acc += DeadNot.Ping();
+                    if (!(false && runtimeFlag)) acc += 1; else acc += DeadNot.Ping();
+                    if (!runtimeFlag) acc += 100;
+                    if (false || runtimeFlag) acc += 1;
+                    if (runtimeFlag && true) acc += 1;
+                    if (true || runtimeFlag) acc += 1;
+
+                    CustomFlag cf1 = new CustomFlag { On = true } && new CustomFlag { On = CustomBoolHelper.Flag() };
+                    CustomFlag cf2 = new CustomFlag { On = false } || new CustomFlag { On = CustomBoolHelper.Flag() };
+                    if (cf1.On && cf2.On) acc += 1;
+
+                    switch (runtimeInt)
+                    {
+                        case 1: acc += 1; break;
+                        default: acc += 2; break;
+                    }
+                    switch (1)
+                    {
+                        case 1: goto SwLabel;
+                        case 2:
+                        SwLabel:
+                            acc += LiveSwitchLabel.Ping();
+                            break;
+                    }
+                    switch (1)
+                    {
+                        case 1: goto case 2;
+                        case 2: acc += LiveGotoCase.Ping(); break;
+                    }
+                    switch (1)
+                    {
+                        case 1: goto default;
+                        default: acc += LiveGotoDefault.Ping(); break;
+                    }
+                    switch (99)
+                    {
+                        case 1: acc += DeadSwitchDefault.Ping(); break;
+                        default: acc += LiveSwitchDefault.Ping(); break;
+                    }
+                    switch (1)
+                    {
+                        case > 0: acc += LivePatternSwitch.Ping(); break;
+                    }
+                    switch (1L)
+                    {
+                        case 1: acc += 1; break;
+                        case 2: acc += DeadLongSwitch.Ping(); break;
+                    }
+                    switch ((string?)null)
+                    {
+                        case null: acc += 1; break;
+                        case "x": acc += DeadNullSwitch.Ping(); break;
+                    }
+                    switch ("a")
+                    {
+                        case null: acc += DeadNullSwitch.Ping(); break;
+                        case "b": acc += DeadStrSwitch.Ping(); break;
+                        case "a": acc += 1; break;
+                    }
+                    switch ('a')
+                    {
+                        case 'b': acc += DeadStrSwitch.Ping(); break;
+                        case 'a': acc += 1; break;
+                    }
+
+                    acc += runtimeInt switch { 1 => 1, _ => 2 };
+                    acc += 1 switch
+                    {
+                        1 when false => 100,
+                        1 when runtimeFlag => 1,
+                        _ when runtimeFlag => 1,
+                        > 0 => 2,
+                        _ => 3
+                    };
+                    acc += 2 switch
+                    {
+                        1 => 100,
+                        _ when !runtimeFlag => 2,
+                        > 0 => 1,
+                        _ => 3
+                    };
+
+                    _ = sizeof(int);
+                    DefaultStruct ds = default(DefaultStruct);
+                    acc += ds.X;
+
+                    PropMutHolder.Prop += 1;
+                    ++PropMutHolder.Prop;
+                    --PropMutHolder.Prop;
+                    PropMutHolder.Prop++;
+                    PropMutHolder.Prop--;
+                    acc += PropMutHolder.Prop;
+
+                    BigInteger dead =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "dc")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dp")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dn")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dsd")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dls")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dns")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dss")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dbs")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dcn");
+
+                    BigInteger live =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "lc")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lsl")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lgc")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lgd")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lsd")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lps")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "liop")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "cbh")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "pms")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "pmg");
+
+                    // dead == 0; live = 2+3+4+5+6+7+8+10+11+12 = 68
+                    // acc = 13 + 4 + 4 + 2 + 2 + 4 + 1 + 1 + 5 + 4 + 3 + 2 = 45 -> 45 + 68 = 113
+                    return dead * 10000 + acc + live;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(113), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

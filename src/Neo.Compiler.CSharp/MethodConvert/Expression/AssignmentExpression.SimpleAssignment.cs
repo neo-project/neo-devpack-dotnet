@@ -647,7 +647,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = AddStaticField(field, model.Compilation);
+                    byte index = _context.AddStaticField(field);
                     AccessSlot(OpCode.LDLOC, valueSlot);
                     AccessSlot(OpCode.STSFLD, index);
                 }
@@ -681,7 +681,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = AddStaticField(field, model.Compilation);
+                    byte index = _context.AddStaticField(field);
                     AccessSlot(OpCode.LDSFLD, index);
                 }
                 else
@@ -741,7 +741,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = AddStaticField(field, model.Compilation);
+                    byte index = _context.AddStaticField(field);
                     AccessSlot(OpCode.LDSFLD, index);
                     EmitComplexAssignmentOperator(model, type, operatorToken, right);
                     AddInstruction(OpCode.DUP);

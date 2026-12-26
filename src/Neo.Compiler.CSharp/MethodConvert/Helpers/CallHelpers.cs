@@ -865,7 +865,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = AddStaticField(field);
+            byte index = _context.AddStaticField(field);
             AccessSlot(OpCode.STSFLD, index);
             return;
         }

@@ -47,7 +47,7 @@ namespace Neo.Compiler
         private readonly Dictionary<string, INamedTypeSymbol> _frameworkManifestAttributes = new(StringComparer.Ordinal);
         private readonly System.Collections.Generic.List<INamedTypeSymbol>? _nonDependencies;
         internal CompilationOptions Options => _engine.Options;
-        internal Compilation? Compilation => _engine.Compilation;
+        internal Compilation Compilation => _engine.Compilation!;
         private string? _displayName, _className;
         private readonly System.Collections.Generic.List<Diagnostic> _diagnostics = new();
         private readonly HashSet<string> _supportedStandards = new();
@@ -95,7 +95,6 @@ namespace Neo.Compiler
         public string? ContractName => _displayName ?? (_allowBaseName ? Options.BaseName : null) ?? _className;
         private string? Source { get; set; }
 
-        internal IEnumerable<MethodConvert> ConvertedMethods => _methodsConverted;
         internal IEnumerable<IFieldSymbol> StaticFieldSymbols => _staticFields.OrderBy(p => p.Value).Select(p => p.Key);
         internal IEnumerable<(byte, ITypeSymbol)> VTables => _vtables.OrderBy(p => p.Value).Select(p => (p.Value, p.Key));
         internal IReadOnlyList<IReadOnlyDictionary<byte, byte>> ByRefAliasSignatures => _byRefAliasSignatures;

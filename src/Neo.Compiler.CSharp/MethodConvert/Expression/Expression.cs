@@ -443,11 +443,7 @@ internal partial class MethodConvert
         {
             ITypeSymbol elementType = ResolveTypeParameters(array.ElementType, compilation, expanding);
             if (!SymbolEqualityComparer.Default.Equals(elementType, array.ElementType))
-            {
-                Compilation? targetCompilation = compilation ?? _context.Compilation;
-                if (targetCompilation is not null)
-                    return targetCompilation.CreateArrayTypeSymbol(elementType, array.Rank);
-            }
+                return (compilation ?? _context.Compilation).CreateArrayTypeSymbol(elementType, array.Rank);
             return array;
         }
 
@@ -524,9 +520,6 @@ internal partial class MethodConvert
 
     private IFieldSymbol ResolveFieldSymbol(IFieldSymbol field, Compilation? compilation = null)
     {
-        if (field.ContainingType is null)
-            return field;
-
         if (ResolveTypeParameters(field.ContainingType, compilation) is not INamedTypeSymbol containingType ||
             SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType) ||
             GetGenericTypeDepth(containingType) > MaxGenericTypeDepth)
@@ -585,7 +578,7 @@ internal partial class MethodConvert
             }
         }
 
-        return containingChanged && GetGenericDepth(target) <= MaxGenericTypeDepth ? target : method;
+        return containingChanged ? target : method;
     }
 
     private static ITypeSymbol? GetTypeSymbol(SyntaxNode? syntaxNode, SemanticModel model)

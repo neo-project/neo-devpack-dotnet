@@ -446,7 +446,7 @@ internal partial class MethodConvert
                                     continue;
                                 }
 
-                                if (arm.Pattern is DiscardPatternSyntax or VarPatternSyntax)
+                                if (arm.Pattern is DiscardPatternSyntax)
                                 {
                                     WalkNode(arm);
                                     if (arm.WhenClause is null ||
@@ -932,9 +932,6 @@ internal partial class MethodConvert
             if (constraintType.TypeKind == TypeKind.Interface)
             {
                 bool openInterface = ContainsTypeParameters(constraintType);
-                if (SymbolEqualityComparer.Default.Equals(concreteType, constraintType) ||
-                    (openInterface && SymbolEqualityComparer.Default.Equals(concreteType.OriginalDefinition, constraintType.OriginalDefinition)))
-                    return true;
                 foreach (INamedTypeSymbol iface in concreteType.AllInterfaces)
                 {
                     if (SymbolEqualityComparer.Default.Equals(iface, constraintType) ||
@@ -987,17 +984,14 @@ internal partial class MethodConvert
 
             if (expression is PrefixUnaryExpressionSyntax prefix &&
                 prefix.IsKind(SyntaxKind.LogicalNotExpression) &&
-                semanticModel.GetSymbolInfo(prefix).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } &&
-                semanticModel.GetTypeInfo(prefix.Operand).Type?.SpecialType == SpecialType.System_Boolean)
+                semanticModel.GetSymbolInfo(prefix).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
             {
                 return TryGetStaticBool(semanticModel, prefix.Operand) is bool operand ? !operand : null;
             }
 
             if (expression is BinaryExpressionSyntax binary &&
                 (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression)) &&
-                semanticModel.GetSymbolInfo(binary).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } &&
-                semanticModel.GetTypeInfo(binary.Left).Type?.SpecialType == SpecialType.System_Boolean &&
-                semanticModel.GetTypeInfo(binary.Right).Type?.SpecialType == SpecialType.System_Boolean)
+                semanticModel.GetSymbolInfo(binary).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
             {
                 bool? left = TryGetStaticBool(semanticModel, binary.Left);
                 if (binary.IsKind(SyntaxKind.LogicalAndExpression) && left == false)
@@ -1018,10 +1012,6 @@ internal partial class MethodConvert
                 return false;
 
             if (semanticModel.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
-                return false;
-
-            if (semanticModel.GetTypeInfo(binary.Left).Type?.SpecialType != SpecialType.System_Boolean ||
-                semanticModel.GetTypeInfo(binary.Right).Type?.SpecialType != SpecialType.System_Boolean)
                 return false;
 
             bool? leftConst = TryGetStaticBool(semanticModel, binary.Left);
@@ -1083,44 +1073,11 @@ internal partial class MethodConvert
                 return left is null && right is null;
             if (Equals(left, right))
                 return true;
+            return IsIntegralConstant(left) && IsIntegralConstant(right) &&
+                System.Convert.ToDecimal(left) == System.Convert.ToDecimal(right);
 
-            if (TryGetSignedInt64(left, out long lSigned) && TryGetSignedInt64(right, out long rSigned))
-                return lSigned == rSigned;
-            if (TryGetUnsignedInt64(left, out ulong lUnsigned) && TryGetUnsignedInt64(right, out ulong rUnsigned))
-                return lUnsigned == rUnsigned;
-
-            return false;
-
-            static bool TryGetSignedInt64(object value, out long result)
-            {
-                switch (value)
-                {
-                    case sbyte v: result = v; return true;
-                    case byte v: result = v; return true;
-                    case short v: result = v; return true;
-                    case ushort v: result = v; return true;
-                    case int v: result = v; return true;
-                    case uint v: result = v; return true;
-                    case long v: result = v; return true;
-                    default: result = 0; return false;
-                }
-            }
-
-            static bool TryGetUnsignedInt64(object value, out ulong result)
-            {
-                switch (value)
-                {
-                    case byte v: result = v; return true;
-                    case ushort v: result = v; return true;
-                    case uint v: result = v; return true;
-                    case ulong v: result = v; return true;
-                    case sbyte v when v >= 0: result = (ulong)v; return true;
-                    case short v when v >= 0: result = (ulong)v; return true;
-                    case int v when v >= 0: result = (ulong)v; return true;
-                    case long v when v >= 0: result = (ulong)v; return true;
-                    default: result = 0; return false;
-                }
-            }
+            static bool IsIntegralConstant(object value) =>
+                Type.GetTypeCode(value.GetType()) is >= TypeCode.SByte and <= TypeCode.UInt64;
         }
 
         static Dictionary<ITypeParameterSymbol, ITypeSymbol>? BuildTypeParameterMap(
