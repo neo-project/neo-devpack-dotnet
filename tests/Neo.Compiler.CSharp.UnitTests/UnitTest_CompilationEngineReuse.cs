@@ -77,6 +77,98 @@ public class UnitTest_CompilationEngineReuse
     }
 
     [TestMethod]
+    public void CompileSources_WithEmptyReferencesCompilesInMemory()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sourceFile = Path.Combine(tempDir, "StandaloneContract.cs");
+            File.WriteAllText(sourceFile, """
+namespace Neo.SmartContract.Framework
+{
+    public abstract class SmartContract
+    {
+        public static void _initialize() { }
+    }
+}
+
+public class StandaloneContract : Neo.SmartContract.Framework.SmartContract
+{
+    public static int Main() => 42;
+}
+""");
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var result = engine.CompileSources(new CompilationSourceReferences(), sourceFile).Single();
+
+            Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+            Assert.AreEqual("StandaloneContract", result.ContractName);
+            Assert.AreEqual("TempProject", engine.Compilation!.AssemblyName);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenSourceChanges()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static class Helper { public const int Value = 1; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+
+            // Modify the referenced library source and verify the cache invalidates cleanly.
+            File.WriteAllText(libSource, "public static class Helper { public const int Other = 2; }");
+            File.SetLastWriteTimeUtc(libSource, File.GetLastWriteTimeUtc(libSource).AddSeconds(2));
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsFalse(second.Success);
+            Assert.IsTrue(second.Diagnostics.Any(d => d.Id == "CS0117"),
+                string.Join(Environment.NewLine, second.Diagnostics));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void Compile_ReusedEngineDiscardsPreviousSemanticDiagnostics()
     {
         using var firstProject = TempContractProject.Create("FirstContract", 1);
