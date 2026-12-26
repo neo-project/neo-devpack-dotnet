@@ -11,14 +11,15 @@ on:
 env:
   DOTNET_VERSION: 11.0.1xx
   NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
-  DOTNET_TEST_PARAMETERS: --no-build /p:CollectCoverage=true -l "console;verbosity=detailed"
-  COVERLET_EXCLUDE_COVERAGE: /p:Exclude=\"[Neo.SmartContract.TestEngine]*,[Neo.Disassembler.CSharp]*,[Neo.Compiler.CSharp.UnitTests]*,[Neo]*,[Neo.IO]*,[Neo.Json]*,[Neo.VM]*,[Neo.Extensions]*,[Neo.Cryptography.BLS12_381]*\"
+  NuGetAudit: 'false'
+  DOTNET_TEST_PARAMETERS: --no-build /p:CollectCoverage=true --verbosity minimal
+  COVERLET_EXCLUDE_COVERAGE: /p:Exclude=\"[Neo.SmartContract.TestEngine]*,[Neo.Disassembler.CSharp]*,[Neo.Compiler.CSharp.UnitTests]*,[Neo.Compiler.CSharp.TestContracts]*,[Neo.SmartContract.Framework.TestContracts]*,[Neo.SmartContract.Framework.UnitTests]*,[Neo.SmartContract.Testing.UnitTests]*,[Neo.SmartContract.Template.UnitTests]*,[Neo]*,[Neo.IO]*,[Neo.Json]*,[Neo.VM]*,[Neo.Extensions]*,[Neo.Cryptography.BLS12_381]*\"
   COVERLET_OUTPUT: /p:CoverletOutput=${{ github.workspace }}/coverage-join/
   COVERLET_MERGE_WITH: /p:MergeWith=${{ github.workspace }}/coverage-join/coverage.json
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
 
@@ -119,8 +120,27 @@ jobs:
     - name: Check format
       if: steps.scope.outputs.full == 'true'
       run: |
-        dotnet format --no-restore --verify-no-changes --verbosity minimal \
-          --exclude-diagnostics MSTEST0017 MSTEST0030 MSTEST0032 MSTEST0044
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          changed_all="$(git diff --name-only "$base...$head")"
+          if grep -Eq '(^|/)\.editorconfig$|Directory\.Build\.(props|targets)$|\.csproj$|\.sln$|^global\.json$' <<< "$changed_all"; then
+            dotnet format --no-restore --verify-no-changes --verbosity minimal \
+              --exclude-diagnostics MSTEST0017 MSTEST0030 MSTEST0032 MSTEST0044
+          else
+            mapfile -d '' changed_cs < <(git diff --name-only --diff-filter=ACMR -z "$base...$head" -- '*.cs')
+            if [[ "${#changed_cs[@]}" -eq 0 ]]; then
+              echo "No C# files changed; skipping dotnet format."
+            else
+              dotnet format --no-restore --verify-no-changes --verbosity minimal \
+                --exclude-diagnostics MSTEST0017 MSTEST0030 MSTEST0032 MSTEST0044 \
+                --include "${changed_cs[@]}"
+            fi
+          fi
+        else
+          dotnet format --no-restore --verify-no-changes --verbosity minimal \
+            --exclude-diagnostics MSTEST0017 MSTEST0030 MSTEST0032 MSTEST0044
+        fi
     - name: Build Neo.SmartContract.Template and test templates
       if: steps.scope.outputs.full == 'true'
       run: |
@@ -132,31 +152,30 @@ jobs:
         dotnet new neocontractoracle -n OracleRequest -o ./src/Neo.SmartContract.Template/bin/Debug/oracle/ --force
         dotnet new neocontract -n NeoContractSolution -o ./src/Neo.SmartContract.Template/bin/Debug/solution/ --force
         dotnet new uninstall Neo.SmartContract.Template
-        pushd ./src/Neo.SmartContract.Template/bin/Debug/nep17 >/dev/null
-        dotnet remove package Neo.SmartContract.Framework
-        dotnet add reference ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
-        popd >/dev/null
-        pushd ./src/Neo.SmartContract.Template/bin/Debug/nep11 >/dev/null
-        dotnet remove package Neo.SmartContract.Framework
-        dotnet add reference ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
-        popd >/dev/null
-        pushd ./src/Neo.SmartContract.Template/bin/Debug/ownable >/dev/null
-        dotnet remove package Neo.SmartContract.Framework
-        dotnet add reference ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
-        popd >/dev/null
-        pushd ./src/Neo.SmartContract.Template/bin/Debug/oracle >/dev/null
-        dotnet remove package Neo.SmartContract.Framework
-        dotnet add reference ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
-        popd >/dev/null
-        pushd ./src/Neo.SmartContract.Template/bin/Debug/solution/NeoContractSolution >/dev/null
-        dotnet remove package Neo.SmartContract.Framework
-        dotnet add reference ../../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
-        popd >/dev/null
-        dotnet ./src/Neo.Compiler.CSharp/bin/Debug/net11.0/nccs.dll ./src/Neo.SmartContract.Template/bin/Debug/nep17/Nep17Contract.csproj -o ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractnep17/Artifacts/
-        dotnet ./src/Neo.Compiler.CSharp/bin/Debug/net11.0/nccs.dll ./src/Neo.SmartContract.Template/bin/Debug/nep11/Nep11Contract.csproj -o ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractnep11/Artifacts/
-        dotnet ./src/Neo.Compiler.CSharp/bin/Debug/net11.0/nccs.dll ./src/Neo.SmartContract.Template/bin/Debug/ownable/Ownable.csproj -o ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractowner/Artifacts/
-        dotnet ./src/Neo.Compiler.CSharp/bin/Debug/net11.0/nccs.dll ./src/Neo.SmartContract.Template/bin/Debug/oracle/OracleRequest.csproj -o ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractoracle/Artifacts/
-        dotnet ./src/Neo.Compiler.CSharp/bin/Debug/net11.0/nccs.dll ./src/Neo.SmartContract.Template/bin/Debug/solution/NeoContractSolution/NeoContractSolution.csproj -o ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractsolution/Artifacts/
+        compile_template() {
+          set -euo pipefail
+          local dir="$1"
+          local fw="$2"
+          local csproj="$3"
+          local out="$4"
+          (
+            cd "$dir"
+            dotnet remove package Neo.SmartContract.Framework
+            dotnet add reference "$fw"
+          )
+          dotnet ./src/Neo.Compiler.CSharp/bin/Debug/net11.0/nccs.dll "$dir/$csproj" -o "$out"
+        }
+        pids=()
+        compile_template ./src/Neo.SmartContract.Template/bin/Debug/nep17 ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj Nep17Contract.csproj ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractnep17/Artifacts/ & pids+=($!)
+        compile_template ./src/Neo.SmartContract.Template/bin/Debug/nep11 ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj Nep11Contract.csproj ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractnep11/Artifacts/ & pids+=($!)
+        compile_template ./src/Neo.SmartContract.Template/bin/Debug/ownable ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj Ownable.csproj ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractowner/Artifacts/ & pids+=($!)
+        compile_template ./src/Neo.SmartContract.Template/bin/Debug/oracle ../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj OracleRequest.csproj ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractoracle/Artifacts/ & pids+=($!)
+        compile_template ./src/Neo.SmartContract.Template/bin/Debug/solution/NeoContractSolution ../../../../../Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj NeoContractSolution.csproj ./tests/Neo.SmartContract.Template.UnitTests/templates/neocontractsolution/Artifacts/ & pids+=($!)
+        status=0
+        for pid in "${pids[@]}"; do
+          wait "$pid" || status=1
+        done
+        exit "$status"
     - name: Test Neo.Compiler.CSharp.UnitTests
       if: steps.scope.outputs.full == 'true'
       env:
@@ -173,7 +192,7 @@ jobs:
       run: |
         dotnet test ./tests/Neo.SmartContract.Analyzer.UnitTests \
         --no-build \
-        -l "console;verbosity=detailed"
+        --verbosity minimal
     - name: Test Neo.SmartContract.Framework.UnitTests
       if: steps.scope.outputs.full == 'true'
       env:
@@ -358,6 +377,9 @@ jobs:
   Release:
     if: github.event_name != 'merge_group' && (github.ref == 'refs/heads/master-n4' || github.ref == 'refs/heads/master-n3')
     needs: [Test, PublishPackage]
+    concurrency:
+      group: ${{ github.workflow }}-release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

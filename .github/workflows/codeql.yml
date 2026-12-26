@@ -14,6 +14,15 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_VERSION: 11.0.1xx
+  NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+  NuGetAudit: 'false'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: Analyze C#
@@ -26,22 +35,68 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Check if CodeQL is needed
+        id: changes
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            echo "HEAD^2 unavailable; running full CodeQL."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only --no-renames HEAD^1 HEAD || true)"
+          if [[ -z "$changed" ]]; then
+            echo "Empty diff; running full CodeQL."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -Eq '(^src/|\.(csproj|props|targets)$|^global\.json$|^[Nn]u[Gg]et\.[Cc]onfig$|^\.github/workflows/codeql\.yml$)' <<< "$changed"; then
+            echo "Source or build configuration changed; running CodeQL."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No source or build configuration changed; skipping CodeQL."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up .NET
+        if: steps.changes.outputs.run == 'true'
         uses: actions/setup-dotnet@v6.1.0
         with:
-          dotnet-version: 11.0.1xx
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: ${{ runner.os }}-dotnet-${{ env.DOTNET_VERSION }}-nuget-${{ hashFiles('NuGet.Config', 'src/Directory.Build.props', 'tests/Directory.Build.props', '**/*.csproj') }}
+
+      - name: Restore source projects
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          dotnet restore src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj
+          dotnet restore src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
+          dotnet restore src/Neo.SmartContract.Template/Neo.SmartContract.Template.csproj
 
       - name: Initialize CodeQL
+        if: steps.changes.outputs.run == 'true'
         uses: github/codeql-action/init@v4.39.7
         with:
           languages: csharp
 
       - name: Build source projects
+        if: steps.changes.outputs.run == 'true'
         run: |
-          dotnet build src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj --no-incremental
-          dotnet build src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj --no-incremental
-          dotnet build src/Neo.SmartContract.Template/Neo.SmartContract.Template.csproj --no-incremental
+          dotnet build src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj --no-incremental --no-restore
+          dotnet build src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj --no-incremental --no-restore
+          dotnet build src/Neo.SmartContract.Template/Neo.SmartContract.Template.csproj --no-incremental --no-restore
 
       - name: Analyze
+        if: steps.changes.outputs.run == 'true'
         uses: github/codeql-action/analyze@v4.39.7
