@@ -157,10 +157,25 @@ internal partial class MethodConvert
         public HashSet<int> ScannedDelegates { get; } = new();
     }
 
+    private const int MaxFixpointPasses = 64;
+
     private sealed class JumpExitTarget
     {
         public Dictionary<ISymbol, DelegateValueSet> Env { get; } = new(SymbolEqualityComparer.Default);
         public bool Reached { get; set; }
+    }
+
+    private sealed class SwitchJumpTarget(SwitchStatementSyntax switchStatement)
+    {
+        public SwitchStatementSyntax SwitchStatement { get; } = switchStatement;
+        public Dictionary<SwitchSectionSyntax, Dictionary<ISymbol, DelegateValueSet>> SectionEnvs { get; } = new();
+        public bool Reached { get; set; }
+    }
+
+    private sealed class LabelGotoInterceptor(TryStatementSyntax tryStatement)
+    {
+        public TryStatementSyntax TryStatement { get; } = tryStatement;
+        public Dictionary<ILabelSymbol, Dictionary<ISymbol, DelegateValueSet>> PendingLabels { get; } = new(SymbolEqualityComparer.Default);
     }
 
     private void ProcessStaticFields(SemanticModel model)
@@ -409,12 +424,17 @@ internal partial class MethodConvert
             SemanticModel semanticModel = sourceAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
             Compilation compilation = sourceAssembly.Compilation;
 
+            bool hasLabeledJump = ContainsLabeledJump(syntax);
             bool allowStrongUpdates = !ContainsGotoOrLabel(syntax);
             HashSet<ISymbol> capturedDelegateSymbols = CollectCapturedDelegateSymbols(syntax, semanticModel);
             HashSet<ISymbol> trackedDelegateParameters = new(SymbolEqualityComparer.Default);
             Dictionary<ISymbol, DelegateValueSet> rootEnv = new(SymbolEqualityComparer.Default);
+            Dictionary<ILabelSymbol, Dictionary<ISymbol, DelegateValueSet>> labelEnvs = new(SymbolEqualityComparer.Default);
+            bool labelEnvsChanged = false;
             Stack<JumpExitTarget> breakTargetStack = new();
             Stack<JumpExitTarget> continueTargetStack = new();
+            Stack<SwitchJumpTarget> switchGotoStack = new();
+            Stack<LabelGotoInterceptor> labelGotoStack = new();
             Stack<Dictionary<ISymbol, DelegateValueSet>> tryThrowEnvStack = new();
 
             if (currentMethod is not null &&
@@ -439,7 +459,44 @@ internal partial class MethodConvert
                 }
             }
 
-            WalkNode(syntax, rootEnv, valueConsumed: false);
+            if (!hasLabeledJump)
+            {
+                WalkNode(syntax, rootEnv, valueConsumed: false);
+            }
+            else
+            {
+                foreach (LabeledStatementSyntax labeled in syntax.DescendantNodesAndSelf(descendIntoChildren: child =>
+                    ReferenceEquals(child, syntax) ||
+                    child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                    .OfType<LabeledStatementSyntax>())
+                {
+                    if (semanticModel.GetDeclaredSymbol(labeled) is ILabelSymbol labelSym &&
+                        !labelEnvs.ContainsKey(labelSym))
+                    {
+                        labelEnvs[labelSym] = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    }
+                }
+
+                Dictionary<ISymbol, DelegateValueSet> lastPassEnv = rootEnv;
+                bool converged = false;
+                for (int pass = 0; pass < MaxFixpointPasses; pass++)
+                {
+                    labelEnvsChanged = false;
+                    lastPassEnv = CloneEnv(rootEnv);
+                    WalkNode(syntax, lastPassEnv, valueConsumed: false);
+                    if (!labelEnvsChanged)
+                    {
+                        converged = true;
+                        break;
+                    }
+                }
+
+                if (!converged)
+                {
+                    WidenReferencedSymbols(syntax, labelEnvs.Values, lastPassEnv);
+                    WalkNode(syntax, CloneEnv(rootEnv), valueConsumed: false);
+                }
+            }
 
             static Dictionary<ISymbol, DelegateValueSet> CloneEnv(Dictionary<ISymbol, DelegateValueSet> source)
             {
@@ -1019,58 +1076,43 @@ internal partial class MethodConvert
                             }
 
                             WalkLoopFixpoint(
+                                whileStmt,
                                 env,
-                                walkIteration: (headerEnv, contEnv) =>
+                                walkIteration: (headerEnv, contEnv, exitEnv) =>
                                 {
                                     WalkNode(whileStmt.Condition, headerEnv, valueConsumed: false);
+                                    if (condConst != true)
+                                        MergeEnvInto(exitEnv, headerEnv);
                                     var bodyEnv = CloneEnv(headerEnv);
                                     WalkNode(whileStmt.Statement, bodyEnv, valueConsumed: false);
                                     if (CanFallThrough(whileStmt.Statement))
                                         MergeEnvInto(contEnv, bodyEnv);
                                 },
-                                conditionAlwaysTrue: condConst == true);
+                                canExitNormally: condConst != true);
                             return null;
                         }
 
                     case DoStatementSyntax doStmt:
                         {
                             bool canContinue = CanReachLoopContinuation(semanticModel, doStmt.Statement);
-                            var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
-                            var headerEnv = CloneEnv(env);
-                            for (int pass = 0; pass < 8; pass++)
-                            {
-                                var contTarget = new JumpExitTarget();
-                                var breakTarget = new JumpExitTarget();
-                                var bodyEnv = CloneEnv(headerEnv);
-                                breakTargetStack.Push(breakTarget);
-                                continueTargetStack.Push(contTarget);
-                                try
+                            bool? condConst = TryGetStaticBool(semanticModel, doStmt.Condition);
+                            WalkLoopFixpoint(
+                                doStmt,
+                                env,
+                                walkIteration: (bodyEnv, contEnv, exitEnv) =>
                                 {
                                     WalkNode(doStmt.Statement, bodyEnv, valueConsumed: false);
-                                }
-                                finally
-                                {
-                                    continueTargetStack.Pop();
-                                    breakTargetStack.Pop();
-                                }
-
-                                if (CanFallThrough(doStmt.Statement))
-                                    MergeEnvInto(contTarget.Env, bodyEnv);
-
-                                if (canContinue)
-                                    WalkNode(doStmt.Condition, contTarget.Env, valueConsumed: false);
-
-                                MergeEnvInto(exitEnv, breakTarget.Env);
-                                if (canContinue && TryGetStaticBool(semanticModel, doStmt.Condition) != true)
-                                    MergeEnvInto(exitEnv, contTarget.Env);
-
-                                if (!canContinue || TryGetStaticBool(semanticModel, doStmt.Condition) == false)
-                                    break;
-
-                                if (!MergeEnvInto(headerEnv, contTarget.Env))
-                                    break;
-                            }
-                            ReplaceEnv(env, exitEnv);
+                                    if (CanFallThrough(doStmt.Statement))
+                                        MergeEnvInto(contEnv, bodyEnv);
+                                    if (canContinue)
+                                    {
+                                        WalkNode(doStmt.Condition, contEnv, valueConsumed: false);
+                                        if (condConst != true)
+                                            MergeEnvInto(exitEnv, contEnv);
+                                    }
+                                },
+                                canExitNormally: canContinue && condConst != true,
+                                canRepeat: canContinue && condConst != false);
                             return null;
                         }
 
@@ -1090,11 +1132,14 @@ internal partial class MethodConvert
 
                             bool canContinue = CanReachLoopContinuation(semanticModel, forStmt.Statement);
                             WalkLoopFixpoint(
+                                forStmt,
                                 env,
-                                walkIteration: (headerEnv, contEnv) =>
+                                walkIteration: (headerEnv, contEnv, exitEnv) =>
                                 {
                                     if (forStmt.Condition is not null)
                                         WalkNode(forStmt.Condition, headerEnv, valueConsumed: false);
+                                    if (condConst != true)
+                                        MergeEnvInto(exitEnv, headerEnv);
                                     var bodyEnv = CloneEnv(headerEnv);
                                     WalkNode(forStmt.Statement, bodyEnv, valueConsumed: false);
                                     if (CanFallThrough(forStmt.Statement))
@@ -1105,7 +1150,8 @@ internal partial class MethodConvert
                                             WalkNode(incrementor, contEnv, valueConsumed: false);
                                     }
                                 },
-                                conditionAlwaysTrue: condConst == true);
+                                canExitNormally: condConst != true,
+                                canRepeat: canContinue);
                             return null;
                         }
 
@@ -1114,9 +1160,11 @@ internal partial class MethodConvert
                             ProcessNode(forEachSyntax);
                             WalkNode(forEachSyntax.Expression, env, valueConsumed: false);
                             WalkLoopFixpoint(
+                                forEachSyntax,
                                 env,
-                                walkIteration: (headerEnv, contEnv) =>
+                                walkIteration: (headerEnv, contEnv, exitEnv) =>
                                 {
+                                    MergeEnvInto(exitEnv, headerEnv);
                                     var bodyEnv = CloneEnv(headerEnv);
                                     if (forEachSyntax is ForEachStatementSyntax fe &&
                                         semanticModel.GetDeclaredSymbol(fe) is ILocalSymbol iterLocal &&
@@ -1133,7 +1181,7 @@ internal partial class MethodConvert
                                     if (CanFallThrough(forEachSyntax.Statement))
                                         MergeEnvInto(contEnv, bodyEnv);
                                 },
-                                conditionAlwaysTrue: false);
+                                canExitNormally: true);
                             return null;
                         }
 
@@ -1147,11 +1195,21 @@ internal partial class MethodConvert
                             JumpExitTarget? localContinue = tryStmt.Finally is not null && continueTargetStack.Count > 0
                                 ? new JumpExitTarget()
                                 : null;
+                            SwitchJumpTarget? localSwitchGoto = tryStmt.Finally is not null && switchGotoStack.Count > 0
+                                ? new SwitchJumpTarget(switchGotoStack.Peek().SwitchStatement)
+                                : null;
+                            LabelGotoInterceptor? localLabelGoto = tryStmt.Finally is not null && hasLabeledJump
+                                ? new LabelGotoInterceptor(tryStmt)
+                                : null;
 
                             if (localBreak is not null)
                                 breakTargetStack.Push(localBreak);
                             if (localContinue is not null)
                                 continueTargetStack.Push(localContinue);
+                            if (localSwitchGoto is not null)
+                                switchGotoStack.Push(localSwitchGoto);
+                            if (localLabelGoto is not null)
+                                labelGotoStack.Push(localLabelGoto);
 
                             var afterTryCatch = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
                             bool anyNormalExit = false;
@@ -1202,6 +1260,10 @@ internal partial class MethodConvert
                             }
                             finally
                             {
+                                if (localLabelGoto is not null)
+                                    labelGotoStack.Pop();
+                                if (localSwitchGoto is not null)
+                                    switchGotoStack.Pop();
                                 if (localContinue is not null)
                                     continueTargetStack.Pop();
                                 if (localBreak is not null)
@@ -1238,6 +1300,27 @@ internal partial class MethodConvert
                                         outerContinue.Reached = true;
                                     }
                                 }
+
+                                if (localSwitchGoto is { Reached: true })
+                                {
+                                    SwitchJumpTarget outerSwitchGoto = switchGotoStack.Peek();
+                                    foreach (var (section, sectionEnv) in localSwitchGoto.SectionEnvs)
+                                    {
+                                        WalkNode(tryStmt.Finally.Block, sectionEnv, valueConsumed: false);
+                                        if (finallyFallsThrough)
+                                            RecordSwitchGotoSection(outerSwitchGoto, section, sectionEnv);
+                                    }
+                                }
+
+                                if (localLabelGoto is { PendingLabels.Count: > 0 })
+                                {
+                                    foreach (var (targetLabel, targetEnv) in localLabelGoto.PendingLabels)
+                                    {
+                                        WalkNode(tryStmt.Finally.Block, targetEnv, valueConsumed: false);
+                                        if (finallyFallsThrough)
+                                            RecordLabelGoto(targetLabel, targetEnv);
+                                    }
+                                }
                             }
                             else if (anyNormalExit)
                             {
@@ -1261,6 +1344,45 @@ internal partial class MethodConvert
                             JumpExitTarget contTarget = continueTargetStack.Peek();
                             MergeEnvInto(contTarget.Env, env);
                             contTarget.Reached = true;
+                        }
+                        return null;
+
+                    case LabeledStatementSyntax labeled:
+                        if (semanticModel.GetDeclaredSymbol(labeled) is ILabelSymbol labelSym &&
+                            labelEnvs.TryGetValue(labelSym, out var incomingLabelEnv))
+                        {
+                            MergeEnvInto(env, incomingLabelEnv);
+                        }
+                        WalkNode(labeled.Statement, env, valueConsumed: false);
+                        return null;
+
+                    case GotoStatementSyntax gotoStmt:
+                        if (gotoStmt.IsKind(SyntaxKind.GotoStatement))
+                        {
+                            if (gotoStmt.Expression is not null &&
+                                semanticModel.GetSymbolInfo(gotoStmt.Expression).Symbol is ILabelSymbol targetLabel)
+                            {
+                                RecordLabelGoto(targetLabel, env);
+                            }
+                            return null;
+                        }
+
+                        if (gotoStmt.Expression is not null)
+                            WalkNode(gotoStmt.Expression, env, valueConsumed: false);
+
+                        if (switchGotoStack.Count > 0)
+                        {
+                            SwitchJumpTarget switchTarget = switchGotoStack.Peek();
+                            SwitchSectionSyntax? targetSection = ResolveSwitchGotoTarget(switchTarget.SwitchStatement, gotoStmt);
+                            if (targetSection is not null)
+                            {
+                                RecordSwitchGotoSection(switchTarget, targetSection, env);
+                            }
+                            else
+                            {
+                                foreach (SwitchSectionSyntax section in switchTarget.SwitchStatement.Sections)
+                                    RecordSwitchGotoSection(switchTarget, section, env);
+                            }
                         }
                         return null;
 
@@ -1385,14 +1507,135 @@ internal partial class MethodConvert
                 }
             }
 
+            void RecordLabelGoto(ILabelSymbol targetLabel, Dictionary<ISymbol, DelegateValueSet> sourceEnv)
+            {
+                if (labelGotoStack.Count > 0)
+                {
+                    LabelGotoInterceptor interceptor = labelGotoStack.Peek();
+                    if (!IsLabelInsideNode(targetLabel, interceptor.TryStatement))
+                    {
+                        if (!interceptor.PendingLabels.TryGetValue(targetLabel, out var pendingEnv))
+                        {
+                            pendingEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                            interceptor.PendingLabels[targetLabel] = pendingEnv;
+                        }
+                        MergeEnvInto(pendingEnv, sourceEnv);
+                        return;
+                    }
+                }
+
+                if (!labelEnvs.TryGetValue(targetLabel, out var labelEnv))
+                {
+                    labelEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    labelEnvs[targetLabel] = labelEnv;
+                }
+                labelEnvsChanged |= MergeEnvInto(labelEnv, sourceEnv);
+            }
+
+            static void RecordSwitchGotoSection(
+                SwitchJumpTarget switchTarget,
+                SwitchSectionSyntax section,
+                Dictionary<ISymbol, DelegateValueSet> sourceEnv)
+            {
+                if (!switchTarget.SectionEnvs.TryGetValue(section, out var targetEnv))
+                {
+                    targetEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    switchTarget.SectionEnvs[section] = targetEnv;
+                }
+                MergeEnvInto(targetEnv, sourceEnv);
+                switchTarget.Reached = true;
+            }
+
+            SwitchSectionSyntax? ResolveSwitchGotoTarget(SwitchStatementSyntax switchStmt, GotoStatementSyntax gotoStmt)
+            {
+                if (gotoStmt.IsKind(SyntaxKind.GotoDefaultStatement))
+                    return switchStmt.Sections.FirstOrDefault(s => s.Labels.Any(l => l is DefaultSwitchLabelSyntax));
+
+                if (gotoStmt.Expression is not null &&
+                    semanticModel.GetConstantValue(gotoStmt.Expression) is { HasValue: true, Value: var gotoVal })
+                {
+                    foreach (SwitchSectionSyntax section in switchStmt.Sections)
+                    {
+                        foreach (CaseSwitchLabelSyntax caseLabel in section.Labels.OfType<CaseSwitchLabelSyntax>())
+                        {
+                            if (semanticModel.GetConstantValue(caseLabel.Value) is { HasValue: true, Value: var labelVal } &&
+                                ConstantValuesEqual(gotoVal, labelVal))
+                            {
+                                return section;
+                            }
+                        }
+                    }
+                }
+
+                return null;
+            }
+
+            void WidenReferencedSymbols(
+                SyntaxNode scopeNode,
+                IEnumerable<Dictionary<ISymbol, DelegateValueSet>> targetEnvs,
+                Dictionary<ISymbol, DelegateValueSet>? extraSourceEnv = null)
+            {
+                HashSet<ISymbol> referenced = new(SymbolEqualityComparer.Default);
+                foreach (SyntaxNode descendant in scopeNode.DescendantNodesAndSelf(descendIntoChildren: child =>
+                    ReferenceEquals(child, scopeNode) ||
+                    child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax))
+                {
+                    ISymbol? sym = descendant switch
+                    {
+                        IdentifierNameSyntax id when !IsQualifiedNameChild(id) => semanticModel.GetSymbolInfo(id).Symbol,
+                        VariableDeclaratorSyntax decl => semanticModel.GetDeclaredSymbol(decl),
+                        SingleVariableDesignationSyntax desig => semanticModel.GetDeclaredSymbol(desig),
+                        _ => null
+                    };
+                    if (sym is not null && IsTrackedDelegateSymbol(sym))
+                        referenced.Add(sym);
+                }
+
+                DelegateValueSet widened = new();
+                foreach (Dictionary<ISymbol, DelegateValueSet> targetEnv in targetEnvs)
+                {
+                    foreach (ISymbol sym in referenced)
+                    {
+                        if (targetEnv.TryGetValue(sym, out DelegateValueSet? val))
+                            widened.UnionWith(val);
+                    }
+                }
+                if (extraSourceEnv is not null)
+                {
+                    foreach (ISymbol sym in referenced)
+                    {
+                        if (extraSourceEnv.TryGetValue(sym, out DelegateValueSet? val))
+                            widened.UnionWith(val);
+                    }
+                }
+
+                if (widened.IsEmpty)
+                    return;
+
+                foreach (Dictionary<ISymbol, DelegateValueSet> targetEnv in targetEnvs)
+                {
+                    foreach (ISymbol sym in referenced)
+                    {
+                        if (!targetEnv.TryGetValue(sym, out DelegateValueSet? existing))
+                            targetEnv[sym] = widened.Clone();
+                        else
+                            existing.UnionWith(widened);
+                    }
+                }
+            }
+
             void WalkLoopFixpoint(
+                SyntaxNode loopNode,
                 Dictionary<ISymbol, DelegateValueSet> env,
-                Action<Dictionary<ISymbol, DelegateValueSet>, Dictionary<ISymbol, DelegateValueSet>> walkIteration,
-                bool conditionAlwaysTrue)
+                Action<Dictionary<ISymbol, DelegateValueSet>, Dictionary<ISymbol, DelegateValueSet>, Dictionary<ISymbol, DelegateValueSet>> walkIteration,
+                bool canExitNormally,
+                bool canRepeat = true)
             {
                 var headerEnv = CloneEnv(env);
                 var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
-                for (int pass = 0; pass < 8; pass++)
+                bool exitReached = canExitNormally;
+
+                void RunPass(out Dictionary<ISymbol, DelegateValueSet> contEnv)
                 {
                     var contTarget = new JumpExitTarget();
                     var breakTarget = new JumpExitTarget();
@@ -1401,7 +1644,7 @@ internal partial class MethodConvert
                     continueTargetStack.Push(contTarget);
                     try
                     {
-                        walkIteration(iterEnv, contTarget.Env);
+                        walkIteration(iterEnv, contTarget.Env, exitEnv);
                     }
                     finally
                     {
@@ -1409,14 +1652,33 @@ internal partial class MethodConvert
                         breakTargetStack.Pop();
                     }
 
-                    MergeEnvInto(exitEnv, breakTarget.Env);
-                    if (!conditionAlwaysTrue)
-                        MergeEnvInto(exitEnv, iterEnv);
-
-                    if (!MergeEnvInto(headerEnv, contTarget.Env))
-                        break;
+                    if (breakTarget.Reached)
+                    {
+                        MergeEnvInto(exitEnv, breakTarget.Env);
+                        exitReached = true;
+                    }
+                    contEnv = contTarget.Env;
                 }
-                ReplaceEnv(env, exitEnv);
+
+                bool converged = false;
+                for (int pass = 0; pass < MaxFixpointPasses; pass++)
+                {
+                    RunPass(out var contEnv);
+                    if (!canRepeat || !MergeEnvInto(headerEnv, contEnv))
+                    {
+                        converged = true;
+                        break;
+                    }
+                }
+
+                if (!converged)
+                {
+                    WidenReferencedSymbols(loopNode, [headerEnv]);
+                    RunPass(out _);
+                }
+
+                if (exitReached)
+                    ReplaceEnv(env, exitEnv);
             }
 
             void WalkCallArguments(ArgumentListSyntax argumentList, IMethodSymbol substitutedCallee, Dictionary<ISymbol, DelegateValueSet> env)
@@ -1507,25 +1769,77 @@ internal partial class MethodConvert
             void WalkSwitchStatement(SwitchStatementSyntax switchStmt, Dictionary<ISymbol, DelegateValueSet> env)
             {
                 WalkNode(switchStmt.Expression, env, valueConsumed: false);
-                bool hasInternalJump = switchStmt.DescendantNodes().Any(d =>
-                    d is LabeledStatementSyntax ||
-                    (d is GotoStatementSyntax g &&
-                     (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))));
+                bool hasInternalJump = ContainsSwitchCaseJump(switchStmt) || ContainsLabeledStatement(switchStmt);
                 if (hasInternalJump)
                 {
-                    var switchExitTarget = new JumpExitTarget();
-                    MergeEnvInto(switchExitTarget.Env, env);
-                    breakTargetStack.Push(switchExitTarget);
-                    try
+                    var entryEnv = CloneEnv(env);
+                    var sectionIncomingEnvs = new Dictionary<SwitchSectionSyntax, Dictionary<ISymbol, DelegateValueSet>>(switchStmt.Sections.Count);
+                    bool hasDefault = false;
+                    foreach (SwitchSectionSyntax section in switchStmt.Sections)
                     {
-                        foreach (SwitchSectionSyntax section in switchStmt.Sections)
-                            WalkNode(section, env, valueConsumed: false);
+                        sectionIncomingEnvs[section] = CloneEnv(entryEnv);
+                        if (section.Labels.Any(l => l is DefaultSwitchLabelSyntax))
+                            hasDefault = true;
                     }
-                    finally
+
+                    var switchExitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    bool switchExitReached = !hasDefault;
+                    if (!hasDefault)
+                        MergeEnvInto(switchExitEnv, entryEnv);
+
+                    bool RunSwitchPass()
                     {
-                        breakTargetStack.Pop();
+                        var jumpTarget = new SwitchJumpTarget(switchStmt);
+                        var breakTarget = new JumpExitTarget();
+                        breakTargetStack.Push(breakTarget);
+                        switchGotoStack.Push(jumpTarget);
+                        try
+                        {
+                            foreach (SwitchSectionSyntax section in switchStmt.Sections)
+                            {
+                                var sectionEnv = CloneEnv(sectionIncomingEnvs[section]);
+                                WalkNode(section, sectionEnv, valueConsumed: false);
+                            }
+                        }
+                        finally
+                        {
+                            switchGotoStack.Pop();
+                            breakTargetStack.Pop();
+                        }
+
+                        if (breakTarget.Reached)
+                        {
+                            MergeEnvInto(switchExitEnv, breakTarget.Env);
+                            switchExitReached = true;
+                        }
+
+                        bool changed = false;
+                        foreach (var (targetSection, targetEnv) in jumpTarget.SectionEnvs)
+                        {
+                            if (sectionIncomingEnvs.TryGetValue(targetSection, out var incomingEnv))
+                                changed |= MergeEnvInto(incomingEnv, targetEnv);
+                        }
+                        return changed;
                     }
-                    MergeEnvInto(env, switchExitTarget.Env);
+
+                    bool converged = false;
+                    for (int pass = 0; pass < MaxFixpointPasses; pass++)
+                    {
+                        if (!RunSwitchPass())
+                        {
+                            converged = true;
+                            break;
+                        }
+                    }
+
+                    if (!converged)
+                    {
+                        WidenReferencedSymbols(switchStmt, sectionIncomingEnvs.Values);
+                        RunSwitchPass();
+                    }
+
+                    if (switchExitReached)
+                        ReplaceEnv(env, switchExitEnv);
                     return;
                 }
 
@@ -1618,6 +1932,7 @@ internal partial class MethodConvert
                     else if (!definitelyMatched && defaultSection is null)
                     {
                         MergeEnvInto(exitTarget.Env, env);
+                        exitTarget.Reached = true;
                     }
                 }
                 finally
@@ -1625,7 +1940,8 @@ internal partial class MethodConvert
                     breakTargetStack.Pop();
                 }
 
-                ReplaceEnv(env, exitTarget.Env);
+                if (exitTarget.Reached)
+                    ReplaceEnv(env, exitTarget.Env);
             }
 
             void ProcessNode(SyntaxNode node)
@@ -2355,7 +2671,11 @@ internal partial class MethodConvert
         }
 
         static bool ContainsLabeledStatement(SyntaxNode node) =>
-            node.DescendantNodesAndSelf().OfType<LabeledStatementSyntax>().Any();
+            node.DescendantNodesAndSelf(descendIntoChildren: child =>
+                ReferenceEquals(child, node) ||
+                child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+            .OfType<LabeledStatementSyntax>()
+            .Any();
 
         static bool IsUnreachableStatement(SemanticModel semanticModel, StatementSyntax statement)
         {
@@ -2444,6 +2764,26 @@ internal partial class MethodConvert
                 ReferenceEquals(child, root) ||
                 child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
             .Any(n => n is GotoStatementSyntax or LabeledStatementSyntax);
+
+        static bool ContainsLabeledJump(SyntaxNode root) =>
+            root.DescendantNodes(descendIntoChildren: child =>
+                ReferenceEquals(child, root) ||
+                child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+            .Any(n => n is LabeledStatementSyntax ||
+                (n is GotoStatementSyntax g && g.IsKind(SyntaxKind.GotoStatement)));
+
+        static bool ContainsSwitchCaseJump(SwitchStatementSyntax switchStmt) =>
+            switchStmt.DescendantNodes(descendIntoChildren: child =>
+                ReferenceEquals(child, switchStmt) ||
+                child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax and not SwitchStatementSyntax)
+            .Any(n => n is GotoStatementSyntax g &&
+                (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement)));
+
+        static bool IsLabelInsideNode(ILabelSymbol label, SyntaxNode container) =>
+            label.DeclaringSyntaxReferences.Any(syntaxRef =>
+                syntaxRef.GetSyntax() is { } decl &&
+                decl.SyntaxTree == container.SyntaxTree &&
+                container.Span.Contains(decl.Span));
 
         static HashSet<ISymbol> CollectCapturedDelegateSymbols(SyntaxNode root, SemanticModel semanticModel)
         {

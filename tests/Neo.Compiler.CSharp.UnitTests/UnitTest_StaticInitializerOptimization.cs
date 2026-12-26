@@ -3347,6 +3347,370 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual<BigInteger?>(44, actual);
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void BackwardGotoDelegateAssignmentPreservesStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class InitA
+            {
+                public static int N = 42;
+                public static int Read() => N;
+            }
+
+            public class UnusedInit
+            {
+                public static int M = Mark();
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "unused_goto", 1);
+                    return 1;
+                }
+                public static int Read() => M;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    Func<int> unused = () => UnusedInit.Read();
+                    Func<int> f = () => 0;
+                    int i = 0;
+                next:
+                    if (i == 1) return f() + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "unused_goto");
+                    i++;
+                    f = () => InitA.Read();
+                    goto next;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<StaticInitializerContract>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(42, actual);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void NestedGotoAndSwitchGotoCasePropagateDelegateInitializers(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class InitNested { public static int N = 1; public static int Read() => N; }
+            public class InitTryExit { public static int N = 2; public static int Read() => N; }
+            public class InitTryInternal { public static int N = 4; public static int Read() => N; }
+            public class InitGotoCase { public static int N = 8; public static int Read() => N; }
+            public class InitGotoDefault { public static int N = 16; public static int Read() => N; }
+            public class InitSwitchTryFinally { public static int N = 32; public static int Read() => N; }
+            public class InitDeadSwitchCase
+            {
+                public static int N = Mark();
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "dead_sw_case", 1000);
+                    return 1000;
+                }
+                public static int Read() => N;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    int total = 0;
+
+                    // 1. Nested-block backward goto.
+                    Func<int> f1 = () => 0;
+                    int i1 = 0;
+                nestedLoop:
+                    if (i1 == 1)
+                    {
+                        total += f1(); // 1
+                    }
+                    else
+                    {
+                        {
+                            i1++;
+                            f1 = () => InitNested.Read();
+                            goto nestedLoop;
+                        }
+                    }
+
+                    // 2. Goto exiting try/finally where finally assigns delegate.
+                    Func<int> f2 = () => 0;
+                    try
+                    {
+                        goto afterTry;
+                    }
+                    finally
+                    {
+                        f2 = () => InitTryExit.Read();
+                    }
+                afterTry:
+                    total += f2(); // 2
+
+                    // 3. Backward goto staying inside try block (does not exit try).
+                    Func<int> f3 = () => 0;
+                    int i3 = 0;
+                    try
+                    {
+                    insideTry:
+                        if (i3 == 1)
+                        {
+                            total += f3(); // 4
+                        }
+                        else
+                        {
+                            i3++;
+                            f3 = () => InitTryInternal.Read();
+                            goto insideTry;
+                        }
+                    }
+                    finally
+                    {
+                        _ = 0;
+                    }
+
+                    // 4. Backward goto case inside switch (plus uninvoked case delegate pruned).
+                    Func<int> f4 = () => 0;
+                    int step4 = 2;
+                    switch (step4)
+                    {
+                        case 1:
+                            total += f4(); // 8
+                            break;
+                        case 2:
+                            f4 = () => InitGotoCase.Read();
+                            goto case 1;
+                        case 3:
+                            f4 = () => InitDeadSwitchCase.Read();
+                            return -1;
+                    }
+
+                    // 5. Backward goto default inside switch.
+                    Func<int> f5 = () => 0;
+                    int step5 = 1;
+                    switch (step5)
+                    {
+                        default:
+                            total += f5(); // 16
+                            break;
+                        case 1:
+                            f5 = () => InitGotoDefault.Read();
+                            goto default;
+                    }
+
+                    // 6. Goto case exiting try/finally inside switch.
+                    Func<int> f6 = () => 0;
+                    int step6 = 2;
+                    switch (step6)
+                    {
+                        case 1:
+                            total += f6(); // 32
+                            break;
+                        case 2:
+                            try
+                            {
+                                goto case 1;
+                            }
+                            finally
+                            {
+                                f6 = () => InitSwitchTryFinally.Read();
+                            }
+                    }
+
+                    // 1 + 2 + 4 + 8 + 16 + 32 = 63, dead_sw_case == 0
+                    return total + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "dead_sw_case");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<StaticInitializerContract>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(63, actual);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, 8)]
+    [DataRow(CompilationOptions.OptimizationType.None, 9)]
+    [DataRow(CompilationOptions.OptimizationType.None, 10)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, 8)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, 9)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, 10)]
+    [DataRow(CompilationOptions.OptimizationType.All, 8)]
+    [DataRow(CompilationOptions.OptimizationType.All, 9)]
+    [DataRow(CompilationOptions.OptimizationType.All, 10)]
+    public void LoopDelegateShiftChainsConvergeBeyondEightIterations(
+        CompilationOptions.OptimizationType optimization, int chainLength)
+    {
+        var decls = new System.Text.StringBuilder();
+        var shifts = new System.Text.StringBuilder();
+        for (int i = 0; i < chainLength; i++)
+            decls.AppendLine($"            Func<int> f{i} = () => 0;");
+        decls.AppendLine($"            Func<int> f{chainLength} = () => InitA.Read();");
+        for (int i = 0; i < chainLength; i++)
+            shifts.AppendLine($"                f{i} = f{i + 1};");
+
+        string src = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class InitA
+            {
+                public static int N = 42;
+                public static int Read() => N;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+            {{decls}}
+                    for (int i = 0; i < {{chainLength}}; i++)
+                    {
+            {{shifts}}
+                    }
+                    return f0();
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}/{chainLength}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<StaticInitializerContract>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(42, actual);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "loop")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "loop")]
+    [DataRow(CompilationOptions.OptimizationType.All, "loop")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "do")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "goto")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "switch")]
+    public void FixpointIterationCapFallbackPreservesRequiredStaticInitializer(
+        CompilationOptions.OptimizationType optimization, string kind)
+    {
+        const int chainLength = 66;
+        var decls = new System.Text.StringBuilder();
+        var shifts = new System.Text.StringBuilder();
+        for (int i = 0; i < chainLength; i++)
+            decls.AppendLine($"            Func<int> f{i} = () => 0;");
+        decls.AppendLine($"            Func<int> f{chainLength} = () => InitA.Read();");
+        for (int i = 0; i < chainLength; i++)
+            shifts.AppendLine($"                f{i} = f{i + 1};");
+
+        string loopBody = kind switch
+        {
+            "loop" => $$"""
+                    for (int i = 0; i < {{chainLength}}; i++)
+                    {
+            {{shifts}}
+                    }
+                    return f0() + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "unused_cap");
+            """,
+            "do" => $$"""
+                    int i = 0;
+                    do
+                    {
+            {{shifts}}
+                        i++;
+                    }
+                    while (i < {{chainLength}});
+                    return f0() + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "unused_cap");
+            """,
+            "goto" => $$"""
+                    int i = 0;
+                shiftLoop:
+                    if (i == {{chainLength}}) return f0();
+            {{shifts}}
+                    i++;
+                    goto shiftLoop;
+            """,
+            "switch" => $$"""
+                    int i = 0;
+                    switch (0)
+                    {
+                        case 0:
+                            if (i == {{chainLength}}) break;
+            {{shifts}}
+                            i++;
+                            goto case 0;
+                    }
+                    return f0() + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "unused_cap");
+            """,
+            _ => throw new ArgumentException(nameof(kind))
+        };
+
+        string src = $$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class InitA
+            {
+                public static int N = 42;
+                public static int Read() => N;
+            }
+
+            public class UnusedCap
+            {
+                public static int M = Mark();
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "unused_cap", 100);
+                    return 100;
+                }
+                public static int Read() => M;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    Func<int> unused = () => UnusedCap.Read();
+            {{decls}}
+            {{loopBody}}
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}/{kind}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<StaticInitializerContract>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(42, actual);
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
