@@ -1325,6 +1325,505 @@ public class UnitTest_RefReadonlyParameters
         }
         """;
 
+    private const string RefLocalsAndStructFieldPathsSource = """
+        using Neo.SmartContract.Framework;
+        using System;
+
+        public class RefLocalsAndStructFieldPathsContract : SmartContract
+        {
+            public struct S
+            {
+                public int V;
+                public int W;
+            }
+
+            public readonly struct ReadOnlyS
+            {
+                public readonly int V;
+                public ReadOnlyS(int v)
+                {
+                    V = v;
+                }
+            }
+
+            public struct Outer
+            {
+                public S Inner;
+                public int Tag;
+            }
+
+            public class IntBox
+            {
+                public int Value;
+            }
+
+            public class StructBox
+            {
+                public S Value;
+                public Outer Outer;
+            }
+
+            private static int s_staticInt = 1;
+            private static S s_staticS = new S { V = 1, W = 2 };
+            private static Outer s_staticOuter = new Outer { Inner = new S { V = 1, W = 2 }, Tag = 3 };
+            private S _instanceS = new S { V = 1, W = 2 };
+
+            private static int ReadArrayIn(int[] a, in int x)
+            {
+                a[0] = 42;
+                return x;
+            }
+
+            private static int ReadArrayRefReadonly(int[] a, ref readonly int x)
+            {
+                a[0] = 43;
+                return x;
+            }
+
+            private static int ReadArrayAtIn(int[] a, int idx, in int x)
+            {
+                a[idx] = 44;
+                return x;
+            }
+
+            private static int ReadMatrixIn(int[,] m, in int x)
+            {
+                m[1, 0] = 45;
+                return x;
+            }
+
+            private static int ReadMatrixRefReadonly(int[,] m, ref readonly int x)
+            {
+                m[1, 0] = 46;
+                return x;
+            }
+
+            private static int ReadBoxIn(IntBox box, in int x)
+            {
+                box.Value = 47;
+                return x;
+            }
+
+            private static int ReadBoxRefReadonly(IntBox box, ref readonly int x)
+            {
+                box.Value = 48;
+                return x;
+            }
+
+            private static int WriteRefReadIn(ref int a, in int b)
+            {
+                a = 49;
+                return b;
+            }
+
+            private static int ReadAfterStaticIn(in int x)
+            {
+                s_staticInt = 50;
+                return x;
+            }
+
+            private static int ReadAfterStaticRefReadonly(ref readonly int x)
+            {
+                s_staticInt = 51;
+                return x;
+            }
+
+            private static int ReplaceStructReadIn(ref S s, in int x)
+            {
+                s = new S { V = 42, W = 84 };
+                return x;
+            }
+
+            private static int ReplaceStructReadRefReadonly(ref S s, ref readonly int x)
+            {
+                s = new S { V = 43, W = 86 };
+                return x;
+            }
+
+            private static int ReadInThenReplaceStruct(in int x, ref S s)
+            {
+                s = new S { V = 44, W = 88 };
+                return x;
+            }
+
+            private static int OutStructReadIn(out S s, in int x)
+            {
+                int before = x;
+                s = new S { V = 45, W = 90 };
+                return before * 100 + x;
+            }
+
+            private static int ReplaceReadOnlyStructReadIn(ref ReadOnlyS s, in int x)
+            {
+                s = new ReadOnlyS(46);
+                return x;
+            }
+
+            private static int ReplaceStructArrayReadIn(S[] ss, in int x)
+            {
+                ss[0] = new S { V = 42, W = 84 };
+                return x;
+            }
+
+            private static int ReplaceStructArrayReadRefReadonly(S[] ss, ref readonly int x)
+            {
+                ss[0] = new S { V = 43, W = 86 };
+                return x;
+            }
+
+            private static int ReplaceStructArrayLastReadIn(S[] ss, in int x)
+            {
+                ss[^1] = new S { V = 44, W = 88 };
+                return x;
+            }
+
+            private static int ReplaceStructGridReadIn(S[,] grid, in int x)
+            {
+                grid[1, 0] = new S { V = 45, W = 90 };
+                return x;
+            }
+
+            private static int ReplaceStructGridReadRefReadonly(S[,] grid, ref readonly int x)
+            {
+                grid[1, 0] = new S { V = 46, W = 92 };
+                return x;
+            }
+
+            private static int ReplaceBoxStructReadIn(StructBox box, in int x)
+            {
+                box.Value = new S { V = 42, W = 84 };
+                return x;
+            }
+
+            private static int ReplaceBoxStructReadRefReadonly(StructBox box, ref readonly int x)
+            {
+                box.Value = new S { V = 43, W = 86 };
+                return x;
+            }
+
+            private static int ReplaceBoxOuterReadIn(StructBox box, in int x)
+            {
+                box.Outer = new Outer { Inner = new S { V = 52, W = 1 }, Tag = 9 };
+                return x;
+            }
+
+            private static int ReplaceBoxOuterInnerReadIn(StructBox box, in int x)
+            {
+                box.Outer.Inner = new S { V = 53, W = 2 };
+                return x;
+            }
+
+            private static int ReplaceBoxOuterReadRefReadonly(StructBox box, ref readonly int x)
+            {
+                box.Outer = new Outer { Inner = new S { V = 54, W = 3 }, Tag = 9 };
+                return x;
+            }
+
+            private static int ReplaceOuterReadIn(ref Outer o, in int x)
+            {
+                o = new Outer { Inner = new S { V = 55, W = 4 }, Tag = 9 };
+                return x;
+            }
+
+            private static int ReplaceOuterInnerReadIn(ref Outer o, in int x)
+            {
+                o.Inner = new S { V = 56, W = 5 };
+                return x;
+            }
+
+            private static int ReplaceOuterReadRefReadonly(ref Outer o, ref readonly int x)
+            {
+                o = new Outer { Inner = new S { V = 57, W = 6 }, Tag = 9 };
+                return x;
+            }
+
+            private static int ReplaceStaticStructReadIn(in int x)
+            {
+                s_staticS = new S { V = 61, W = 1 };
+                return x;
+            }
+
+            private static int ReplaceStaticStructReadRefReadonly(ref readonly int x)
+            {
+                s_staticS = new S { V = 62, W = 2 };
+                return x;
+            }
+
+            private static int ReplaceStaticOuterReadIn(in int x)
+            {
+                s_staticOuter = new Outer { Inner = new S { V = 63, W = 3 }, Tag = 8 };
+                return x;
+            }
+
+            private static int ReplaceStaticOuterInnerReadIn(in int x)
+            {
+                s_staticOuter.Inner = new S { V = 64, W = 4 };
+                return x;
+            }
+
+            private int ReplaceInstanceStructReadIn(in int x)
+            {
+                _instanceS = new S { V = 65, W = 5 };
+                return x;
+            }
+
+            private static int ForwardStructRef(ref S s)
+                => ReplaceStructReadIn(ref s, in s.V);
+
+            private static int InvokeAndReadIn(Action action, in int x)
+            {
+                action();
+                return x;
+            }
+
+            private static int ReadWithSideEffect(in int x, int dummy) => x + dummy * 0;
+
+            private static int MutateStructArrayAndIndex(ref S[] ss, ref int idx)
+            {
+                ss[0] = new S { V = 71, W = 0 };
+                idx = 1;
+                ss = new S[] { new S { V = 999 }, new S { V = 888 } };
+                return 0;
+            }
+
+            private static int MutateBoxAndReplaceBox(ref StructBox box)
+            {
+                box.Value = new S { V = 72, W = 0 };
+                box = new StructBox { Value = new S { V = 999 } };
+                return 0;
+            }
+
+            private static S MakeStruct(int v) => new S { V = v, W = v + 1 };
+            private static int ReadOnlyValue(in int x) => x;
+
+            public static int TestRefLocalForwarding()
+            {
+                // 1D array element through ref local (`in` and `ref readonly`)
+                int[] a1 = new int[] { 1 };
+                ref int v1 = ref a1[0];
+                int r1 = ReadArrayIn(a1, in v1);                                // 42
+
+                int[] a2 = new int[] { 1 };
+                ref int v2 = ref a2[0];
+                int r2 = ReadArrayRefReadonly(a2, in v2);                       // 43
+                int r3 = ReadArrayRefReadonly(a2, ref v2);                      // 43
+
+                // From-end array element through ref local
+                int[] a3 = new int[] { 10, 20 };
+                ref int v3 = ref a3[^1];
+                int r4 = ReadArrayAtIn(a3, 1, in v3);                           // 44
+
+                // Multidimensional array element through ref local (`in` and `ref readonly`)
+                int[,] m1 = new int[,] { { 1, 2 }, { 3, 4 } };
+                ref int vm1 = ref m1[1, 0];
+                int r5 = ReadMatrixIn(m1, in vm1);                              // 45
+
+                int[,] m2 = new int[,] { { 1, 2 }, { 3, 4 } };
+                ref int vm2 = ref m2[1, 0];
+                int r6 = ReadMatrixRefReadonly(m2, ref vm2);                    // 46
+
+                // Class instance field through ref local (`in` and `ref readonly`)
+                IntBox b1 = new IntBox { Value = 1 };
+                ref int vb1 = ref b1.Value;
+                int r7 = ReadBoxIn(b1, in vb1);                                 // 47
+
+                IntBox b2 = new IntBox { Value = 1 };
+                ref int vb2 = ref b2.Value;
+                int r8 = ReadBoxRefReadonly(b2, in vb2);                        // 48
+
+                // Chained ref locals (array element & class field)
+                int[] ac = new int[] { 1 };
+                ref int c1 = ref ac[0];
+                ref int c2 = ref c1;
+                int r9 = ReadArrayIn(ac, in c2);                                // 42
+
+                IntBox bc = new IntBox { Value = 1 };
+                ref int bc1 = ref bc.Value;
+                ref int bc2 = ref bc1;
+                int r10 = ReadBoxRefReadonly(bc, in bc2);                       // 48
+
+                // Local variable & static field through ref local
+                int local = 1;
+                ref int vl = ref local;
+                int r11 = WriteRefReadIn(ref local, in vl);                     // 49, local == 49
+
+                int local2 = 1;
+                ref int vl2 = ref local2;
+                int r12 = WriteRefReadIn(ref vl2, in local2);                   // 49, local2 == 49
+
+                s_staticInt = 1;
+                ref int vs = ref s_staticInt;
+                int r13 = ReadAfterStaticIn(in vs);                             // 50
+                s_staticInt = 2;
+                int r14 = ReadAfterStaticRefReadonly(ref vs);                   // 51
+
+                return (r1 == 42 ? 1 : 0)
+                    + (r2 == 43 && r3 == 43 ? 2 : 0)
+                    + (r4 == 44 ? 4 : 0)
+                    + (r5 == 45 ? 8 : 0)
+                    + (r6 == 46 ? 16 : 0)
+                    + (r7 == 47 ? 32 : 0)
+                    + (r8 == 48 ? 64 : 0)
+                    + (r9 == 42 ? 128 : 0)
+                    + (r10 == 48 ? 256 : 0)
+                    + (r11 == 49 && local == 49 && vl == 49 ? 512 : 0)
+                    + (r12 == 49 && local2 == 49 && vl2 == 49 ? 1024 : 0)
+                    + (r13 == 50 && r14 == 51 ? 2048 : 0);                      // 4095
+            }
+
+            public static int TestStructFieldReplacement()
+            {
+                // Local struct replaced via ref (`in` and `ref readonly`, both param orders, out, readonly struct)
+                S s1 = new S { V = 1, W = 2 };
+                int r1 = ReplaceStructReadIn(ref s1, in s1.V);                  // 42
+
+                S s2 = new S { V = 1, W = 2 };
+                int r2 = ReplaceStructReadRefReadonly(ref s2, ref s2.V);        // 43
+                S s3 = new S { V = 1, W = 2 };
+                int r3 = ReplaceStructReadRefReadonly(ref s3, s3.W);            // 86
+
+                S s4 = new S { V = 1, W = 2 };
+                int r4 = ReadInThenReplaceStruct(in s4.V, ref s4);              // 44
+
+                S s5 = new S { V = 7, W = 2 };
+                int r5 = OutStructReadIn(out s5, in s5.V);                      // 745
+
+                ReadOnlyS rs1 = new ReadOnlyS(1);
+                int r6 = ReplaceReadOnlyStructReadIn(ref rs1, in rs1.V);        // 46
+
+                // Array of structs (`ss[0].V`, `ss[^1].V`, `grid[1, 0].V`) for `in` and `ref readonly`
+                S[] ss1 = new S[] { new S { V = 1 } };
+                int r7 = ReplaceStructArrayReadIn(ss1, in ss1[0].V);            // 42
+
+                S[] ss2 = new S[] { new S { V = 1 } };
+                int r8 = ReplaceStructArrayReadRefReadonly(ss2, ref ss2[0].V);  // 43
+
+                S[] ss3 = new S[] { new S { V = 1 }, new S { V = 2 } };
+                int r9 = ReplaceStructArrayLastReadIn(ss3, in ss3[^1].V);       // 44
+
+                S[,] grid1 = new S[,] { { new S { V = 1 }, new S { V = 2 } }, { new S { V = 3 }, new S { V = 4 } } };
+                int r10 = ReplaceStructGridReadIn(grid1, in grid1[1, 0].V);     // 45
+
+                S[,] grid2 = new S[,] { { new S { V = 1 }, new S { V = 2 } }, { new S { V = 3 }, new S { V = 4 } } };
+                int r11 = ReplaceStructGridReadRefReadonly(grid2, in grid2[1, 0].V); // 46
+
+                // Class field holding struct (`box.Value.V`) for `in` and `ref readonly`
+                StructBox box1 = new StructBox { Value = new S { V = 1 } };
+                int r12 = ReplaceBoxStructReadIn(box1, in box1.Value.V);        // 42
+
+                StructBox box2 = new StructBox { Value = new S { V = 1 } };
+                int r13 = ReplaceBoxStructReadRefReadonly(box2, ref box2.Value.V); // 43
+
+                // Nested structs (`box.Outer.Inner.V` and `o.Inner.V`)
+                StructBox box3 = new StructBox { Outer = new Outer { Inner = new S { V = 1 } } };
+                int r14 = ReplaceBoxOuterReadIn(box3, in box3.Outer.Inner.V);   // 52
+                int r15 = ReplaceBoxOuterInnerReadIn(box3, in box3.Outer.Inner.V); // 53
+                int r16 = ReplaceBoxOuterReadRefReadonly(box3, ref box3.Outer.Inner.V); // 54
+
+                Outer o1 = new Outer { Inner = new S { V = 1 } };
+                int r17 = ReplaceOuterReadIn(ref o1, in o1.Inner.V);            // 55
+                int r18 = ReplaceOuterInnerReadIn(ref o1, in o1.Inner.V);       // 56
+                int r19 = ReplaceOuterReadRefReadonly(ref o1, ref o1.Inner.V);  // 57
+
+                // Static struct & nested static struct
+                s_staticS = new S { V = 1 };
+                int r20 = ReplaceStaticStructReadIn(in s_staticS.V);            // 61
+                s_staticS = new S { V = 1 };
+                int r21 = ReplaceStaticStructReadRefReadonly(ref s_staticS.V);  // 62
+                s_staticOuter = new Outer { Inner = new S { V = 1 } };
+                int r22 = ReplaceStaticOuterReadIn(in s_staticOuter.Inner.V);   // 63
+                int r23 = ReplaceStaticOuterInnerReadIn(in s_staticOuter.Inner.V); // 64
+
+                return (r1 == 42 && s1.V == 42 ? 1 : 0)
+                    + (r2 == 43 && s2.V == 43 && r3 == 86 && s3.W == 86 ? 2 : 0)
+                    + (r4 == 44 && s4.V == 44 ? 4 : 0)
+                    + (r5 == 745 && s5.V == 45 ? 8 : 0)
+                    + (r6 == 46 && rs1.V == 46 ? 16 : 0)
+                    + (r7 == 42 ? 32 : 0)
+                    + (r8 == 43 ? 64 : 0)
+                    + (r9 == 44 ? 128 : 0)
+                    + (r10 == 45 ? 256 : 0)
+                    + (r11 == 46 ? 512 : 0)
+                    + (r12 == 42 ? 1024 : 0)
+                    + (r13 == 43 ? 2048 : 0)
+                    + (r14 == 52 && r15 == 53 && r16 == 54 ? 4096 : 0)
+                    + (r17 == 55 && r18 == 56 && r19 == 57 && o1.Inner.V == 57 ? 8192 : 0)
+                    + (r20 == 61 && r21 == 62 && r22 == 63 && r23 == 64 ? 16384 : 0); // 32767
+            }
+
+            public int TestRefLocalToStructFieldAndForwarding()
+            {
+                // ref local to local struct field
+                S s1 = new S { V = 1 };
+                ref int vs1 = ref s1.V;
+                int r1 = ReplaceStructReadIn(ref s1, in vs1);                   // 42
+
+                S s2 = new S { V = 1 };
+                ref int vs2 = ref s2.V;
+                int r2 = ReplaceStructReadRefReadonly(ref s2, ref vs2);         // 43
+
+                // ref local to array struct field & ref local to array struct element
+                S[] ss1 = new S[] { new S { V = 1 } };
+                ref int vss1 = ref ss1[0].V;
+                int r3 = ReplaceStructArrayReadIn(ss1, in vss1);                // 42
+
+                S[] ss2 = new S[] { new S { V = 1 } };
+                ref S rss2 = ref ss2[0];
+                int r4 = ReplaceStructArrayReadRefReadonly(ss2, in rss2.V);     // 43
+
+                // ref local to class struct field & nested struct field
+                StructBox box1 = new StructBox { Value = new S { V = 1 }, Outer = new Outer { Inner = new S { V = 1 } } };
+                ref int vbox1 = ref box1.Value.V;
+                int r5 = ReplaceBoxStructReadIn(box1, in vbox1);                // 42
+                ref int vouter1 = ref box1.Outer.Inner.V;
+                int r6 = ReplaceBoxOuterReadIn(box1, in vouter1);               // 52
+
+                // Contract instance struct field
+                _instanceS = new S { V = 1 };
+                int r7 = ReplaceInstanceStructReadIn(in _instanceS.V);          // 65
+
+                // Forwarding ref S parameter (rooted at local, box.Value, and outer.Inner)
+                S fLocal = new S { V = 1 };
+                int r8 = ForwardStructRef(ref fLocal);                          // 42, fLocal.V == 42
+
+                StructBox fBox = new StructBox { Value = new S { V = 1 } };
+                int r9 = ForwardStructRef(ref fBox.Value);                      // 42, fBox.Value.V == 42
+
+                Outer fOuter = new Outer { Inner = new S { V = 1 } };
+                int r10 = ForwardStructRef(ref fOuter.Inner);                   // 42, fOuter.Inner.V == 42
+
+                // Lambda-captured struct replaced by lambda during call
+                S capS = new S { V = 1 };
+                int r11 = InvokeAndReadIn(() => capS = new S { V = 70 }, in capS.V); // 70
+
+                // Evaluation order: capture original array/index and box before later argument replaces them
+                S[] evalArr = new S[] { new S { V = 10 }, new S { V = 20 } };
+                int evalIdx = 0;
+                int r12 = ReadWithSideEffect(in evalArr[evalIdx].V, MutateStructArrayAndIndex(ref evalArr, ref evalIdx)); // 71
+
+                StructBox evalBox = new StructBox { Value = new S { V = 10 } };
+                int r13 = ReadWithSideEffect(in evalBox.Value.V, MutateBoxAndReplaceBox(ref evalBox)); // 72
+
+                // Rvalue struct field expression
+                int r14 = ReadOnlyValue(MakeStruct(73).V);                      // 73
+
+                return (r1 == 42 && s1.V == 42 && vs1 == 42 ? 1 : 0)
+                    + (r2 == 43 && s2.V == 43 && vs2 == 43 ? 2 : 0)
+                    + (r3 == 42 ? 4 : 0)
+                    + (r4 == 43 ? 8 : 0)
+                    + (r5 == 42 && r6 == 52 ? 16 : 0)
+                    + (r7 == 65 ? 32 : 0)
+                    + (r8 == 42 && fLocal.V == 42 ? 64 : 0)
+                    + (r9 == 42 && fBox.Value.V == 42 ? 128 : 0)
+                    + (r10 == 42 && fOuter.Inner.V == 42 ? 256 : 0)
+                    + (r11 == 70 && capS.V == 70 ? 512 : 0)
+                    + (r12 == 71 && evalIdx == 1 && evalArr[0].V == 999 ? 1024 : 0)
+                    + (r13 == 72 && evalBox.Value.V == 999 ? 2048 : 0)
+                    + (r14 == 73 ? 4096 : 0);                                   // 8191
+            }
+        }
+        """;
+
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
@@ -1408,6 +1907,27 @@ public class UnitTest_RefReadonlyParameters
         Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(false, true, 0, 0));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void RefReadonlyRefLocalsAndStructFieldPaths_ExecuteCorrectly(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+
+        var context = TestHelper.CompileSingleContract(RefLocalsAndStructFieldPathsSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics.Select(d => d.ToString()))}");
+
+        var engine = new TestEngine(true);
+        engine.Fee = 200_00000000;
+        var contract = engine.Deploy<RefLocalsAndStructFieldPathsContractProxy>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(4095), contract.TestRefLocalForwarding());
+        Assert.AreEqual(new BigInteger(32767), contract.TestStructFieldReplacement());
+        Assert.AreEqual(new BigInteger(8191), contract.TestRefLocalToStructFieldAndForwarding());
+    }
+
     public abstract class RefReadonlyContractProxy(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
@@ -1443,5 +1963,13 @@ public class UnitTest_RefReadonlyParameters
         [DisplayName("testMultidimensionalArrayElementAliasing")] public abstract BigInteger? TestMultidimensionalArrayElementAliasing();
         [DisplayName("testMultidimensionalArrayBoundsProbe")] public abstract BigInteger? TestMultidimensionalArrayBoundsProbe(bool singleParam, bool nullArray, BigInteger row, BigInteger col);
         [DisplayName("testIndirectRecursionByRef")] public abstract BigInteger? TestIndirectRecursionByRef();
+    }
+
+    public abstract class RefLocalsAndStructFieldPathsContractProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("testRefLocalForwarding")] public abstract BigInteger? TestRefLocalForwarding();
+        [DisplayName("testStructFieldReplacement")] public abstract BigInteger? TestStructFieldReplacement();
+        [DisplayName("testRefLocalToStructFieldAndForwarding")] public abstract BigInteger? TestRefLocalToStructFieldAndForwarding();
     }
 }

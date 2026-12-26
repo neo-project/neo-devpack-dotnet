@@ -93,6 +93,7 @@ internal partial class MethodConvert
                     not AnonymousMethodExpressionSyntax and
                     not LocalFunctionStatementSyntax)
             .OfType<ArgumentSyntax>();
+        bool hasRefLocalByRefArg = false;
         foreach (ArgumentSyntax argument in arguments)
         {
             if (model.GetOperation(argument) is IArgumentOperation { Parameter: { } targetParameter })
@@ -110,18 +111,45 @@ internal partial class MethodConvert
                 continue;
             }
 
-            ExpressionSyntax expression = UnwrapParentheses(argument.Expression);
+            ExpressionSyntax expression = UnwrapValueTypeFieldRoot(model, argument.Expression, out _);
             ISymbol? symbol = expression is DeclarationExpressionSyntax
             {
                 Designation: SingleVariableDesignationSyntax designation
             }
                 ? model.GetDeclaredSymbol(designation)
                 : model.GetSymbolInfo(expression).Symbol;
+            if (symbol is ILocalSymbol { IsConst: false, IsRef: true })
+            {
+                hasRefLocalByRefArg = true;
+                continue;
+            }
+
             if (symbol is not ILocalSymbol { IsConst: false } and not IParameterSymbol)
                 continue;
 
             _context.GetOrAddCapturedStaticField(symbol);
             _byRefCapturedSymbols.Add(symbol);
+        }
+
+        if (!hasRefLocalByRefArg)
+            return;
+
+        IEnumerable<RefExpressionSyntax> refExpressions = SyntaxNode
+            .DescendantNodesAndSelf(descendIntoChildren: node =>
+                node == SyntaxNode ||
+                node is not LambdaExpressionSyntax and
+                    not AnonymousMethodExpressionSyntax and
+                    not LocalFunctionStatementSyntax)
+            .OfType<RefExpressionSyntax>();
+        foreach (RefExpressionSyntax refExpression in refExpressions)
+        {
+            ExpressionSyntax root = UnwrapValueTypeFieldRoot(model, refExpression.Expression, out _);
+            ISymbol? symbol = model.GetSymbolInfo(root).Symbol;
+            if (symbol is ILocalSymbol { IsConst: false, IsRef: false } or IParameterSymbol)
+            {
+                _context.GetOrAddCapturedStaticField(symbol);
+                _byRefCapturedSymbols.Add(symbol);
+            }
         }
     }
 

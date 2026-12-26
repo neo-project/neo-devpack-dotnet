@@ -18,6 +18,7 @@ using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Neo.VM.Types;
 using OpCode = Neo.VM.OpCode;
 
 namespace Neo.Compiler;
@@ -241,18 +242,43 @@ internal partial class MethodConvert
     {
         byte valueSlot = _context.GetOrAddCapturedStaticField(parameter);
         JumpTarget ordinary = new();
+        JumpTarget haveRoot = new();
+        JumpTarget loop = new();
+        JumpTarget done = new();
         JumpTarget end = new();
+
         Instruction start = AccessSlot(OpCode.LDLOC, bindingSlot);
         AddInstruction(OpCode.ISNULL);
-        JumpIfTrue(ordinary);
-        AccessSlot(OpCode.LDLOC, bindingSlot);
-        Push(1);
-        AddInstruction(OpCode.PICKITEM);
+        Jump(OpCode.JMPIF_L, ordinary);
+
         AccessSlot(OpCode.LDLOC, bindingSlot);
         Push(0);
         AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.DUP);
+        IsType(StackItemType.Boolean);
+        Jump(OpCode.JMPIFNOT_L, haveRoot);
+        AddInstruction(OpCode.DROP);
+        AccessSlot(OpCode.LDSFLD, valueSlot);
+
+        haveRoot.Instruction = Push(1);
+        loop.Instruction = AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.LT);
+        Jump(OpCode.JMPIFNOT_L, done);
+        AddInstruction(OpCode.SWAP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        Push(2);
+        AddInstruction(OpCode.PICK);
         AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.SWAP);
+        AddInstruction(OpCode.INC);
+        Jump(OpCode.JMP_L, loop);
+
+        done.Instruction = AddInstruction(OpCode.DROP);
         Jump(OpCode.JMP_L, end);
+
         ordinary.Instruction = AccessSlot(OpCode.LDSFLD, valueSlot);
         end.Instruction = AddInstruction(OpCode.NOP);
         return start;
@@ -262,19 +288,48 @@ internal partial class MethodConvert
     {
         byte valueSlot = _context.GetOrAddCapturedStaticField(parameter);
         JumpTarget ordinary = new();
+        JumpTarget haveRoot = new();
+        JumpTarget loop = new();
+        JumpTarget done = new();
         JumpTarget end = new();
+
         Instruction start = AccessSlot(OpCode.LDLOC, bindingSlot);
         AddInstruction(OpCode.ISNULL);
-        JumpIfTrue(ordinary);
-        AccessSlot(OpCode.LDLOC, bindingSlot);
-        Push(1);
-        AddInstruction(OpCode.PICKITEM);
+        Jump(OpCode.JMPIF_L, ordinary);
+
         AccessSlot(OpCode.LDLOC, bindingSlot);
         Push(0);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.DUP);
+        IsType(StackItemType.Boolean);
+        Jump(OpCode.JMPIFNOT_L, haveRoot);
+        AddInstruction(OpCode.DROP);
+        AccessSlot(OpCode.LDSFLD, valueSlot);
+
+        haveRoot.Instruction = Push(1);
+        loop.Instruction = AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.DEC);
+        AddInstruction(OpCode.LT);
+        Jump(OpCode.JMPIFNOT_L, done);
+        AddInstruction(OpCode.SWAP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        Push(2);
+        AddInstruction(OpCode.PICK);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.SWAP);
+        AddInstruction(OpCode.INC);
+        Jump(OpCode.JMP_L, loop);
+
+        done.Instruction = AccessSlot(OpCode.LDLOC, bindingSlot);
+        AddInstruction(OpCode.SWAP);
         AddInstruction(OpCode.PICKITEM);
         AddInstruction(OpCode.ROT);
         AddInstruction(OpCode.SETITEM);
         Jump(OpCode.JMP_L, end);
+
         ordinary.Instruction = AccessSlot(OpCode.STSFLD, valueSlot);
         end.Instruction = AddInstruction(OpCode.NOP);
         return start;

@@ -62,42 +62,73 @@ internal partial class MethodConvert
 
     private readonly struct RefBinding
     {
-        private RefBinding(RefBindingKind kind, byte localSlot = 0, byte arraySlot = 0, byte indexSlot = 0,
-            byte instanceSlot = 0, int fieldIndex = -1, byte staticFieldIndex = 0, IParameterSymbol? parameter = null)
+        private RefBinding(RefBindingKind kind, ILocalSymbol? localSymbol = null, byte localSlot = 0,
+            byte arraySlot = 0, byte indexSlot = 0, byte instanceSlot = 0, int fieldIndex = -1,
+            IFieldSymbol? staticFieldSymbol = null, byte staticFieldIndex = 0,
+            IParameterSymbol? parameter = null, int[]? fieldPath = null)
         {
             Kind = kind;
+            LocalSymbol = localSymbol;
             LocalSlot = localSlot;
             ArraySlot = arraySlot;
             IndexSlot = indexSlot;
             InstanceSlot = instanceSlot;
             FieldIndex = fieldIndex;
+            StaticFieldSymbol = staticFieldSymbol;
             StaticFieldIndex = staticFieldIndex;
             ParameterSymbol = parameter;
+            FieldPath = fieldPath is { Length: > 0 } ? fieldPath : null;
         }
 
         public RefBindingKind Kind { get; }
+        public ILocalSymbol? LocalSymbol { get; }
         public byte LocalSlot { get; }
         public byte ArraySlot { get; }
         public byte IndexSlot { get; }
         public byte InstanceSlot { get; }
         public int FieldIndex { get; }
+        public IFieldSymbol? StaticFieldSymbol { get; }
         public byte StaticFieldIndex { get; }
         public IParameterSymbol? ParameterSymbol { get; }
+        public int[]? FieldPath { get; }
 
-        public static RefBinding Local(byte slot)
-            => new RefBinding(RefBindingKind.LocalSlot, localSlot: slot);
+        public static RefBinding Local(ILocalSymbol local, byte slot, int[]? fieldPath = null)
+            => new RefBinding(RefBindingKind.LocalSlot, localSymbol: local, localSlot: slot, fieldPath: fieldPath);
 
-        public static RefBinding FromParameter(IParameterSymbol parameter)
-            => new RefBinding(RefBindingKind.Parameter, parameter: parameter);
+        public static RefBinding FromParameter(IParameterSymbol parameter, int[]? fieldPath = null)
+            => new RefBinding(RefBindingKind.Parameter, parameter: parameter, fieldPath: fieldPath);
 
-        public static RefBinding StaticField(byte fieldIndex)
-            => new RefBinding(RefBindingKind.StaticField, staticFieldIndex: fieldIndex);
+        public static RefBinding StaticField(IFieldSymbol? field, byte fieldIndex, int[]? fieldPath = null)
+            => new RefBinding(RefBindingKind.StaticField, staticFieldSymbol: field, staticFieldIndex: fieldIndex, fieldPath: fieldPath);
 
-        public static RefBinding InstanceField(byte instanceSlot, int fieldIndex)
-            => new RefBinding(RefBindingKind.InstanceField, instanceSlot: instanceSlot, fieldIndex: fieldIndex);
+        public static RefBinding InstanceField(byte instanceSlot, int fieldIndex, int[]? fieldPath = null)
+            => new RefBinding(RefBindingKind.InstanceField, instanceSlot: instanceSlot, fieldIndex: fieldIndex, fieldPath: fieldPath);
 
-        public static RefBinding ArrayElement(byte arraySlot, byte indexSlot)
-            => new RefBinding(RefBindingKind.ArrayElement, arraySlot: arraySlot, indexSlot: indexSlot);
+        public static RefBinding ArrayElement(byte arraySlot, byte indexSlot, int[]? fieldPath = null)
+            => new RefBinding(RefBindingKind.ArrayElement, arraySlot: arraySlot, indexSlot: indexSlot, fieldPath: fieldPath);
+
+        public RefBinding WithAppendedFieldPath(int[] extraOffsets)
+        {
+            if (extraOffsets.Length == 0)
+                return this;
+
+            int[] combined = CombineFieldPaths(FieldPath, extraOffsets);
+            return new RefBinding(Kind, LocalSymbol, LocalSlot, ArraySlot, IndexSlot, InstanceSlot,
+                FieldIndex, StaticFieldSymbol, StaticFieldIndex, ParameterSymbol, combined);
+        }
+    }
+
+    private static int[] CombineFieldPaths(int[]? first, int[] second)
+    {
+        if (first is null || first.Length == 0)
+            return second;
+        if (second.Length == 0)
+            return first;
+
+        int[] combined = new int[first.Length + second.Length];
+        Array.Copy(first, 0, combined, 0, first.Length);
+        Array.Copy(second, 0, combined, first.Length, second.Length);
+        return combined;
     }
 
     private enum RefBindingKind
@@ -109,11 +140,41 @@ internal partial class MethodConvert
         ArrayElement
     }
 
-    private Instruction LoadRefBinding(RefBinding binding)
+    private Instruction LoadLocalSlotRoot(ILocalSymbol? local, byte fallbackSlot)
+    {
+        if (local is not null)
+        {
+            if (_byRefCapturedSymbols.Contains(local) && !_lambdaCapturedSymbols.Contains(local) &&
+                _localVariables.TryGetValue(local, out byte frameSlot))
+                return AccessSlot(OpCode.LDLOC, frameSlot);
+
+            if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
+                return AccessSlot(OpCode.LDSFLD, staticFieldIndex);
+        }
+
+        return AccessSlot(OpCode.LDLOC, fallbackSlot);
+    }
+
+    private Instruction StoreLocalSlotRoot(ILocalSymbol? local, byte fallbackSlot)
+    {
+        if (local is not null)
+        {
+            if (_byRefCapturedSymbols.Contains(local) && !_lambdaCapturedSymbols.Contains(local) &&
+                _localVariables.TryGetValue(local, out byte frameSlot))
+                return AccessSlot(OpCode.STLOC, frameSlot);
+
+            if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
+                return AccessSlot(OpCode.STSFLD, staticFieldIndex);
+        }
+
+        return AccessSlot(OpCode.STLOC, fallbackSlot);
+    }
+
+    private Instruction LoadRefBindingRoot(RefBinding binding)
     {
         return binding.Kind switch
         {
-            RefBindingKind.LocalSlot => AccessSlot(OpCode.LDLOC, binding.LocalSlot),
+            RefBindingKind.LocalSlot => LoadLocalSlotRoot(binding.LocalSymbol, binding.LocalSlot),
             RefBindingKind.Parameter => LdArgSlot(binding.ParameterSymbol!),
             RefBindingKind.StaticField => AccessSlot(OpCode.LDSFLD, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => LoadInstanceFieldBinding(binding),
@@ -122,11 +183,38 @@ internal partial class MethodConvert
         };
     }
 
+    private Instruction LoadRefBinding(RefBinding binding)
+    {
+        Instruction instruction = LoadRefBindingRoot(binding);
+        if (binding.FieldPath is { Length: > 0 } path)
+        {
+            foreach (int offset in path)
+            {
+                Push(offset);
+                instruction = AddInstruction(OpCode.PICKITEM);
+            }
+        }
+        return instruction;
+    }
+
     private Instruction StoreRefBinding(RefBinding binding)
     {
+        if (binding.FieldPath is { Length: > 0 } path)
+        {
+            LoadRefBindingRoot(binding);
+            for (int i = 0; i < path.Length - 1; i++)
+            {
+                Push(path[i]);
+                AddInstruction(OpCode.PICKITEM);
+            }
+            Push(path[^1]);
+            AddInstruction(OpCode.ROT);
+            return AddInstruction(OpCode.SETITEM);
+        }
+
         return binding.Kind switch
         {
-            RefBindingKind.LocalSlot => AccessSlot(OpCode.STLOC, binding.LocalSlot),
+            RefBindingKind.LocalSlot => StoreLocalSlotRoot(binding.LocalSymbol, binding.LocalSlot),
             RefBindingKind.Parameter => StArgSlot(binding.ParameterSymbol!),
             RefBindingKind.StaticField => AccessSlot(OpCode.STSFLD, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => StoreInstanceFieldBinding(binding),
@@ -219,15 +307,32 @@ internal partial class MethodConvert
 
     private RefBinding CreateRefBinding(SemanticModel model, ExpressionSyntax expression)
     {
-        return expression switch
+        UnwrapValueTypeFieldPath(model, expression, out ExpressionSyntax rootExpression, out int[] structFieldOffsets);
+
+        RefBinding rootBinding = rootExpression switch
         {
             IdentifierNameSyntax identifier => CreateIdentifierRefBinding(model, identifier),
             MemberAccessExpressionSyntax memberAccess => CreateMemberAccessRefBinding(model, memberAccess),
             ElementAccessExpressionSyntax elementAccess => CreateElementAccessRefBinding(model, elementAccess),
             RefExpressionSyntax nestedRef => CreateRefBinding(model, nestedRef.Expression),
+            ThisExpressionSyntax or BaseExpressionSyntax when structFieldOffsets.Length > 0 =>
+                CreateThisFieldRefBinding(structFieldOffsets),
             _ => throw CompilationException.UnsupportedSyntax(expression,
-                $"Unsupported ref expression node '{expression.GetType().Name}'. Only locals, parameters, fields, and single-dimensional array elements are supported.")
+                $"Unsupported ref expression node '{expression.GetType().Name}'. Only locals, parameters, fields, and array elements are supported.")
         };
+
+        return rootExpression is ThisExpressionSyntax or BaseExpressionSyntax
+            ? rootBinding
+            : rootBinding.WithAppendedFieldPath(structFieldOffsets);
+    }
+
+    private RefBinding CreateThisFieldRefBinding(int[] structFieldOffsets)
+    {
+        byte instanceSlot = AddAnonymousVariable();
+        AddInstruction(OpCode.LDARG0);
+        AccessSlot(OpCode.STLOC, instanceSlot);
+        int[]? rest = structFieldOffsets.Length > 1 ? structFieldOffsets[1..] : null;
+        return RefBinding.InstanceField(instanceSlot, structFieldOffsets[0], rest);
     }
 
     private RefBinding CreateIdentifierRefBinding(SemanticModel model, IdentifierNameSyntax identifier)
@@ -251,13 +356,13 @@ internal partial class MethodConvert
         if (TryGetRefBinding(local, out RefBinding existing))
             return CloneRefBinding(existing);
 
-        if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
-            return RefBinding.StaticField(staticFieldIndex);
+        if (_localVariables.TryGetValue(local, out byte slot))
+            return RefBinding.Local(local, slot);
 
-        if (!_localVariables.TryGetValue(local, out byte slot))
-            throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Local '{local.Name}' is not available in the current scope.");
+        if (_context.TryGetCapturedStaticField(local, out _))
+            return RefBinding.Local(local, 0);
 
-        return RefBinding.Local(slot);
+        throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Local '{local.Name}' is not available in the current scope.");
     }
 
     private RefBinding CreateMemberAccessRefBinding(SemanticModel model, MemberAccessExpressionSyntax memberAccess)
@@ -275,7 +380,7 @@ internal partial class MethodConvert
         if (field.IsStatic)
         {
             byte index = _context.AddStaticField(field);
-            return RefBinding.StaticField(index);
+            return RefBinding.StaticField(field, index);
         }
 
         // Instance fields require the receiver to stay live for the lifetime of the ref binding.
@@ -298,17 +403,10 @@ internal partial class MethodConvert
 
     private RefBinding CreateElementAccessRefBinding(SemanticModel model, ElementAccessExpressionSyntax elementAccess)
     {
-        if (elementAccess.ArgumentList.Arguments.Count != 1)
-            throw CompilationException.UnsupportedSyntax(elementAccess, "Only single-dimensional element access can be bound by ref.");
+        if (!IsAddressableArrayElement(model, elementAccess))
+            throw CompilationException.UnsupportedSyntax(elementAccess, "Only array element access can be bound by ref.");
 
-        byte arraySlot = AddAnonymousVariable();
-        ConvertExpression(model, elementAccess.Expression);
-        AccessSlot(OpCode.STLOC, arraySlot);
-
-        byte indexSlot = AddAnonymousVariable();
-        ConvertExpression(model, elementAccess.ArgumentList.Arguments[0].Expression);
-        AccessSlot(OpCode.STLOC, indexSlot);
-
+        EmitByRefArrayElementCapture(model, elementAccess, out byte arraySlot, out byte indexSlot, probeElement: false);
         return RefBinding.ArrayElement(arraySlot, indexSlot);
     }
 
@@ -316,9 +414,9 @@ internal partial class MethodConvert
     {
         return binding.Kind switch
         {
-            RefBindingKind.LocalSlot => RefBinding.Local(binding.LocalSlot),
-            RefBindingKind.Parameter => RefBinding.FromParameter(binding.ParameterSymbol!),
-            RefBindingKind.StaticField => RefBinding.StaticField(binding.StaticFieldIndex),
+            RefBindingKind.LocalSlot => RefBinding.Local(binding.LocalSymbol!, binding.LocalSlot, binding.FieldPath),
+            RefBindingKind.Parameter => RefBinding.FromParameter(binding.ParameterSymbol!, binding.FieldPath),
+            RefBindingKind.StaticField => RefBinding.StaticField(binding.StaticFieldSymbol, binding.StaticFieldIndex, binding.FieldPath),
             RefBindingKind.InstanceField => CloneInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => CloneArrayElementBinding(binding),
             _ => throw new CompilationException(Symbol, DiagnosticId.SyntaxNotSupported, $"Unsupported ref binding kind '{binding.Kind}' for cloning.")
@@ -330,7 +428,7 @@ internal partial class MethodConvert
         byte instanceSlot = AddAnonymousVariable();
         AccessSlot(OpCode.LDLOC, binding.InstanceSlot);
         AccessSlot(OpCode.STLOC, instanceSlot);
-        return RefBinding.InstanceField(instanceSlot, binding.FieldIndex);
+        return RefBinding.InstanceField(instanceSlot, binding.FieldIndex, binding.FieldPath);
     }
 
     private RefBinding CloneArrayElementBinding(RefBinding binding)
@@ -341,6 +439,6 @@ internal partial class MethodConvert
         AccessSlot(OpCode.STLOC, arraySlot);
         AccessSlot(OpCode.LDLOC, binding.IndexSlot);
         AccessSlot(OpCode.STLOC, indexSlot);
-        return RefBinding.ArrayElement(arraySlot, indexSlot);
+        return RefBinding.ArrayElement(arraySlot, indexSlot, binding.FieldPath);
     }
 }
