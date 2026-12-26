@@ -48,5 +48,6 @@ namespace Neo.Compiler
         public const string BigIntegerCreation = "NC4008";
         public const string FileOperationFailed = "NC4001";
         public const string UnexpectedCompilerError = "NC5001";
+        public const string IrVerificationFailed = "NC5002";
     }
 }

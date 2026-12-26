@@ -35,6 +35,10 @@ public class DebugAndTestBase<T> : TestBaseWithGasTracking<T>
         TestSingleContractBasicBlockStartEnd(context!);
     }
 
+    public DebugAndTestBase() { }
+
+    protected DebugAndTestBase(NefFile nef, ContractManifest manifest) : base(nef, manifest) { }
+
     public static void TestSingleContractBasicBlockStartEnd(CompilationContext result)
     {
         TestSingleContractBasicBlockStartEnd(result.CreateExecutable(), result.CreateManifest(), result.CreateDebugInformation());

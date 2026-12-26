@@ -52,13 +52,17 @@ public class UnitTest_DynamicCharStringConstructor
         """;
 
     [TestMethod]
-    [DataRow(CompilationOptions.OptimizationType.None)]
-    [DataRow(CompilationOptions.OptimizationType.Basic)]
-    [DataRow(CompilationOptions.OptimizationType.All)]
-    public void DynamicCharConstructorEncodesUtf8(CompilationOptions.OptimizationType optimization)
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void DynamicCharConstructorEncodesUtf8(CompilationOptions.OptimizationType optimization, bool useNeoIr)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
+        options.UseNeoIr = useNeoIr;
         var context = TestHelper.CompileSingleContract(Source, options);
         Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
 
@@ -99,13 +103,13 @@ public class UnitTest_DynamicCharStringConstructor
             contract.ToString('A');
             Assert.AreEqual(271_203, engine.FeeConsumed.Value, "ascii");
             contract.ToString('\u0080');
-            Assert.AreEqual(272_183, engine.FeeConsumed.Value, "2 bytes");
+            Assert.AreEqual(useNeoIr ? 272_151 : 272_183, engine.FeeConsumed.Value, "2 bytes");
             contract.ToString('\u0800');
-            Assert.AreEqual(273_326, engine.FeeConsumed.Value, "3 bytes");
+            Assert.AreEqual(useNeoIr ? 273_294 : 273_326, engine.FeeConsumed.Value, "3 bytes");
             contract.ToString('\0');
-            Assert.AreEqual(271_261, engine.FeeConsumed.Value, "NUL");
+            Assert.AreEqual(useNeoIr ? 271_230 : 271_261, engine.FeeConsumed.Value, "NUL");
             contract.ToString('\ud800');
-            Assert.AreEqual(271_611, engine.FeeConsumed.Value, "surrogate");
+            Assert.AreEqual(useNeoIr ? 271_579 : 271_611, engine.FeeConsumed.Value, "surrogate");
         }
     }
 

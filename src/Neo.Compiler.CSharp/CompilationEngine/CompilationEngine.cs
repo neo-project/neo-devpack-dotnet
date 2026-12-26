@@ -81,6 +81,20 @@ namespace Neo.Compiler
             return lazy.Value;
         }
 
+        internal CompilationEngine CreateSiblingEngine(CompilationOptions siblingOptions)
+        {
+            return new CompilationEngine(siblingOptions)
+            {
+                Compilation = Compilation,
+                FrameworkReference = FrameworkReference,
+                AnalyzerDiagnostics = AnalyzerDiagnostics,
+                ProjectPath = ProjectPath,
+                ProjectVersion = ProjectVersion,
+                ProjectVersionPrefix = ProjectVersionPrefix,
+                ProjectVersionSuffix = ProjectVersionSuffix,
+            };
+        }
+
         /// <summary>
         /// Gets the version that was extracted from the project
         /// </summary>

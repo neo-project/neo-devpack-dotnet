@@ -11,6 +11,7 @@
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler;
+using Neo.Compiler.ControlFlow;
 using Neo.Optimizer;
 using Neo.SmartContract.Testing;
 using Neo.VM;
@@ -61,8 +62,7 @@ public class UnitTest_FoldConstantConditionalJump
     {
         var ctx = TestHelper.CompileSingleContract(Source);
         Assert.IsTrue(ctx.Success, string.Join("\n", ctx.Diagnostics));
-        var (nef, manifest, _) = Neo.Optimizer.Optimizer.Optimize(
-            ctx.CreateExecutable(), ctx.CreateManifest(), null, CompilationOptions.OptimizationType.All);
+        var (nef, manifest, _) = ctx.CreateResults();
 
         Script optimizedScript = nef.Script;
         List<string> ops = optimizedScript.EnumerateInstructions().Select(kv => kv.instruction.OpCode.ToString()).ToList();
@@ -73,8 +73,7 @@ public class UnitTest_FoldConstantConditionalJump
             Assert.IsFalse(isConstantPush && isConditionalJump,
                 $"constant push followed by conditional jump was not folded at index {i}: {ops[i]} {ops[i + 1]}");
         }
-        // while (true) folds to nothing at the loop head and do..while (true) folds to a
-        // backward JMP, so both loop forms keep executing correctly.
+        // The constant loop condition disappears, but the do..while back-edge must survive.
         CollectionAssert.DoesNotContain(ops, "PUSHT");
         int doWhileStart = manifest.Abi.Methods.Single(m => m.Name == "doWhileTrue").Offset;
         int doWhileEnd = manifest.Abi.Methods
@@ -82,12 +81,15 @@ public class UnitTest_FoldConstantConditionalJump
             .Select(m => m.Offset)
             .DefaultIfEmpty(optimizedScript.Length)
             .Min();
-        bool HasBackwardJump((int address, Neo.VM.Instruction instruction) item) => item.instruction.OpCode switch
+        bool HasBackwardJump((int address, Neo.VM.Instruction instruction) item)
         {
-            OpCode.JMP or OpCode.JMP_L or OpCode.JMPIF or OpCode.JMPIF_L or OpCode.JMPIFNOT or OpCode.JMPIFNOT_L
-                => Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(item.address, item.instruction) < item.address,
-            _ => false
-        };
+            // NeoIR can fuse the comparison and the back-edge into one branch.
+            var op = item.instruction.OpCode;
+            return (OpCodeTypes.unconditionalJump.Contains(op) ||
+                    OpCodeTypes.conditionalJump.Contains(op) ||
+                    OpCodeTypes.conditionalJump_L.Contains(op)) &&
+                Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(item.address, item.instruction) < item.address;
+        }
         Assert.IsTrue(optimizedScript.EnumerateInstructions()
             .Where(item => item.address >= doWhileStart && item.address < doWhileEnd)
             .Any(HasBackwardJump));

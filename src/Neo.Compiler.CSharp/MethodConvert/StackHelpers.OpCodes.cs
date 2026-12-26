@@ -162,18 +162,19 @@ partial class MethodConvert
     /// Removes the specified number of items from the top of the evaluation stack.
     /// </summary>
     /// <param name="count">The number of items to remove from the stack. Default is 1.</param>
-    /// <returns>The last DROP instruction that was added.</returns>
+    /// <returns>The first DROP instruction that was added.</returns>
     /// <remarks>
     /// Algorithm: For count > 1, emits multiple DROP instructions.
     /// Stack effect: [item1, item2, ..., itemN] → [] (removes N items)
     /// </remarks>
     private Instruction Drop(int count = 1)
     {
-        for (var i = 0; i < count - 1; i++)
+        Instruction first = AddInstruction(OpCode.DROP);
+        for (var i = 1; i < count; i++)
         {
             AddInstruction(OpCode.DROP);
         }
-        return AddInstruction(OpCode.DROP);
+        return first;
     }
 
     /// <summary>
