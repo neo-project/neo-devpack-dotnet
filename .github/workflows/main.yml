@@ -377,6 +377,9 @@ jobs:
   Release:
     if: github.event_name != 'merge_group' && (github.ref == 'refs/heads/master-n4' || github.ref == 'refs/heads/master-n3')
     needs: [Test, PublishPackage]
+    concurrency:
+      group: ${{ github.workflow }}-release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
