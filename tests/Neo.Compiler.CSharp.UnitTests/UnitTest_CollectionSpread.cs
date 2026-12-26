@@ -61,6 +61,22 @@ public class UnitTest_CollectionSpread
                 public static implicit operator byte(MyNullableByte? x) => x is null ? (byte)42 : (byte)(x.V + 1);
             }
 
+            public struct TracingInt
+            {
+                public int V;
+                public static implicit operator int(TracingInt x)
+                {
+                    _trace = _trace * 10 + x.V;
+                    return x.V + 10;
+                }
+            }
+
+            public struct SpanLen
+            {
+                public int Length;
+                public static implicit operator SpanLen(ReadOnlySpan<byte> s) => new SpanLen { Length = s.Length };
+            }
+
             public struct TracingByte
             {
                 public byte V;
@@ -601,6 +617,67 @@ public class UnitTest_CollectionSpread
                     (byte)emptySpanCopy.Length
                 ];
             }
+
+            [DisplayName("tupleImplicitConversionSpread")]
+            public static int[] TupleImplicitConversionSpread()
+            {
+                _trace = 0;
+                (TracingInt, int)[] a = [(new TracingInt { V = 1 }, 3)];
+                (int, int)[] b = [..a];
+                int basicSum = b[0].Item1 + b[0].Item2;
+                int basicTrace = _trace;
+
+                _trace = 0;
+                ((TracingInt, int), TracingInt)[] nestedSrc = [((new TracingInt { V = 2 }, 5), new TracingInt { V = 4 })];
+                ((int, int), int)[] nestedDst = [..nestedSrc];
+                int nestedSum = nestedDst[0].Item1.Item1 + nestedDst[0].Item1.Item2 + nestedDst[0].Item2;
+                int nestedTrace = _trace;
+
+                _trace = 0;
+                (TracingInt, int)?[] nullableSrc = [(new TracingInt { V = 3 }, 7), null];
+                (int, int)?[] nullableDst = [..nullableSrc];
+                int nullableSum = nullableDst[0]!.Value.Item1 + nullableDst[0]!.Value.Item2;
+                int nullableNullFlag = nullableDst[1] is null ? 1 : 0;
+                int nullableTrace = _trace;
+
+                (MyInt, int)[] nonNullToNullableSrc = [(new MyInt { V = 6 }, 2)];
+                (int, int)?[] nonNullToNullableDst = [..nonNullToNullableSrc];
+                int nonNullToNullableSum = nonNullToNullableDst[0]!.Value.Item1 + nonNullToNullableDst[0]!.Value.Item2;
+
+                (MyInt?, int)[] liftedFieldSrc = [(new MyInt { V = 5 }, 1), (null, 8)];
+                (int?, int)[] liftedFieldDst = [..liftedFieldSrc];
+                int liftedFieldSum = liftedFieldDst[0].Item1!.Value + liftedFieldDst[0].Item2 + liftedFieldDst[1].Item2;
+                int liftedFieldNullFlag = liftedFieldDst[1].Item1 is null ? 1 : 0;
+
+                (MyInt, Point)[] structFieldSrc = [(new MyInt { V = 2 }, new Point { X = 9, Y = 1 })];
+                (int, Point)[] structFieldDst = [..structFieldSrc];
+                structFieldDst[0].Item2.X = 77;
+                int structIsolation = structFieldSrc[0].Item2.X * 100 + structFieldDst[0].Item1;
+
+                (int, int)[] wideningSrc = [(4, 5)];
+                (long, long)[] wideningDst = [..wideningSrc];
+                long wideningSum = wideningDst[0].Item1 + wideningDst[0].Item2;
+
+                byte[][] spanPreSrc = [null!, [1, 2, 3]];
+                SpanLen[] spanPreDst = [..spanPreSrc];
+
+                return [
+                    basicSum,
+                    basicTrace,
+                    nestedSum,
+                    nestedTrace,
+                    nullableSum,
+                    nullableNullFlag,
+                    nullableTrace,
+                    nonNullToNullableSum,
+                    liftedFieldSum,
+                    liftedFieldNullFlag,
+                    structIsolation,
+                    (int)wideningSum,
+                    spanPreDst[0].Length,
+                    spanPreDst[1].Length
+                ];
+            }
         }
         """;
 
@@ -714,6 +791,11 @@ public class UnitTest_CollectionSpread
         CollectionAssert.AreEqual(
             new byte[] { 1, 1, 42, 77, (byte)'a', (byte)'b', (byte)'z', 0, 0 },
             contract.SpanToArrayIsolation());
+
+        // Tuple element-wise implicit conversions (basic, nested, nullable, lifted field, struct isolation, widening, span pre-conversion)
+        CollectionAssert.AreEqual(
+            new BigInteger[] { 14, 1, 31, 24, 20, 1, 3, 18, 24, 1, 912, 9, 0, 3 },
+            contract.TupleImplicitConversionSpread()!.Cast<BigInteger>().ToArray());
     }
 
     [TestMethod]
@@ -871,6 +953,42 @@ public class UnitTest_CollectionSpread
             string.Join(Environment.NewLine, conversionContext.Diagnostics.Select(p => p.ToString())),
             "Collection spread element conversion");
 
+        const string unsupportedTupleElementConversionSource = """
+            using Neo.SmartContract.Framework;
+
+            public class BadTupleConversionContract : SmartContract
+            {
+                public static (UInt160, int)[] SpreadTupleWithExternalConversion((string, int)[] values) => [.. values];
+            }
+            """;
+
+        var tupleConversionContext = TestHelper.CompileSingleContract(unsupportedTupleElementConversionSource);
+        Assert.IsFalse(tupleConversionContext.Success);
+        Assert.IsTrue(tupleConversionContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
+        StringAssert.Contains(
+            string.Join(Environment.NewLine, tupleConversionContext.Diagnostics.Select(p => p.ToString())),
+            "Collection spread element conversion");
+
+        const string unsupportedStringSpanPreConversionSource = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class BadStringSpanPreConversionContract : SmartContract
+            {
+                public struct CharSpanLen
+                {
+                    public int Len;
+                    public static implicit operator CharSpanLen(ReadOnlySpan<char> s) => new CharSpanLen { Len = s.Length };
+                }
+
+                public static CharSpanLen[] SpreadStrings(string[] values) => [.. values];
+            }
+            """;
+
+        var stringSpanPreContext = TestHelper.CompileSingleContract(unsupportedStringSpanPreConversionSource);
+        Assert.IsFalse(stringSpanPreContext.Success);
+        Assert.IsTrue(stringSpanPreContext.Diagnostics.Any(p => p.Id == DiagnosticId.SyntaxNotSupported));
+
         const string builtInBigIntegerConversionSource = """
             using Neo.SmartContract.Framework;
             using System.Numerics;
@@ -1000,5 +1118,8 @@ public class UnitTest_CollectionSpread
 
         [DisplayName("spanToArrayIsolation")]
         public abstract byte[]? SpanToArrayIsolation();
+
+        [DisplayName("tupleImplicitConversionSpread")]
+        public abstract IList<object>? TupleImplicitConversionSpread();
     }
 }
