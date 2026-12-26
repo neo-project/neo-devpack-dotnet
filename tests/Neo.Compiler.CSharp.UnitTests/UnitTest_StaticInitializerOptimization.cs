@@ -2212,6 +2212,640 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(113), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnusedLambdaDoesNotTriggerStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Sample : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    System.Func<int> unused = () => Helper.Ping();
+                    System.Func<int> used = () => 1;
+                    _ = used();
+                    return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(BigInteger.Zero, contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnusedMethodGroupDoesNotTriggerStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                public static int Ping() => 42;
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Sample : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    System.Func<int> unused = Helper.Ping;
+                    return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(BigInteger.Zero, contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnreachableSwitchExpressionArmsDoNotTriggerStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string[] arms =
+        [
+            "int n = 1 switch { 1 when false => Helper.Ping(), _ => 0 };",
+            "int n = 1 switch { 2 or 3 => Helper.Ping(), _ => 0 };",
+            "int n = 1 switch { > 1 => Helper.Ping(), _ => 0 };",
+        ];
+
+        foreach (string armStmt in arms)
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = optimization;
+            var context = TestHelper.CompileSingleContract($$"""
+                using Neo.SmartContract.Framework;
+                using Neo.SmartContract.Framework.Services;
+                using System.Numerics;
+
+                public static class Helper
+                {
+                    private static readonly int Boot = Mark();
+                    public static int Ping() => 42;
+
+                    private static int Mark()
+                    {
+                        Storage.Put(Storage.CurrentContext, "flag", 99);
+                        return 99;
+                    }
+                }
+
+                public class Sample : SmartContract
+                {
+                    public static BigInteger Get()
+                    {
+                        {{armStmt}}
+                        _ = n;
+                        return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                    }
+                }
+                """, options);
+            Assert.IsTrue(context.Success, $"{optimization} ({armStmt}): {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+            var (nef, manifest, _) = context.CreateResults();
+            var engine = new TestEngine(true);
+            var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+            Assert.AreEqual(BigInteger.Zero, contract.Get(), $"{optimization}: {armStmt}");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void UnconditionalBreakSkipsForIncrementAndDoConditionStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string[] loops =
+        [
+            "for (int i = 0; i < 10; i += Helper.Ping()) { break; }",
+            "do { break; } while (Helper.Ping() > 0);",
+        ];
+
+        foreach (string loopStmt in loops)
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.Optimize = optimization;
+            var context = TestHelper.CompileSingleContract($$"""
+                using Neo.SmartContract.Framework;
+                using Neo.SmartContract.Framework.Services;
+                using System.Numerics;
+
+                public static class Helper
+                {
+                    private static readonly int Boot = Mark();
+                    public static int Ping() => 42;
+
+                    private static int Mark()
+                    {
+                        Storage.Put(Storage.CurrentContext, "flag", 99);
+                        return 99;
+                    }
+                }
+
+                public class Sample : SmartContract
+                {
+                    public static BigInteger Get()
+                    {
+                        {{loopStmt}}
+                        return (BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                    }
+                }
+                """, options);
+            Assert.IsTrue(context.Success, $"{optimization} ({loopStmt}): {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+            var (nef, manifest, _) = context.CreateResults();
+            var engine = new TestEngine(true);
+            var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+            Assert.AreEqual(BigInteger.Zero, contract.Get(), $"{optimization}: {loopStmt}");
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void InvokedDelegatesTriggerStaticInitializersWhileUnusedDelegatesDoNot(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public static class DelegateLog
+            {
+                public static int Mark(string key, int value)
+                {
+                    Storage.Put(Storage.CurrentContext, key, value);
+                    return value;
+                }
+            }
+
+            public static class DeadLambda { private static readonly int B = DelegateLog.Mark("dl1", 1); public static int Ping() => 1; }
+            public static class DeadMethodGroup { private static readonly int B = DelegateLog.Mark("dl2", 1); public static int Ping() => 1; }
+            public static class DeadIgnoredArg { private static readonly int B = DelegateLog.Mark("dl3", 1); public static int Ping() => 1; }
+            public static class DeadLocalFunc { private static readonly int B = DelegateLog.Mark("dl4", 1); public static int Ping() => 1; }
+            public static class DeadWrappedNew { private static readonly int B = DelegateLog.Mark("dl5", 1); public static int Ping() => 1; }
+            public static class DeadCast { private static readonly int B = DelegateLog.Mark("dl6", 1); public static int Ping() => 1; }
+            public static class DeadEventAction { private static readonly int B = DelegateLog.Mark("dl7", 1); public static void Ping() { } }
+
+            public static class LiveLambda { private static readonly int B = DelegateLog.Mark("ll1", 2); public static int Ping() => 1; }
+            public static class LiveMethodGroup { private static readonly int B = DelegateLog.Mark("ll2", 3); public static int Ping() => 1; }
+            public static class LiveInvokeMethod { private static readonly int B = DelegateLog.Mark("ll3", 4); public static int Ping() => 1; }
+            public static class LiveCondInvoke { private static readonly int B = DelegateLog.Mark("ll4", 5); public static int Ping() => 1; }
+            public static class LiveArgLambda { private static readonly int B = DelegateLog.Mark("ll5", 6); public static int Ping() => 1; }
+            public static class LiveArgMethod { private static readonly int B = DelegateLog.Mark("ll6", 7); public static int Ping() => 1; }
+            public static class LiveReturned { private static readonly int B = DelegateLog.Mark("ll7", 8); public static int Ping() => 1; }
+            public static class LiveFieldDelegate { private static readonly int B = DelegateLog.Mark("ll8", 9); public static int Ping() => 1; }
+            public static class LiveAlias { private static readonly int B = DelegateLog.Mark("ll9", 10); public static int Ping() => 1; }
+            public static class LiveDirectCast { private static readonly int B = DelegateLog.Mark("ll10", 11); public static int Ping() => 1; }
+            public static class LiveStaticInit { public static readonly int Seed = DelegateLog.Mark("ll11", 12); public static int Ping() => Seed; }
+            public static class LiveOutParam { private static readonly int B = DelegateLog.Mark("ll12", 13); public static int Ping() => 1; }
+            public static class LiveRefParam { private static readonly int B = DelegateLog.Mark("ll13", 14); public static int Ping() => 1; }
+            public static class LiveReassign { private static readonly int B = DelegateLog.Mark("ll14", 15); public static int Ping() => 1; }
+            public static class LiveInvokeWrap { private static readonly int B = DelegateLog.Mark("ll15", 16); public static int Ping() => 1; }
+            public static class LiveGeneric<T> { private static readonly int B = DelegateLog.Mark("ll16", 17); public static int Ping() => 1; }
+
+            public class Sample : SmartContract
+            {
+                public static event Action OnPing = null!;
+
+                private static readonly Func<int> s_initFn = LiveStaticInit.Ping;
+                private static readonly int s_initResult = s_initFn();
+                private static readonly Func<int> s_fieldFn = LiveFieldDelegate.Ping;
+
+                private static int Ignore(Action<int> unused) => 0;
+                private static int Run(Func<int> cb) => cb();
+                private static Func<int> MakeReturned() => () => LiveReturned.Ping();
+                private static void ProvideOut(out Func<int> fn) => fn = LiveOutParam.Ping;
+                private static void SwapRef(ref Func<int> fn) => fn = LiveRefParam.Ping;
+                private static int RunGeneric<T>()
+                {
+                    Func<int> g = () => LiveGeneric<T>.Ping();
+                    return g();
+                }
+
+                public static BigInteger Get()
+                {
+                    // Unused delegates must not trigger static initializers.
+                    Func<int> unusedLambda = () => DeadLambda.Ping();
+                    Func<int> unusedMethod = DeadMethodGroup.Ping;
+                    Func<int> unusedNew = new Func<int>(DeadWrappedNew.Ping);
+                    Func<int> unusedCast = (Func<int>)DeadCast.Ping;
+                    static int LocalDead() => DeadLocalFunc.Ping();
+                    Func<int> unusedLocal = LocalDead;
+                    Action unusedAction = DeadEventAction.Ping;
+                    _ = Ignore(x => _ = DeadIgnoredArg.Ping());
+                    OnPing();
+
+                    // Invoked delegates must trigger static initializers.
+                    int acc = s_initResult;
+                    Func<int> liveLambda = (() => LiveLambda.Ping());
+                    acc += liveLambda();
+
+                    Func<int> liveMethod = LiveMethodGroup.Ping;
+                    acc += liveMethod();
+
+                    Func<int> liveInvoke = LiveInvokeMethod.Ping;
+                    acc += liveInvoke.Invoke();
+
+                    Func<int>? liveCond = LiveCondInvoke.Ping;
+                    acc += liveCond?.Invoke() ?? 0;
+                    acc += liveCond!() - 1;
+
+                    acc += Run(() => LiveArgLambda.Ping());
+                    acc += Run(LiveArgMethod.Ping);
+                    acc += MakeReturned()();
+                    acc += s_fieldFn();
+
+                    Func<int> aliasSrc = LiveAlias.Ping;
+                    Func<int> aliasDst = aliasSrc;
+                    acc += aliasDst();
+
+                    acc += ((Func<int>)LiveDirectCast.Ping)();
+
+                    ProvideOut(out Func<int> outFn);
+                    acc += outFn();
+
+                    Func<int> refFn = () => 0;
+                    SwapRef(ref refFn);
+                    acc += refFn();
+
+                    Func<int>? reassigned = null;
+                    reassigned ??= () => LiveReassign.Ping();
+                    reassigned = () => LiveReassign.Ping();
+                    acc += reassigned();
+
+                    Func<int>[] delegateArray = [() => LiveInvokeWrap.Ping()];
+                    acc += delegateArray[0]();
+
+                    acc += RunGeneric<int>();
+                    acc += RunGeneric<string>() - 1;
+                    acc += RunGeneric<int>() - 1;
+
+                    BigInteger dead =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "dl1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dl2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dl3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dl4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dl5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dl6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dl7");
+
+                    BigInteger live =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "ll1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll7")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll8")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll9")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll10")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll11")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll12")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll13")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll14")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll15")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ll16");
+
+                    // dead == 0; acc = 12 + 15*1 = 27; live = 2+3+...+17 = 152 -> 179
+                    return dead * 10000 + acc + live;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(179), contract.Get());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void SwitchPatternsGuardsAndLoopContinuationReachabilityWorkAccurately(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class FlowLog
+            {
+                public static int Mark(string key, int value)
+                {
+                    Storage.Put(Storage.CurrentContext, key, value);
+                    return value;
+                }
+            }
+
+            public static class DeadWhenFalse { private static readonly int B = FlowLog.Mark("ds1", 1); public static int Ping() => 1; }
+            public static class DeadOrPattern { private static readonly int B = FlowLog.Mark("ds2", 1); public static int Ping() => 1; }
+            public static class DeadRelGt { private static readonly int B = FlowLog.Mark("ds3", 1); public static int Ping() => 1; }
+            public static class DeadRelGe { private static readonly int B = FlowLog.Mark("ds4", 1); public static int Ping() => 1; }
+            public static class DeadRelLt { private static readonly int B = FlowLog.Mark("ds5", 1); public static int Ping() => 1; }
+            public static class DeadRelLe { private static readonly int B = FlowLog.Mark("ds6", 1); public static int Ping() => 1; }
+            public static class DeadNotPattern { private static readonly int B = FlowLog.Mark("ds7", 1); public static int Ping() => 1; }
+            public static class DeadAndPattern { private static readonly int B = FlowLog.Mark("ds8", 1); public static int Ping() => 1; }
+            public static class DeadAfterTrueGuard { private static readonly int B = FlowLog.Mark("ds9", 1); public static int Ping() => 1; }
+            public static class DeadGuardOnMiss { private static readonly int B = FlowLog.Mark("ds10", 1); public static bool Check() => true; }
+            public static class DeadGuardAndFalseBody { private static readonly int B = FlowLog.Mark("ds11", 1); public static int Ping() => 1; }
+            public static class DeadNullRel { private static readonly int B = FlowLog.Mark("ds12", 1); public static int Ping() => 1; }
+            public static class DeadCharRel { private static readonly int B = FlowLog.Mark("ds13", 1); public static int Ping() => 1; }
+            public static class DeadRuntimeWhenFalse { private static readonly int B = FlowLog.Mark("ds14", 1); public static int Ping() => 1; }
+            public static class DeadSwitchStmtArm { private static readonly int B = FlowLog.Mark("ds15", 1); public static int Ping() => 1; }
+            public static class DeadForBreak { private static readonly int B = FlowLog.Mark("ds16", 1); public static int Ping() => 1; }
+            public static class DeadForNestedContinue { private static readonly int B = FlowLog.Mark("ds17", 1); public static int Ping() => 1; }
+            public static class DeadForDeadContinue { private static readonly int B = FlowLog.Mark("ds18", 1); public static int Ping() => 1; }
+            public static class DeadDoBreak { private static readonly int B = FlowLog.Mark("ds19", 1); public static int Ping() => 1; }
+            public static class DeadDoNestedContinue { private static readonly int B = FlowLog.Mark("ds20", 1); public static int Ping() => 1; }
+
+            public static class LiveGuardBeforeFalse { private static readonly int B = FlowLog.Mark("ls1", 2); public static bool Check() => true; }
+            public static class LiveRuntimeGuard { private static readonly int B = FlowLog.Mark("ls2", 3); public static bool Check() => Runtime.Time >= 0; }
+            public static class LiveMatchOr { private static readonly int B = FlowLog.Mark("ls3", 4); public static int Ping() => 1; }
+            public static class LiveMatchAnd { private static readonly int B = FlowLog.Mark("ls4", 5); public static int Ping() => 1; }
+            public static class LiveMatchVar { private static readonly int B = FlowLog.Mark("ls5", 6); public static int Ping() => 1; }
+            public static class LiveSwitchStmtMatch { private static readonly int B = FlowLog.Mark("ls6", 7); public static int Ping() => 1; }
+            public static class LiveForContinue { private static readonly int B = FlowLog.Mark("ls7", 8); public static int Ping() => 1; }
+            public static class LiveDoContinue { private static readonly int B = FlowLog.Mark("ls8", 9); public static int Ping() => 1; }
+            public static class LiveForFallthrough { private static readonly int B = FlowLog.Mark("ls9", 10); public static int Ping() => 1; }
+            public static class LiveDoFallthrough { private static readonly int B = FlowLog.Mark("ls10", 11); public static int Ping() => 1; }
+
+            public class Sample : SmartContract
+            {
+                public static BigInteger Get()
+                {
+                    bool runtimeFlag = Runtime.Time >= 0;
+                    int runtimeInt = runtimeFlag ? 1 : 2;
+                    int acc = 0;
+
+                    // Switch expression constant pattern & guard pruning
+                    acc += 1 switch
+                    {
+                        1 when false => DeadWhenFalse.Ping(),
+                        2 or 3 => DeadOrPattern.Ping(),
+                        > 1 => DeadRelGt.Ping(),
+                        < 1 => DeadRelLt.Ping(),
+                        1 when LiveGuardBeforeFalse.Check() && false => DeadGuardAndFalseBody.Ping(),
+                        1 when LiveRuntimeGuard.Check() => LiveMatchOr.Ping(),
+                        _ => 0
+                    };
+                    acc += 1 switch
+                    {
+                        (2 or 3) => DeadOrPattern.Ping(),
+                        >= 2 => DeadRelGe.Ping(),
+                        <= 0 => DeadRelLe.Ping(),
+                        _ => 0
+                    };
+                    acc += 1 switch
+                    {
+                        not 1 => DeadNotPattern.Ping(),
+                        _ => 0
+                    };
+                    acc += 1 switch
+                    {
+                        > 1 and < 5 => DeadAndPattern.Ping(),
+                        >= 0 and < 1 => DeadAndPattern.Ping(),
+                        _ => 0
+                    };
+                    acc += 1 switch
+                    {
+                        2 when DeadGuardOnMiss.Check() => DeadWhenFalse.Ping(),
+                        _ => 0
+                    };
+                    acc += 1 switch
+                    {
+                        1 when runtimeFlag || true => 1,
+                        _ => DeadAfterTrueGuard.Ping()
+                    };
+                    acc += 1 switch
+                    {
+                        1 or 2 => 1,
+                        _ => DeadAfterTrueGuard.Ping()
+                    };
+                    acc += 1 switch
+                    {
+                        2 or 1 => 0,
+                        _ => DeadAfterTrueGuard.Ping()
+                    };
+                    acc += 1 switch
+                    {
+                        > 0 and < 5 => LiveMatchAnd.Ping(),
+                        _ => DeadAfterTrueGuard.Ping()
+                    };
+                    acc += 1 switch
+                    {
+                        int v => LiveMatchVar.Ping() + v - 1
+                    };
+                    acc += ((string?)null) switch
+                    {
+                        not null => DeadNullRel.Ping(),
+                        _ => 0
+                    };
+                    acc += 'a' switch
+                    {
+                        > 'b' => DeadCharRel.Ping(),
+                        _ => 0
+                    };
+                    acc += runtimeInt switch
+                    {
+                        1 when false => DeadRuntimeWhenFalse.Ping(),
+                        _ => 0
+                    };
+
+                    // Switch statement constant pattern & guard pruning
+                    switch (1)
+                    {
+                        case 1 when false:
+                            acc += DeadSwitchStmtArm.Ping();
+                            break;
+                        case 2 or 3:
+                            acc += DeadSwitchStmtArm.Ping();
+                            break;
+                        case > 1:
+                            acc += DeadSwitchStmtArm.Ping();
+                            break;
+                        case 1 when true:
+                            acc += LiveSwitchStmtMatch.Ping();
+                            break;
+                        default:
+                            acc += DeadSwitchStmtArm.Ping();
+                            break;
+                    }
+                    switch (runtimeInt)
+                    {
+                        case 1 when false:
+                            acc += DeadSwitchStmtArm.Ping();
+                            break;
+                        case int n when n > 0:
+                            acc += 1;
+                            break;
+                    }
+
+                    // Loop continuation reachability (negative)
+                    for (int i = 0; i < 10; i += DeadForBreak.Ping())
+                    {
+                        break;
+                    }
+                    for (int i = 0; i < 10; i += DeadForNestedContinue.Ping())
+                    {
+                        for (int j = 0; j < 2; j++)
+                        {
+                            continue;
+                        }
+                        break;
+                    }
+                    for (int i = 0; i < 10; i += DeadForDeadContinue.Ping())
+                    {
+                        if (false)
+                            continue;
+                        break;
+                    }
+                    do
+                    {
+                        break;
+                    }
+                    while (DeadDoBreak.Ping() > 0);
+                    do
+                    {
+                        for (int j = 0; j < 2; j++)
+                        {
+                            continue;
+                        }
+                        break;
+                    }
+                    while (DeadDoNestedContinue.Ping() > 0);
+
+                    // Loop continuation reachability (positive: continue and fallthrough)
+                    for (int i = 0; i < 1; i += LiveForContinue.Ping())
+                    {
+                        if (runtimeFlag)
+                            continue;
+                        break;
+                    }
+                    int doStep = 0;
+                    do
+                    {
+                        if (doStep++ == 0)
+                            continue;
+                        break;
+                    }
+                    while (LiveDoContinue.Ping() < 0);
+
+                    for (int i = 0; i < 1; i += LiveForFallthrough.Ping())
+                    {
+                        if (!runtimeFlag)
+                            break;
+                    }
+                    do
+                    {
+                        acc += 1;
+                    }
+                    while (LiveDoFallthrough.Ping() < 0);
+
+                    BigInteger dead =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "ds1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds7")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds8")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds9")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds10")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds11")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds12")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds13")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds14")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds15")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds16")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds17")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds18")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds19")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ds20");
+
+                    BigInteger live =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "ls1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls7")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls8")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls9")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "ls10");
+
+                    // dead == 0; acc = 1+1+1+1+1+1+1+1 = 8; live = 2+3+4+5+6+7+8+9+10+11 = 65 -> 73
+                    return dead * 10000 + acc + live;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(73), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
