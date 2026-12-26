@@ -13,12 +13,12 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_DefaultNullable"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""testDefaultLiteral"",""parameters"":[],""returntype"":""Boolean"",""offset"":0,""safe"":false},{""name"":""testDefaultExpression"",""parameters"":[],""returntype"":""Boolean"",""offset"":8,""safe"":false},{""name"":""testNullCoalescing"",""parameters"":[],""returntype"":""Integer"",""offset"":16,""safe"":false},{""name"":""testNullCoalescingExpression"",""parameters"":[],""returntype"":""Integer"",""offset"":30,""safe"":false},{""name"":""testHasValue"",""parameters"":[],""returntype"":""Boolean"",""offset"":44,""safe"":false},{""name"":""testHasValueExpression"",""parameters"":[],""returntype"":""Boolean"",""offset"":53,""safe"":false},{""name"":""testReturnDefault"",""parameters"":[],""returntype"":""Integer"",""offset"":62,""safe"":false},{""name"":""testReturnDefaultExpression"",""parameters"":[],""returntype"":""Integer"",""offset"":64,""safe"":false},{""name"":""testComparison"",""parameters"":[{""name"":""other"",""type"":""Integer""}],""returntype"":""Boolean"",""offset"":66,""safe"":false},{""name"":""testComparisonExpression"",""parameters"":[{""name"":""other"",""type"":""Integer""}],""returntype"":""Boolean"",""offset"":75,""safe"":false},{""name"":""testNotEqualNull"",""parameters"":[],""returntype"":""Boolean"",""offset"":84,""safe"":false},{""name"":""testNotEqualNullExpression"",""parameters"":[],""returntype"":""Boolean"",""offset"":93,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_DefaultNullable"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""testDefaultLiteral"",""parameters"":[],""returntype"":""Boolean"",""offset"":0,""safe"":false},{""name"":""testDefaultExpression"",""parameters"":[],""returntype"":""Boolean"",""offset"":2,""safe"":false},{""name"":""testNullCoalescing"",""parameters"":[],""returntype"":""Integer"",""offset"":4,""safe"":false},{""name"":""testNullCoalescingExpression"",""parameters"":[],""returntype"":""Integer"",""offset"":7,""safe"":false},{""name"":""testHasValue"",""parameters"":[],""returntype"":""Boolean"",""offset"":10,""safe"":false},{""name"":""testHasValueExpression"",""parameters"":[],""returntype"":""Boolean"",""offset"":12,""safe"":false},{""name"":""testReturnDefault"",""parameters"":[],""returntype"":""Integer"",""offset"":14,""safe"":false},{""name"":""testReturnDefaultExpression"",""parameters"":[],""returntype"":""Integer"",""offset"":16,""safe"":false},{""name"":""testComparison"",""parameters"":[{""name"":""other"",""type"":""Integer""}],""returntype"":""Boolean"",""offset"":18,""safe"":false},{""name"":""testComparisonExpression"",""parameters"":[{""name"":""other"",""type"":""Integer""}],""returntype"":""Boolean"",""offset"":24,""safe"":false},{""name"":""testNotEqualNull"",""parameters"":[],""returntype"":""Boolean"",""offset"":30,""safe"":false},{""name"":""testNotEqualNullExpression"",""parameters"":[],""returntype"":""Boolean"",""offset"":32,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
-    /// Optimization: "All"
+    /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGZXAQALcGjYQFcBAAtwaNhAVwEAC3BoStgmBUUAKkBXAQALcGhK2CYFRQAqQFcBAAtwaNiqQFcBAAtwaNiqQAtAC0BXAQELcGh4l0BXAQELcGh4l0BXAQALcGjYqkBXAQALcGjYqkCVly+t").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACIIQAhAACpAACpACUAJQAtAC0BXAAF42EBXAAF42EAJQAlA0b6ttw==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,13 +28,10 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEBC3BoeJdA
-    /// INITSLOT 0101 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
+    /// Script: VwABeNhA
+    /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
-    /// EQUAL [32 datoshi]
+    /// ISNULL [2 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testComparison")]
@@ -44,13 +41,10 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEBC3BoeJdA
-    /// INITSLOT 0101 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
+    /// Script: VwABeNhA
+    /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
-    /// EQUAL [32 datoshi]
+    /// ISNULL [2 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testComparisonExpression")]
@@ -60,12 +54,8 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2EA=
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// ISNULL [2 datoshi]
+    /// Script: CEA=
+    /// PUSHT [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testDefaultExpression")]
@@ -75,12 +65,8 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2EA=
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// ISNULL [2 datoshi]
+    /// Script: CEA=
+    /// PUSHT [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testDefaultLiteral")]
@@ -90,13 +76,8 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2KpA
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// NOT [4 datoshi]
+    /// Script: CUA=
+    /// PUSHF [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testHasValue")]
@@ -106,13 +87,8 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2KpA
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// NOT [4 datoshi]
+    /// Script: CUA=
+    /// PUSHF [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testHasValueExpression")]
@@ -122,13 +98,8 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2KpA
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// NOT [4 datoshi]
+    /// Script: CUA=
+    /// PUSHF [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testNotEqualNull")]
@@ -138,13 +109,8 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3Bo2KpA
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// NOT [4 datoshi]
+    /// Script: CUA=
+    /// PUSHF [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testNotEqualNullExpression")]
@@ -154,15 +120,7 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3BoStgmBUUAKkA=
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// DUP [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// JMPIFNOT 05 [2 datoshi]
-    /// DROP [2 datoshi]
+    /// Script: ACpA
     /// PUSHINT8 2A [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
@@ -173,15 +131,7 @@ public abstract class Contract_DefaultNullable(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3BoStgmBUUAKkA=
-    /// INITSLOT 0100 [64 datoshi]
-    /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// DUP [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// JMPIFNOT 05 [2 datoshi]
-    /// DROP [2 datoshi]
+    /// Script: ACpA
     /// PUSHINT8 2A [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>

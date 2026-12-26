@@ -121,7 +121,8 @@ namespace Neo.Compiler
             };
             var checkedOption = new Option<bool>("--checked") { Description = "Indicates whether to check for overflow and underflow." };
             var assemblyOption = new Option<bool>("--assembly") { Description = "Indicates whether to generate assembly." };
-            var neoIrOption = new Option<bool>("--neoir") { Description = "One-click switch to the NeoIR pipeline (enables multi-pass IR optimization and NC5002 stack verification)." };
+            var neoIrOption = new Option<bool>("--neoir") { Description = "Explicitly enable the NeoIR pipeline (enabled by default when --optimize is not None)." };
+            var noNeoIrOption = new Option<bool>("--no-neoir") { Description = "Disable the default NeoIR optimization and verification pipeline." };
             var irOption = new Option<bool>("--ir") { Description = "Emit a Stack-SSA annotated NeoIR dump (.ir.txt)." };
             var verifyIrOption = new Option<bool>("--verify-ir") { Description = "Run compile-time NeoIR stack and slot verification." };
             var optimizeIrOption = new Option<bool>("--optimize-ir") { Description = "Run multi-pass NeoIR optimizations and lower back to NEF." };
@@ -149,6 +150,7 @@ namespace Neo.Compiler
             rootCommand.Options.Add(checkedOption);
             rootCommand.Options.Add(assemblyOption);
             rootCommand.Options.Add(neoIrOption);
+            rootCommand.Options.Add(noNeoIrOption);
             rootCommand.Options.Add(irOption);
             rootCommand.Options.Add(verifyIrOption);
             rootCommand.Options.Add(optimizeIrOption);
@@ -195,8 +197,17 @@ namespace Neo.Compiler
                     Debug = parseResult.GetValue(debugOption),
                     RunAnalyzers = true
                 };
-                if (parseResult.GetResult(neoIrOption) is { Implicit: false })
+                bool explicitNeoIr = parseResult.GetResult(neoIrOption) is { Implicit: false };
+                bool explicitNoNeoIr = parseResult.GetResult(noNeoIrOption) is { Implicit: false } && parseResult.GetValue(noNeoIrOption);
+                if (explicitNeoIr && explicitNoNeoIr)
+                {
+                    Console.Error.WriteLine("Options --neoir and --no-neoir cannot be used together.");
+                    return 1;
+                }
+                if (explicitNeoIr)
                     options.UseNeoIr = parseResult.GetValue(neoIrOption);
+                else if (explicitNoNeoIr)
+                    options.UseNeoIr = false;
                 if (parseResult.GetResult(verifyIrOption) is { Implicit: false })
                     options.VerifyIr = parseResult.GetValue(verifyIrOption);
                 if (parseResult.GetResult(optimizeIrOption) is { Implicit: false })
@@ -376,10 +387,10 @@ namespace Neo.Compiler
                 string extension = Path.GetExtension(path).ToLowerInvariant();
                 if (extension == ".nef")
                 {
-                    if (options.UseNeoIr || options.EmitIr || options.VerifyIr || options.OptimizeIr || options.CompareIr ||
+                    if (options.HasExplicitNeoIrOption || options.EmitIr || options.CompareIr ||
                         options.Optimize.HasFlag(CompilationOptions.OptimizationType.NeoIr))
                     {
-                        Console.Error.WriteLine("NeoIR options (--neoir, --ir, --verify-ir, --optimize-ir, --compare-ir, --optimize=NeoIr) require C# source or project input and cannot be used with a precompiled .nef file.");
+                        Console.Error.WriteLine("NeoIR options (--neoir, --no-neoir, --ir, --verify-ir, --optimize-ir, --compare-ir, --optimize=NeoIr) require C# source or project input and cannot be used with a precompiled .nef file.");
                         return 1;
                     }
                     if (options.Optimize != CompilationOptions.OptimizationType.Experimental)

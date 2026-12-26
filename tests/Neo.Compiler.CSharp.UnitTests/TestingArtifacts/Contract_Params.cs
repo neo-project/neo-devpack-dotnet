@@ -13,12 +13,12 @@ public abstract class Contract_Params(Neo.SmartContract.Testing.SmartContractIni
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_Params"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""test"",""parameters"":[],""returntype"":""Integer"",""offset"":64,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_Params"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""test"",""parameters"":[],""returntype"":""Integer"",""offset"":63,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
-    /// Optimization: "All"
+    /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAL5XBQEQcHhKccpyEHMiLmlrznRobJ5KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9wa5xza2ow0mhAwjS/ERHANLqeSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfExISwDSSnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxUUEsA1av///55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AW2W+6A==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIlXBAEQcXhKcspzEHAiLWpozmlQnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn3FonHBoazDTaUDCNMAREcA0u55KyhQyBDQfExISwDStnkrKFDIENBEVFBLANJ+eSsoUMgQ0A0AD/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQOxf9mY=").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,59 +28,41 @@ public abstract class Contract_Params(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: wjS/ERHANLqeSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfExISwDSSnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnxUUEsA1av///55KyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9A
+    /// Script: wjTAERHANLueSsoUMgQ0HxMSEsA0rZ5KyhQyBDQRFRQSwDSfnkrKFDIENANA
     /// NEWARRAY0 [16 datoshi]
-    /// CALL BF [512 datoshi]
+    /// CALL C0 [512 datoshi]
     /// PUSH1 [1 datoshi]
     /// PUSH1 [1 datoshi]
     /// PACK [2048 datoshi]
-    /// CALL BA [512 datoshi]
+    /// CALL BB [512 datoshi]
     /// ADD [8 datoshi]
     /// DUP [2 datoshi]
     /// SIZE [4 datoshi]
     /// PUSH4 [1 datoshi]
-    /// JMPLE 1E [2 datoshi]
-    /// PUSHINT64 FFFFFFFF00000000 [1 datoshi]
-    /// AND [8 datoshi]
-    /// DUP [2 datoshi]
-    /// PUSHINT32 FFFFFF7F [1 datoshi]
-    /// JMPLE 0C [2 datoshi]
-    /// PUSHINT64 0000000001000000 [1 datoshi]
-    /// SUB [8 datoshi]
+    /// JMPLE 04 [2 datoshi]
+    /// CALL 1F [512 datoshi]
     /// PUSH3 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PACK [2048 datoshi]
-    /// CALL 92 [512 datoshi]
+    /// CALL AD [512 datoshi]
     /// ADD [8 datoshi]
     /// DUP [2 datoshi]
     /// SIZE [4 datoshi]
     /// PUSH4 [1 datoshi]
-    /// JMPLE 1E [2 datoshi]
-    /// PUSHINT64 FFFFFFFF00000000 [1 datoshi]
-    /// AND [8 datoshi]
-    /// DUP [2 datoshi]
-    /// PUSHINT32 FFFFFF7F [1 datoshi]
-    /// JMPLE 0C [2 datoshi]
-    /// PUSHINT64 0000000001000000 [1 datoshi]
-    /// SUB [8 datoshi]
+    /// JMPLE 04 [2 datoshi]
+    /// CALL 11 [512 datoshi]
     /// PUSH5 [1 datoshi]
     /// PUSH4 [1 datoshi]
     /// PUSH2 [1 datoshi]
     /// PACK [2048 datoshi]
-    /// CALL_L 6AFFFFFF [512 datoshi]
+    /// CALL 9F [512 datoshi]
     /// ADD [8 datoshi]
     /// DUP [2 datoshi]
     /// SIZE [4 datoshi]
     /// PUSH4 [1 datoshi]
-    /// JMPLE 1E [2 datoshi]
-    /// PUSHINT64 FFFFFFFF00000000 [1 datoshi]
-    /// AND [8 datoshi]
-    /// DUP [2 datoshi]
-    /// PUSHINT32 FFFFFF7F [1 datoshi]
-    /// JMPLE 0C [2 datoshi]
-    /// PUSHINT64 0000000001000000 [1 datoshi]
-    /// SUB [8 datoshi]
+    /// JMPLE 04 [2 datoshi]
+    /// CALL 03 [512 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("test")]

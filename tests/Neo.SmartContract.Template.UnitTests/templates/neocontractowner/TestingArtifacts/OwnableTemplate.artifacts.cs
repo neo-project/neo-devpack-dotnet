@@ -13,12 +13,12 @@ public abstract class OwnableTemplate(Neo.SmartContract.Testing.SmartContractIni
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Ownable"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""getOwner"",""parameters"":[],""returntype"":""Hash160"",""offset"":0,""safe"":true},{""name"":""setOwner"",""parameters"":[{""name"":""newOwner"",""type"":""Hash160""}],""returntype"":""Void"",""offset"":30,""safe"":false},{""name"":""myMethod"",""parameters"":[],""returntype"":""String"",""offset"":140,""safe"":false},{""name"":""_deploy"",""parameters"":[{""name"":""data"",""type"":""Any""},{""name"":""update"",""type"":""Boolean""}],""returntype"":""Void"",""offset"":159,""safe"":false},{""name"":""update"",""parameters"":[{""name"":""nefFile"",""type"":""ByteArray""},{""name"":""manifest"",""type"":""String""},{""name"":""data"",""type"":""Any""}],""returntype"":""Void"",""offset"":302,""safe"":false},{""name"":""destroy"",""parameters"":[],""returntype"":""Void"",""offset"":339,""safe"":false}],""events"":[{""name"":""SetOwner"",""parameters"":[{""name"":""previousOwner"",""type"":""Hash160""},{""name"":""newOwner"",""type"":""Hash160""}]}]},""permissions"":[{""contract"":""0xfffdc93764dbaddd97c48f252a53ea4643faa3fd"",""methods"":[""destroy"",""update""]}],""trusts"":[],""extra"":{""Author"":""\u003CYour Name Or Company Here\u003E"",""Description"":""\u003CDescription Here\u003E"",""Version"":""\u003CVersion String Here\u003E"",""Sourcecode"":""https://github.com/neo-project/neo-devpack-dotnet/tree/master/src/Neo.SmartContract.Template/templates/neocontractowner/Ownable.cs"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Ownable"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""getOwner"",""parameters"":[],""returntype"":""Hash160"",""offset"":0,""safe"":true},{""name"":""setOwner"",""parameters"":[{""name"":""newOwner"",""type"":""Hash160""}],""returntype"":""Void"",""offset"":28,""safe"":false},{""name"":""myMethod"",""parameters"":[],""returntype"":""String"",""offset"":136,""safe"":false},{""name"":""_deploy"",""parameters"":[{""name"":""data"",""type"":""Any""},{""name"":""update"",""type"":""Boolean""}],""returntype"":""Void"",""offset"":155,""safe"":false},{""name"":""update"",""parameters"":[{""name"":""nefFile"",""type"":""ByteArray""},{""name"":""manifest"",""type"":""String""},{""name"":""data"",""type"":""Any""}],""returntype"":""Void"",""offset"":296,""safe"":false},{""name"":""destroy"",""parameters"":[],""returntype"":""Void"",""offset"":333,""safe"":false}],""events"":[{""name"":""SetOwner"",""parameters"":[{""name"":""previousOwner"",""type"":""Hash160""},{""name"":""newOwner"",""type"":""Hash160""}]}]},""permissions"":[{""contract"":""0xfffdc93764dbaddd97c48f252a53ea4643faa3fd"",""methods"":[""destroy"",""update""]}],""trusts"":[],""extra"":{""Author"":""\u003CYour Name Or Company Here\u003E"",""Description"":""\u003CDescription Here\u003E"",""Version"":""\u003CVersion String Here\u003E"",""Sourcecode"":""https://github.com/neo-project/neo-devpack-dotnet/tree/master/src/Neo.SmartContract.Template/templates/neocontractowner/Ownable.cs"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
-    /// Optimization: "All"
+    /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACCaHR0cHM6Ly9naXRodWIuY29tL25lby1wcm9qZWN0L25lby1kZXZwYWNrLWRvdG5ldC90cmVlL21hc3Rlci9zcmMvTmVvLlNtYXJ0Q29udHJhY3QuVGVtcGxhdGUvdGVtcGxhdGVzL25lb2NvbnRyYWN0b3duZXIvT3duYWJsZS5jcwAC/aP6Q0bqUyolj8SX3a3bZDfJ/f8GdXBkYXRlAwAAD/2j+kNG6lMqJY/El92t22Q3yf3/B2Rlc3Ryb3kAAAAPAAD9cgEMAf/bMEHVjV7oStgkCUrKABQoAzpANOpB+CfsjEBXAgE09SQWDBFObyBBdXRob3JpemF0aW9uITp4StkoJAZFCSIGygAUsyQFCSIEeLFwDBNvd25lciBtdXN0IGJlIHZhbGlkcWgkBGngNJZweAwB/9swQTkM4wp4aBLADAhTZXRPd25lckGVAW9hQEH2tGviDAVIZWxsb1BBkl3oMUBXAwJ5JgNAeHBo2CYKQS1RCDATzoB4StgkD0rZKCQDOkrKABQoAzpwaErZKCQGRQkiBsoAFLMkBQkiBGixcQwRb3duZXIgbXVzdCBleGlzdHNyaSQEauBoDAH/2zBBOQzjCmgLEsAMCFNldE93bmVyQZUBb2FBm/ZnzgwFSGVsbG8MBVdvcmxkU0HmPxiEQFcAAzXl/v//JBYMEU5vIGF1dGhvcml6YXRpb24uOnp5eDcAAEA1w/7//yQWDBFObyBhdXRob3JpemF0aW9uLjo3AQBAyFNNbg==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACCaHR0cHM6Ly9naXRodWIuY29tL25lby1wcm9qZWN0L25lby1kZXZwYWNrLWRvdG5ldC90cmVlL21hc3Rlci9zcmMvTmVvLlNtYXJ0Q29udHJhY3QuVGVtcGxhdGUvdGVtcGxhdGVzL25lb2NvbnRyYWN0b3duZXIvT3duYWJsZS5jcwAC/aP6Q0bqUyolj8SX3a3bZDfJ/f8GdXBkYXRlAwAAD/2j+kNG6lMqJY/El92t22Q3yf3/B2Rlc3Ryb3kAAAAPAAD9bAEMAf9B1Y1e6ErYJAlKygAUKAM6QDTsQfgn7IxAVwIBNPUkFgwRTm8gQXV0aG9yaXphdGlvbiE6eErZKCQGRQkiBsoAFLMkBQkiBHixcAwTb3duZXIgbXVzdCBiZSB2YWxpZHFoJARp4DSYcHgMAf9BOQzjCnhoEsAMCFNldE93bmVyQZUBb2FAQfa0a+IMBUhlbGxvUEGSXegxQFcDAnkmA0B4cGjYJgpBLVEIMBPOgHhK2CQPStkoJAM6SsoAFCgDOnBoStkoJAZFCSIGygAUsyQFCSIEaLFxDBFvd25lciBtdXN0IGV4aXN0c3JpJARq4GgMAf9BOQzjCmgLEsAMCFNldE93bmVyQZUBb2FBm/ZnzgwFSGVsbG8MBVdvcmxkU0HmPxiEQFcAAzXp/v//JBYMEU5vIGF1dGhvcml6YXRpb24uOnp5eDcAAEA1x/7//yQWDBFObyBhdXRob3JpemF0aW9uLjo3AQBA4K60RQ==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -44,8 +44,8 @@ public abstract class OwnableTemplate(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: NcP+//8kFgwRTm8gYXV0aG9yaXphdGlvbi46NwEAQA==
-    /// CALL_L C3FEFFFF [512 datoshi]
+    /// Script: Ncf+//8kFgwRTm8gYXV0aG9yaXphdGlvbi46NwEAQA==
+    /// CALL_L C7FEFFFF [512 datoshi]
     /// JMPIF 16 [2 datoshi]
     /// PUSHDATA1 4E6F20617574686F72697A6174696F6E2E [8 datoshi]
     /// THROW [512 datoshi]
@@ -73,9 +73,9 @@ public abstract class OwnableTemplate(Neo.SmartContract.Testing.SmartContractIni
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwADNeX+//8kFgwRTm8gYXV0aG9yaXphdGlvbi46enl4NwAAQA==
+    /// Script: VwADNen+//8kFgwRTm8gYXV0aG9yaXphdGlvbi46enl4NwAAQA==
     /// INITSLOT 0003 [64 datoshi]
-    /// CALL_L E5FEFFFF [512 datoshi]
+    /// CALL_L E9FEFFFF [512 datoshi]
     /// JMPIF 16 [2 datoshi]
     /// PUSHDATA1 4E6F20617574686F72697A6174696F6E2E [8 datoshi]
     /// THROW [512 datoshi]

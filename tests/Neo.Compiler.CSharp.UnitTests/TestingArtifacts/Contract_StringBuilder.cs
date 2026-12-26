@@ -13,12 +13,12 @@ public abstract class Contract_StringBuilder(Neo.SmartContract.Testing.SmartCont
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_StringBuilder"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""appendPrimitiveValues"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":false},{""name"":""appendEmpty"",""parameters"":[],""returntype"":""String"",""offset"":291,""safe"":false},{""name"":""appendConstEmpty"",""parameters"":[],""returntype"":""String"",""offset"":314,""safe"":false},{""name"":""appendEmptyMultiple"",""parameters"":[],""returntype"":""String"",""offset"":337,""safe"":false},{""name"":""appendEmptyChained"",""parameters"":[],""returntype"":""String"",""offset"":372,""safe"":false},{""name"":""appendEmptyKeepsInstance"",""parameters"":[],""returntype"":""String"",""offset"":409,""safe"":false},{""name"":""appendEmptyKeepsContent"",""parameters"":[],""returntype"":""String"",""offset"":446,""safe"":false},{""name"":""appendEmptyNullReceiver"",""parameters"":[],""returntype"":""String"",""offset"":500,""safe"":false},{""name"":""appendRuntimeString"",""parameters"":[{""name"":""value"",""type"":""String""}],""returntype"":""String"",""offset"":525,""safe"":false},{""name"":""appendNonEmpty"",""parameters"":[],""returntype"":""String"",""offset"":561,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_StringBuilder"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""appendPrimitiveValues"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":false},{""name"":""appendEmpty"",""parameters"":[],""returntype"":""String"",""offset"":291,""safe"":false},{""name"":""appendConstEmpty"",""parameters"":[],""returntype"":""String"",""offset"":314,""safe"":false},{""name"":""appendEmptyMultiple"",""parameters"":[],""returntype"":""String"",""offset"":337,""safe"":false},{""name"":""appendEmptyChained"",""parameters"":[],""returntype"":""String"",""offset"":372,""safe"":false},{""name"":""appendEmptyKeepsInstance"",""parameters"":[],""returntype"":""String"",""offset"":402,""safe"":false},{""name"":""appendEmptyKeepsContent"",""parameters"":[],""returntype"":""String"",""offset"":437,""safe"":false},{""name"":""appendEmptyNullReceiver"",""parameters"":[],""returntype"":""String"",""offset"":491,""safe"":false},{""name"":""appendRuntimeString"",""parameters"":[{""name"":""value"",""type"":""String""}],""returntype"":""String"",""offset"":511,""safe"":false},{""name"":""appendNonEmpty"",""parameters"":[],""returntype"":""String"",""offset"":547,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
-    /// Optimization: "All"
+    /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP1SAlcBAAwAEcBwaEoMAi0xSxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBMksQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMAi0zSxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBNEsQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMAi01SxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBNksQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMAi03SxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBOEsQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMBFRydWVLEM5QixBQ0EVoSgwBfEsQzlCLEFDQRWhKDAVGYWxzZUsQzlCLEFDQRWgQztsoQFcBAAwDTmVvEcBwaEoQzkVFaBDO2yhAVwEADANOZW8RwHBoShDORUVoEM7bKEBXAQAMA05lbxHAcGhKEM5FRWhKEM5FRWhKEM5FRWgQztsoQFcCAAwDTmVvEcBwaEoQzkVxaUoMAyBOM0sQzlCLEFDQEM7bKEBXAgAMA05lbxHAcGhKEM5FcWlKDAEhSxDOUIsQUNBFaBDO2yhAVwEADAARwHBoSgwBYUsQzlCLEFDQRWhKEM5FRWhKDAFiSxDOUIsQUNBFaEoQzkVFaBDO2yhAVwEAC3BoShDORUUMC3VucmVhY2hhYmxlQFcBAQwDTmVvEcBwaEp4StgmBUUMAEsQzlCLEFDQRWgQztsoQFcBAAwDTmVvEcBwaEoMAyBOM0sQzlCLEFDQRWgQztsoQHNNj/c=").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP1EAlcBAAwAEcBwaEoMAi0xSxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBMksQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMAi0zSxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBNEsQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMAi01SxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBNksQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMAi03SxDOUIsQUNBFaEoMAXxLEM5QixBQ0EVoSgwBOEsQzlCLEFDQRWhKDAF8SxDOUIsQUNBFaEoMBFRydWVLEM5QixBQ0EVoSgwBfEsQzlCLEFDQRWhKDAVGYWxzZUsQzlCLEFDQRWgQztsoQFcBAAwDTmVvEcBwaEoQzkVFaBDO2yhAVwEADANOZW8RwHBoShDORUVoEM7bKEBXAQAMA05lbxHAcGhKEM5FRWhKEM5FRWhKEM5FRWgQztsoQAwDTmVvEcBKEM5FSgwDIE4zSxDOUIsQUNAQztsoQFcBAAwDTmVvEcBwaEoQzkVKDAEhSxDOUIsQUNBFaBDO2yhAVwEADAARwHBoSgwBYUsQzlCLEFDQRWhKEM5FRWhKDAFiSxDOUIsQUNBFaEoQzkVFaBDO2yhAC0oQzkVFDAt1bnJlYWNoYWJsZUBXAQEMA05lbxHAcGhKeErYJgVFDABLEM5QixBQ0EVoEM7bKEBXAQAMA05lbxHAcGhKDAMgTjNLEM5QixBQ0EVoEM7bKEAGuU7y").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -78,19 +78,14 @@ public abstract class Contract_StringBuilder(Neo.SmartContract.Testing.SmartCont
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIADANOZW8RwHBoShDORXFpSgwDIE4zSxDOUIsQUNAQztsoQA==
-    /// INITSLOT 0200 [64 datoshi]
+    /// Script: DANOZW8RwEoQzkVKDAMgTjNLEM5QixBQ0BDO2yhA
     /// PUSHDATA1 4E656F 'Neo' [8 datoshi]
     /// PUSH1 [1 datoshi]
     /// PACK [2048 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
     /// DUP [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// DROP [2 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
     /// DUP [2 datoshi]
     /// PUSHDATA1 204E33 [8 datoshi]
     /// OVER [2 datoshi]
@@ -168,8 +163,8 @@ public abstract class Contract_StringBuilder(Neo.SmartContract.Testing.SmartCont
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIADANOZW8RwHBoShDORXFpSgwBIUsQzlCLEFDQRWgQztsoQA==
-    /// INITSLOT 0200 [64 datoshi]
+    /// Script: VwEADANOZW8RwHBoShDORUoMASFLEM5QixBQ0EVoEM7bKEA=
+    /// INITSLOT 0100 [64 datoshi]
     /// PUSHDATA1 4E656F 'Neo' [8 datoshi]
     /// PUSH1 [1 datoshi]
     /// PACK [2048 datoshi]
@@ -179,8 +174,6 @@ public abstract class Contract_StringBuilder(Neo.SmartContract.Testing.SmartCont
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]
     /// DROP [2 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
     /// DUP [2 datoshi]
     /// PUSHDATA1 21 '!' [8 datoshi]
     /// OVER [2 datoshi]
@@ -242,11 +235,8 @@ public abstract class Contract_StringBuilder(Neo.SmartContract.Testing.SmartCont
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAC3BoShDORUUMC3VucmVhY2hhYmxlQA==
-    /// INITSLOT 0100 [64 datoshi]
+    /// Script: C0oQzkVFDAt1bnJlYWNoYWJsZUA=
     /// PUSHNULL [1 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
     /// DUP [2 datoshi]
     /// PUSH0 [1 datoshi]
     /// PICKITEM [64 datoshi]

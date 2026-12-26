@@ -1,12 +1,12 @@
 {
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestBool#1": 493891,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestByteArray#1": 494133,
-  "Neo.SmartContract.Framework.UnitTests.MapTest.TestByteArray2#1": 717265,
+  "Neo.SmartContract.Framework.UnitTests.MapTest.TestByteArray2#1": 717210,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestClear#1": 494219,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestCount#1": 274215,
-  "Neo.SmartContract.Framework.UnitTests.MapTest.TestDeserialize#1": 1085729,
+  "Neo.SmartContract.Framework.UnitTests.MapTest.TestDeserialize#1": 1085643,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestInt#1": 493924,
-  "Neo.SmartContract.Framework.UnitTests.MapTest.TestUInt160KeyDeserialize#1": 1085695,
+  "Neo.SmartContract.Framework.UnitTests.MapTest.TestUInt160KeyDeserialize#1": 1085523,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestUnicode#1": 493974,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestUnicodeKeyValue#1": 494018,
   "Neo.SmartContract.Framework.UnitTests.MapTest.TestUnicodeValue#1": 493974

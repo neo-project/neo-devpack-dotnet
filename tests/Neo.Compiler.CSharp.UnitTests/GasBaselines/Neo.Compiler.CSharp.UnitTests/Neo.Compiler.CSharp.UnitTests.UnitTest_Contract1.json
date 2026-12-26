@@ -1,16 +1,16 @@
 {
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_ByteArray_New#1": 270675,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_ByteArray_New#1": 270538,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs1#1": 271055,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs2#1": 270621,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs3#1": 271184,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs3#2": 271184,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs3#3": 271184,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs3#4": 271752,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs3#4": 271858,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs3#5": 271224,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs4#1": 271540,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs4#2": 271540,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs4#3": 271540,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs4#4": 272108,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs4#4": 272214,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testArgs4#5": 271580,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testVoid#1": 270642
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Contract1.Test_testVoid#1": 270384
 }
