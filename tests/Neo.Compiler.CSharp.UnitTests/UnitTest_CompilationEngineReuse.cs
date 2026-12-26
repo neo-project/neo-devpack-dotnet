@@ -77,6 +77,1052 @@ public class UnitTest_CompilationEngineReuse
     }
 
     [TestMethod]
+    public void CompileSources_WithEmptyReferencesCompilesInMemory()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sourceFile = Path.Combine(tempDir, "StandaloneContract.cs");
+            File.WriteAllText(sourceFile, """
+namespace Neo.SmartContract.Framework
+{
+    public abstract class SmartContract
+    {
+        public static void _initialize() { }
+    }
+}
+
+public class StandaloneContract : Neo.SmartContract.Framework.SmartContract
+{
+    public static int Main() => 42;
+}
+""");
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var result = engine.CompileSources(new CompilationSourceReferences(), sourceFile).Single();
+
+            Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+            Assert.AreEqual("StandaloneContract", result.ContractName);
+            Assert.AreEqual("TempProject", engine.Compilation!.AssemblyName);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenSourceChanges()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static class Helper { public const int Value = 1; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+
+            // Modify the referenced library source and verify the cache invalidates cleanly.
+            File.WriteAllText(libSource, "public static class Helper { public const int Other = 2; }");
+            File.SetLastWriteTimeUtc(libSource, File.GetLastWriteTimeUtc(libSource).AddSeconds(2));
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsFalse(second.Success);
+            Assert.IsTrue(second.Diagnostics.Any(d => d.Id == "CS0117"),
+                string.Join(Environment.NewLine, second.Diagnostics));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_ValidatesArguments()
+    {
+        var engine = new CompilationEngine(new CompilationOptions());
+
+        Assert.ThrowsExactly<ArgumentNullException>(() => engine.CompileSources((CompilationSourceReferences)null!, "Contract.cs"));
+        Assert.ThrowsExactly<ArgumentException>(() => engine.CompileSources(new CompilationSourceReferences(), Array.Empty<string>()));
+        Assert.ThrowsExactly<ArgumentException>(() => engine.CompileSources(new CompilationSourceReferences(), (string[])null!));
+    }
+
+    [TestMethod]
+    public void TryCompileSourcesInMemory_HandlesEmptyPackagesAndRejectsUnsupportedReferences()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sourceFile = Path.Combine(tempDir, "StandaloneContract.cs");
+            File.WriteAllText(sourceFile, """
+namespace Neo.SmartContract.Framework
+{
+    public abstract class SmartContract
+    {
+        public static void _initialize() { }
+    }
+}
+
+public class StandaloneContract : Neo.SmartContract.Framework.SmartContract
+{
+    public static int Main() => 7;
+}
+""");
+
+            var engine = new CompilationEngine(new CompilationOptions());
+
+            Assert.IsTrue(engine.TryCompileSourcesInMemory(
+                new CompilationSourceReferences { Packages = [] },
+                [sourceFile],
+                out var contexts));
+            Assert.AreEqual("StandaloneContract", contexts.Single().ContractName);
+
+            Assert.IsFalse(engine.TryCompileSourcesInMemory(
+                new CompilationSourceReferences { Packages = [("Neo.SmartContract.Framework", "3.11.3")] },
+                [sourceFile],
+                out _));
+
+            Assert.IsFalse(engine.TryCompileSourcesInMemory(
+                new CompilationSourceReferences { Projects = [" "] },
+                [sourceFile],
+                out _));
+
+            Assert.IsFalse(engine.TryCompileSourcesInMemory(
+                new CompilationSourceReferences { Projects = [Path.Combine(tempDir, "Missing.csproj")] },
+                [sourceFile],
+                out _));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectAcrossProjectChanges()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var externalSource = Path.Combine(sharedDir, "External.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\External.cs" />
+  </ItemGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static class Helper { public const int Base = 1; }");
+            File.WriteAllText(externalSource, "public static class ExternalHelper { public const int Value = 1; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => ExternalHelper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions());
+
+            // 1. Initial compile caches leaf project with external linked source and skips duplicate project path.
+            var initial = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(initial.Success, string.Join(Environment.NewLine, initial.Diagnostics));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out var cachedEntry));
+
+            // 2. Adding a new source file inside the project directory invalidates via source count change.
+            var extraSource = Path.Combine(libDir, "Extra.cs");
+            File.WriteAllText(extraSource, "public static class Extra { public const int Number = 9; }");
+            Assert.IsFalse(CompilationEngine.IsReferencedProjectCacheFresh(libProject, cachedEntry));
+            File.Delete(extraSource);
+            Assert.IsTrue(CompilationEngine.IsReferencedProjectCacheFresh(libProject, cachedEntry));
+
+            // 3. Adding Directory.Build.targets invalidates via build file list change.
+            var targetsFile = Path.Combine(libDir, "Directory.Build.targets");
+            File.WriteAllText(targetsFile, "<Project />");
+            Assert.IsFalse(CompilationEngine.IsReferencedProjectCacheFresh(libProject, cachedEntry));
+            File.Delete(targetsFile);
+            Assert.IsTrue(CompilationEngine.IsReferencedProjectCacheFresh(libProject, cachedEntry));
+
+            // 4. Modifying the external linked file invalidates via TrackedFiles fingerprint mismatch.
+            File.WriteAllText(externalSource, "public static class ExternalHelper { public const int Value = 22; }");
+            File.SetLastWriteTimeUtc(externalSource, File.GetLastWriteTimeUtc(externalSource).AddSeconds(2));
+            Assert.IsFalse(CompilationEngine.IsReferencedProjectCacheFresh(libProject, cachedEntry));
+
+            // 5. Deleting a tracked file invalidates via missing file fingerprint.
+            File.Delete(externalSource);
+            Assert.IsFalse(CompilationEngine.IsReferencedProjectCacheFresh(libProject, cachedEntry));
+
+            // 6. Deleting the project directory makes the cached entry stale and evicts it on lookup.
+            Directory.Delete(libDir, recursive: true);
+            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_FallsBackToTemporaryWorkspaceForNonLeafProject()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var wrapperDir = Directory.CreateDirectory(Path.Combine(tempDir, "Wrapper")).FullName;
+        try
+        {
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var wrapperProject = Path.Combine(wrapperDir, "Wrapper.csproj");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(wrapperProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+  </ItemGroup>
+</Project>
+""");
+            File.WriteAllText(Path.Combine(wrapperDir, "WrapperHelper.cs"), "public static class WrapperHelper { public const int Value = 42; }");
+
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class WrapperContract : SmartContract
+{
+    public static int Main() => WrapperHelper.Value;
+}
+""");
+
+            var references = new CompilationSourceReferences
+            {
+                Projects = [wrapperProject]
+            };
+
+            var transientEngine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var transientResult = transientEngine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(transientResult.Success, string.Join(Environment.NewLine, transientResult.Diagnostics));
+            Assert.AreEqual("WrapperContract", transientResult.ContractName);
+
+            var persistentEngine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = true });
+            var persistentResult = persistentEngine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(persistentResult.Success, string.Join(Environment.NewLine, persistentResult.Diagnostics));
+            Assert.AreEqual("WrapperContract", persistentResult.ContractName);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_HonorsRestoreOptionWhenLeafProjectAddsDependencyWithoutDeletingObj()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var depDir = Directory.CreateDirectory(Path.Combine(tempDir, "Dep")).FullName;
+        var freshProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var depProject = Path.Combine(depDir, "Dep.csproj");
+            var depSource = Path.Combine(depDir, "DepHelper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(depProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(depSource, "public static class DepHelper { public const int Value = 42; }");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static class Helper { public static int GetValue() => 1; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.GetValue();
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(File.Exists(Path.Combine(libDir, "obj", "project.assets.json")));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            // Add a ProjectReference to the previously-leaf library WITHOUT deleting obj/.
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Dep\Dep.csproj" />
+  </ItemGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static class Helper { public static int GetValue() => DepHelper.Value; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.GetValue() + DepHelper.Value;
+}
+""");
+
+            var skipping = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = true });
+            var skipped = skipping.CompileSources(references, contractSource).Single();
+            Assert.IsFalse(skipped.Success);
+            Assert.IsTrue(skipping.TryGetCachedReferencedProject(libProject, out var unverifiedEntry));
+            Assert.IsFalse(unverifiedEntry.RestoreVerified);
+            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            // Compare against a fresh project compilation.
+            var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
+            File.WriteAllText(freshProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+    <ProjectReference Include="{{libProject}}" />
+    <Compile Include="{{contractSource}}" />
+  </ItemGroup>
+</Project>
+""");
+            var fresh = new CompilationEngine(new CompilationOptions()).CompileProject(freshProject).Single();
+            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
+            CollectionAssert.AreEqual(
+                ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray(),
+                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsChanges()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var freshProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
+        try
+        {
+            var switchProps = Path.Combine(libDir, "Switch.props");
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(switchProps, """
+<Project>
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);ONE</DefineConstants>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="Switch.props" />
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, """
+public static class Helper
+{
+#if ONE
+    public const int Value = 1;
+#elif TWO
+    public const int Value = 2;
+#else
+    public const int Value = 0;
+#endif
+}
+""");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            // Change DefineConstants from ONE to TWO in imported Switch.props (same length, same timestamp preserved).
+            DateTime originalWriteTime = File.GetLastWriteTimeUtc(switchProps);
+            File.WriteAllText(switchProps, """
+<Project>
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);TWO</DefineConstants>
+  </PropertyGroup>
+</Project>
+""");
+            File.SetLastWriteTimeUtc(switchProps, originalWriteTime);
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+
+            var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
+            File.WriteAllText(freshProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+    <ProjectReference Include="{{libProject}}" />
+    <Compile Include="{{contractSource}}" />
+  </ItemGroup>
+</Project>
+""");
+            var fresh = new CompilationEngine(new CompilationOptions()).CompileProject(freshProject).Single();
+            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
+
+            byte[] firstScript = ((ReadOnlyMemory<byte>)first.CreateExecutable().Script).ToArray();
+            byte[] secondScript = ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray();
+            byte[] freshScript = ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray();
+            CollectionAssert.AreNotEqual(firstScript, secondScript);
+            CollectionAssert.AreEqual(freshScript, secondScript);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenExternalCompileGlobAddsFile()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
+        var nestedDir = Directory.CreateDirectory(Path.Combine(sharedDir, "Nested")).FullName;
+        var freshProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public static class One { public const int Value = 10; }");
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/*.cs" />
+    <Compile Include="../Shared/Nested/**/*.cs" />
+  </ItemGroup>
+</Project>
+""");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => One.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            // Add Extra.cs under ../Shared/ and a nested file under ../Shared/Nested/Sub/.
+            File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public static class Extra { public const int Value = 32; }");
+            var subDir = Directory.CreateDirectory(Path.Combine(nestedDir, "Sub")).FullName;
+            File.WriteAllText(Path.Combine(subDir, "Deep.cs"), "public static class Deep { public const int Value = 5; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => One.Value + Extra.Value + Deep.Value;
+}
+""");
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+
+            var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
+            File.WriteAllText(freshProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+    <ProjectReference Include="{{libProject}}" />
+    <Compile Include="{{contractSource}}" />
+  </ItemGroup>
+</Project>
+""");
+            var fresh = new CompilationEngine(new CompilationOptions()).CompileProject(freshProject).Single();
+            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
+            CollectionAssert.AreEqual(
+                ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray(),
+                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void TryCollectReferencedProjectInputs_SkipsCachingForUnvalidatableProjects()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        try
+        {
+            var projectFile = Path.Combine(libDir, "Lib.csproj");
+            string[] uncacheableProjects =
+            [
+                """<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><Sdk Name="Custom.Sdk" /></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><Import Sdk="Custom.Sdk" Project="Sdk.props" /></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><Import Project="" /></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><Import Project="$(DynamicProps)" /></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><Import Project="*.props" /></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="$(SharedDir)/*.cs" /></ItemGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../*/*.cs" /></ItemGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../Shared/*.txt" /></ItemGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DirectoryBuildPropsPath>Custom.props</DirectoryBuildPropsPath></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="Exists('enable.txt')">ENABLED</DefineConstants></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="Exists ('enable.txt')">ENABLED</DefineConstants></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="$([System.IO.File]::Exists('enable.txt'))">ENABLED</DefineConstants></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="HasTrailingSlash('$(Dir)')">ENABLED</DefineConstants></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants>$([System.IO.File]::ReadAllText('flag.txt'))</DefineConstants></PropertyGroup></Project>""",
+                """<Project><broken""",
+            ];
+
+            foreach (string xml in uncacheableProjects)
+            {
+                File.WriteAllText(projectFile, xml);
+                bool cacheable = CompilationEngine.TryCollectReferencedProjectInputs(
+                    projectFile,
+                    [],
+                    out _,
+                    out _,
+                    out _,
+                    out _);
+                Assert.IsFalse(cacheable, $"Expected uncacheable for: {xml}");
+            }
+
+            // Static $(MSBuildThisFileDirectory) import and simple property Condition are cacheable and track the imported file.
+            var propsFile = Path.Combine(libDir, "Static.props");
+            File.WriteAllText(propsFile, "<Project />");
+            File.WriteAllText(projectFile, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="$(MSBuildThisFileDirectory)Static.props" />
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Sub/*.cs" />
+    <Compile Include="../Shared/Single.cs" />
+  </ItemGroup>
+</Project>
+""");
+
+            Assert.IsTrue(CompilationEngine.TryCollectReferencedProjectInputs(
+                projectFile,
+                [],
+                out var trackedFiles,
+                out _,
+                out _,
+                out _));
+            Assert.IsTrue(trackedFiles.Any(f => string.Equals(f.Path, propsFile, StringComparison.OrdinalIgnoreCase) && f.Exists && f.ContentHash is not null));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_SkipsCacheForDynamicCompileIncludeAndReevaluates()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+            File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public static class One { public const int Value = 1; }");
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <SharedDir>..\Shared</SharedDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(SharedDir)\*.cs" />
+  </ItemGroup>
+</Project>
+""");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => One.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions());
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public static class Extra { public const int Value = 2; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => One.Value + Extra.Value;
+}
+""");
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsGlobAddsFile()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var propsDir = Directory.CreateDirectory(Path.Combine(libDir, "build")).FullName;
+        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var propsFile = Path.Combine(propsDir, "config.props");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(propsFile, """<Project><ItemGroup><Compile Include="../Shared/*.cs" /></ItemGroup></Project>""");
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="build/config.props" />
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public static class One { public const int Value = 1; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => One.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(frameworkProject, out _));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public static class Extra { public const int Value = 2; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Extra.Value;
+}
+""");
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+
+            var fresh = new CompilationEngine(new CompilationOptions()).GetCompilation(libProject);
+            Assert.AreEqual(2, fresh.GetTypeByMetadataName("Extra")!.GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue);
+            Assert.AreEqual(2, engine.Compilation!.GetTypeByMetadataName("Extra")!.GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectOnSameLengthPreservedTimestampSourceEdit()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static class Helper { public const int Value = 1; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+
+            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var first = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+
+            DateTime originalWriteTime = File.GetLastWriteTimeUtc(libSource);
+            File.WriteAllText(libSource, File.ReadAllText(libSource).Replace("Value = 1;", "Value = 2;"));
+            File.SetLastWriteTimeUtc(libSource, originalWriteTime);
+
+            var second = engine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+            Assert.AreEqual(2, engine.Compilation!.GetTypeByMetadataName("Helper")!.GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue);
+            CollectionAssert.AreNotEqual(
+                ((ReadOnlyMemory<byte>)first.CreateExecutable().Script).ToArray(),
+                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("ImportGlob")]
+    [DataRow("Switch")]
+    [DataRow("SourceStamp")]
+    public void CompileSources_ReevaluatesConditionalAndImportedProjectsAccurately(string variant)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
+        var propsDir = Directory.CreateDirectory(Path.Combine(libDir, "build")).FullName;
+        try
+        {
+            var proj = Path.Combine(libDir, "Lib.csproj");
+            var contract = Path.Combine(tempDir, "Contract.cs");
+            var src = Path.Combine(libDir, "Helper.cs");
+            var props = Path.Combine(propsDir, "config.props");
+
+            File.WriteAllText(props, """<Project><ItemGroup><Compile Include="../Shared/*.cs" /></ItemGroup></Project>""");
+            File.WriteAllText(proj, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="build/config.props" />
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <DefineConstants Condition="Exists('enable.txt')">$(DefineConstants);ENABLED</DefineConstants>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(src, """
+public static class Helper
+{
+#if ENABLED
+    public const int Value = 3;
+#else
+    public const int Value = 1;
+#endif
+}
+""");
+            File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public class One { }");
+            string entry = "using Neo.SmartContract.Framework; public class Contract : SmartContract { public static int Main() => Helper.Value; }";
+            File.WriteAllText(contract, entry);
+
+            var framework = Path.Combine(Syntax.SyntaxProbeLoader.GetRepositoryRoot(), "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            var references = new CompilationSourceReferences { Projects = [framework, proj] };
+            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var first = engine.CompileSources(references, contract).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(engine.TryGetCachedReferencedProject(framework, out _));
+            Assert.IsFalse(engine.TryGetCachedReferencedProject(proj, out _));
+
+            if (variant == "ImportGlob")
+            {
+                File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public class Extra { public const int Value = 2; }");
+                File.WriteAllText(contract, entry.Replace("Helper.Value", "Extra.Value"));
+            }
+            else if (variant == "Switch")
+            {
+                File.WriteAllText(Path.Combine(libDir, "enable.txt"), "");
+            }
+            else
+            {
+                var timestamp = File.GetLastWriteTimeUtc(src);
+                File.WriteAllText(src, File.ReadAllText(src).Replace("Value = 1;", "Value = 2;"));
+                File.SetLastWriteTimeUtc(src, timestamp);
+            }
+
+            var second = engine.CompileSources(references, contract).Single();
+            var current = new CompilationEngine(new CompilationOptions()).GetCompilation(proj);
+            object? GetValue(Compilation c) => c.GetTypeByMetadataName(variant == "ImportGlob" ? "Extra" : "Helper")?.GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue;
+
+            File.AppendAllText(proj, Environment.NewLine);
+            var third = engine.CompileSources(references, contract).Single();
+
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+            Assert.AreEqual(GetValue(current), GetValue(engine.Compilation!));
+            CollectionAssert.AreEqual(
+                ((ReadOnlyMemory<byte>)third.CreateExecutable().Script).ToArray(),
+                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void BoundedReferencedProjectCache_EvictsDeletedProjectsAndEnforcesCapacity()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            Assert.ThrowsExactly<ArgumentOutOfRangeException>(() => new CompilationEngine.BoundedReferencedProjectCache(0));
+
+            var cache = new CompilationEngine.BoundedReferencedProjectCache(capacity: 2);
+            var metadataRef = MetadataReference.CreateFromFile(
+                typeof(scfx::Neo.SmartContract.Framework.SmartContract).Assembly.Location);
+
+            (string Key, string ProjectPath, CompilationEngine.CachedReferencedProject Entry) CreateProjectEntry(string name, bool restoreVerified = true)
+            {
+                string dir = Directory.CreateDirectory(Path.Combine(tempDir, name)).FullName;
+                string csproj = Path.Combine(dir, $"{name}.csproj");
+                File.WriteAllText(csproj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+                Assert.IsTrue(CompilationEngine.TryCollectReferencedProjectInputs(
+                    csproj,
+                    [],
+                    out var trackedFiles,
+                    out var buildFiles,
+                    out var dirSources,
+                    out var watchedDirs));
+                var entry = new CompilationEngine.CachedReferencedProject(
+                    csproj,
+                    name,
+                    metadataRef,
+                    null,
+                    null,
+                    null,
+                    trackedFiles,
+                    buildFiles,
+                    dirSources,
+                    watchedDirs,
+                    restoreVerified);
+                return ($"{csproj}\00\0False", csproj, entry);
+            }
+
+            var a = CreateProjectEntry("ProjA");
+            var b = CreateProjectEntry("ProjB", restoreVerified: false);
+            var c = CreateProjectEntry("ProjC");
+            var d = CreateProjectEntry("ProjD");
+
+            cache.Set(a.Key, a.Entry);
+            cache.Set(b.Key, b.Entry);
+            Assert.AreEqual(2, cache.Count);
+
+            // Unverified entry B is skipped when restore verification is required, but reusable otherwise.
+            Assert.IsFalse(cache.TryGetFresh(b.Key, b.ProjectPath, requireRestoreVerified: true, out _));
+            Assert.IsTrue(cache.TryGetFresh(b.Key, b.ProjectPath, requireRestoreVerified: false, out _));
+
+            // Access A so B becomes least-recently-used.
+            Assert.IsTrue(cache.TryGetFresh(a.Key, a.ProjectPath, requireRestoreVerified: true, out _));
+
+            // Inserting C evicts LRU entry B.
+            cache.Set(c.Key, c.Entry);
+            Assert.AreEqual(2, cache.Count);
+            Assert.IsTrue(cache.ContainsKey(a.Key));
+            Assert.IsFalse(cache.ContainsKey(b.Key));
+            Assert.IsTrue(cache.ContainsKey(c.Key));
+
+            // Updating existing key A keeps capacity unchanged.
+            cache.Set(a.Key, a.Entry);
+            Assert.AreEqual(2, cache.Count);
+
+            // Deleting C on disk lets inserting D prune C instead of evicting live A.
+            Directory.Delete(Path.GetDirectoryName(c.ProjectPath)!, recursive: true);
+            cache.Set(d.Key, d.Entry);
+            Assert.AreEqual(2, cache.Count);
+            Assert.IsTrue(cache.ContainsKey(a.Key));
+            Assert.IsFalse(cache.ContainsKey(c.Key));
+            Assert.IsTrue(cache.ContainsKey(d.Key));
+
+            // Deleting A and querying evicts A immediately.
+            Directory.Delete(Path.GetDirectoryName(a.ProjectPath)!, recursive: true);
+            Assert.IsFalse(cache.TryGetFresh(a.Key, a.ProjectPath, requireRestoreVerified: true, out _));
+            Assert.AreEqual(1, cache.Count);
+            Assert.IsFalse(cache.ContainsKey(a.Key));
+
+            // Explicit Remove clears remaining entry.
+            cache.Remove(d.Key);
+            Assert.AreEqual(0, cache.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
     public void Compile_ReusedEngineDiscardsPreviousSemanticDiagnostics()
     {
         using var firstProject = TempContractProject.Create("FirstContract", 1);
