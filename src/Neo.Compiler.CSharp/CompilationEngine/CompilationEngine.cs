@@ -44,6 +44,7 @@ namespace Neo.Compiler
         private static readonly Guid FrameworkModuleVersionId = typeof(scfx::Neo.SmartContract.Framework.Attributes.SafeAttribute).Assembly.ManifestModule.ModuleVersionId;
         internal const string FrameworkAssemblyName = "Neo.SmartContract.Framework";
         private static readonly StringComparison ProjectPathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        private static readonly StringComparer ProjectPathComparer = StringComparer.FromComparison(ProjectPathComparison);
         private readonly Dictionary<string, MetadataReference> MetaReferences = new();
         private string? PreparedProjectPath;
         private string? ProjectPath;
@@ -71,7 +72,7 @@ namespace Neo.Compiler
         // parallelization make progress instead of funneling every restore/evaluate through a single
         // permit, which turned total suite time into the sum of every invocation.
         private static readonly SemaphoreSlim DotnetProcessSemaphore = new(2, 2);
-        private static readonly ConcurrentDictionary<ReferencedProjectCacheKey, CachedReferencedProject> ReferencedProjectCache = new();
+        private static readonly ConcurrentDictionary<string, CachedReferencedProject> ReferencedProjectCache = new(ProjectPathComparer);
 
         internal ImmutableArray<Diagnostic> GetSemanticDiagnostics(SyntaxTree tree)
         {
@@ -271,7 +272,7 @@ namespace Neo.Compiler
             }
         }
 
-        private bool TryCompileSourcesInMemory(CompilationSourceReferences references, string[] sourceFiles, out List<CompilationContext> contexts)
+        internal bool TryCompileSourcesInMemory(CompilationSourceReferences references, string[] sourceFiles, out List<CompilationContext> contexts)
         {
             contexts = [];
             if (references.Packages is { Length: > 0 })
@@ -281,7 +282,7 @@ namespace Neo.Compiler
 
             string[] projectPaths = references.Projects ?? [];
             List<CachedReferencedProject> resolvedProjects = new(projectPaths.Length);
-            HashSet<string> seenProjects = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            HashSet<string> seenProjects = new(ProjectPathComparer);
             foreach (string project in projectPaths)
             {
                 if (string.IsNullOrWhiteSpace(project) || !File.Exists(project))
@@ -744,39 +745,14 @@ namespace Neo.Compiler
 
                 if (exitCode != 0)
                 {
-                    string details = string.IsNullOrWhiteSpace(error)
-                        ? output.Trim()
-                        : string.IsNullOrWhiteSpace(output)
-                            ? error.Trim()
-                            : $"{error.Trim()}{Environment.NewLine}{output.Trim()}";
+                    string details = string.Join(
+                        Environment.NewLine,
+                        new[] { error.Trim(), output.Trim() }.Where(static text => !string.IsNullOrWhiteSpace(text)));
                     string operation = restore ? "dotnet restore" : "dotnet msbuild project evaluation";
                     throw new InvalidOperationException($"{operation} failed with exit code {exitCode} for '{csproj}': {details}");
                 }
 
-                if (!File.Exists(resultFile))
-                {
-                    throw new InvalidOperationException($"dotnet msbuild did not write project evaluation output for '{csproj}'.");
-                }
-
-                using FileStream stream = File.OpenRead(resultFile);
-                using JsonDocument evaluation = JsonDocument.Parse(stream);
-                JsonElement root = evaluation.RootElement;
-                if (!root.TryGetProperty("Items", out JsonElement items) ||
-                    !items.TryGetProperty("Compile", out JsonElement compileItems) ||
-                    !root.TryGetProperty("Properties", out JsonElement properties) ||
-                    !properties.TryGetProperty("DefineConstants", out JsonElement defineConstants))
-                {
-                    throw new InvalidOperationException($"dotnet msbuild returned incomplete project evaluation data for '{csproj}'.");
-                }
-
-                string[] sourceFiles = compileItems.EnumerateArray()
-                    .Select(item => item.GetProperty("FullPath").GetString()
-                        ?? throw new InvalidOperationException($"A Compile item in '{csproj}' did not have a FullPath."))
-                    .ToArray();
-                string[] preprocessorSymbols = (defineConstants.GetString() ?? string.Empty)
-                    .Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-                return (sourceFiles, preprocessorSymbols);
+                return ParseProjectEvaluationOutput(csproj, resultFile);
             }
             finally
             {
@@ -787,13 +763,38 @@ namespace Neo.Compiler
                         File.Delete(resultFile);
                     }
                 }
-                catch (IOException)
-                {
-                }
-                catch (UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                 }
             }
+        }
+
+        internal static (string[] SourceFiles, string[] PreprocessorSymbols) ParseProjectEvaluationOutput(string csproj, string resultFile)
+        {
+            if (!File.Exists(resultFile))
+            {
+                throw new InvalidOperationException($"dotnet msbuild did not write project evaluation output for '{csproj}'.");
+            }
+
+            using FileStream stream = File.OpenRead(resultFile);
+            using JsonDocument evaluation = JsonDocument.Parse(stream);
+            JsonElement root = evaluation.RootElement;
+            if (!root.TryGetProperty("Items", out JsonElement items) ||
+                !items.TryGetProperty("Compile", out JsonElement compileItems) ||
+                !root.TryGetProperty("Properties", out JsonElement properties) ||
+                !properties.TryGetProperty("DefineConstants", out JsonElement defineConstants))
+            {
+                throw new InvalidOperationException($"dotnet msbuild returned incomplete project evaluation data for '{csproj}'.");
+            }
+
+            string[] sourceFiles = compileItems.EnumerateArray()
+                .Select(item => item.GetProperty("FullPath").GetString()
+                    ?? throw new InvalidOperationException($"A Compile item in '{csproj}' did not have a FullPath."))
+                .ToArray();
+            string[] preprocessorSymbols = (defineConstants.GetString() ?? string.Empty)
+                .Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            return (sourceFiles, preprocessorSymbols);
         }
 
         private MetadataReference? GetReference(string name, JObject package, JObject assets, string folder, CSharpCompilationOptions compilationOptions)
@@ -954,7 +955,7 @@ namespace Neo.Compiler
             }
         }
 
-        private bool TryGetCachedReferencedProject(string csproj, out CachedReferencedProject cached)
+        internal bool TryGetCachedReferencedProject(string csproj, out CachedReferencedProject cached)
         {
             var key = CreateReferencedProjectCacheKey(csproj);
             if (ReferencedProjectCache.TryGetValue(key, out var entry) && IsReferencedProjectCacheFresh(csproj, entry))
@@ -980,9 +981,7 @@ namespace Neo.Compiler
             string assetsPath = Path.Combine(folder, "obj", "project.assets.json");
             string[] directoryBuildFiles = CollectDirectoryBuildFiles(folder);
             FileFingerprint[] projectDirectorySources = CollectProjectDirectorySources(folder);
-            HashSet<string> projectSourceSet = new(
-                projectDirectorySources.Select(f => f.Path),
-                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            HashSet<string> projectSourceSet = new(projectDirectorySources.Select(f => f.Path), ProjectPathComparer);
 
             List<FileFingerprint> trackedFiles = new();
             AddFileFingerprintIfExists(trackedFiles, csproj);
@@ -1007,23 +1006,22 @@ namespace Neo.Compiler
                 projectVersionPrefix,
                 projectVersionSuffix,
                 trackedFiles.ToArray(),
-                directoryBuildFiles,
+                directoryBuildFiles.Length,
                 projectDirectorySources);
 
             ReferencedProjectCache[CreateReferencedProjectCacheKey(csproj)] = entry;
             return entry;
         }
 
-        private ReferencedProjectCacheKey CreateReferencedProjectCacheKey(string csproj)
+        private string CreateReferencedProjectCacheKey(string csproj)
         {
-            string normalizedPath = OperatingSystem.IsWindows() ? csproj.ToUpperInvariant() : csproj;
-            return new ReferencedProjectCacheKey(normalizedPath, Options.Nullable, Options.Debug != CompilationOptions.DebugType.None);
+            return $"{csproj}\0{(int)Options.Nullable}\0{Options.Debug != CompilationOptions.DebugType.None}";
         }
 
         private static bool IsReferencedProjectCacheFresh(string csproj, CachedReferencedProject cached)
         {
-            string? folder = Path.GetDirectoryName(csproj);
-            if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder))
+            string folder = Path.GetDirectoryName(csproj)!;
+            if (!Directory.Exists(folder))
             {
                 return false;
             }
@@ -1036,17 +1034,9 @@ namespace Neo.Compiler
                 }
             }
 
-            string[] currentBuildFiles = CollectDirectoryBuildFiles(folder);
-            if (currentBuildFiles.Length != cached.DirectoryBuildFiles.Length)
+            if (CollectDirectoryBuildFiles(folder).Length != cached.DirectoryBuildFileCount)
             {
                 return false;
-            }
-            for (int i = 0; i < currentBuildFiles.Length; i++)
-            {
-                if (!string.Equals(currentBuildFiles[i], cached.DirectoryBuildFiles[i], ProjectPathComparison))
-                {
-                    return false;
-                }
             }
 
             FileFingerprint[] currentSources = CollectProjectDirectorySources(folder);
@@ -1145,21 +1135,16 @@ namespace Neo.Compiler
             return true;
         }
 
-        private readonly record struct ReferencedProjectCacheKey(
-            string ProjectPath,
-            NullableContextOptions Nullable,
-            bool DebugSymbols);
+        internal readonly record struct FileFingerprint(string Path, long Length, long LastWriteTimeUtcTicks);
 
-        private readonly record struct FileFingerprint(string Path, long Length, long LastWriteTimeUtcTicks);
-
-        private sealed record CachedReferencedProject(
+        internal sealed record CachedReferencedProject(
             string AssemblyName,
             MetadataReference MetadataReference,
             string? ProjectVersion,
             string? ProjectVersionPrefix,
             string? ProjectVersionSuffix,
             FileFingerprint[] TrackedFiles,
-            string[] DirectoryBuildFiles,
+            int DirectoryBuildFileCount,
             FileFingerprint[] ProjectDirectorySources);
 
         /// <summary>
