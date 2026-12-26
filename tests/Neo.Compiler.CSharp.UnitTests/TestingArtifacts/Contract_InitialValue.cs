@@ -13,10 +13,10 @@ public abstract class Contract_InitialValue(Neo.SmartContract.Testing.SmartContr
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_InitialValue"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""getDefaultName"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":false},{""name"":""getDefaultAge"",""parameters"":[],""returntype"":""Integer"",""offset"":14,""safe"":false},{""name"":""getInferredInteger"",""parameters"":[],""returntype"":""Integer"",""offset"":17,""safe"":false},{""name"":""getInferredBytes"",""parameters"":[],""returntype"":""ByteArray"",""offset"":20,""safe"":false},{""name"":""getDefaultOwner"",""parameters"":[],""returntype"":""Hash160"",""offset"":27,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_InitialValue"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""getDefaultName"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":false},{""name"":""getDefaultAge"",""parameters"":[],""returntype"":""Integer"",""offset"":14,""safe"":false},{""name"":""getInferredInteger"",""parameters"":[],""returntype"":""Integer"",""offset"":17,""safe"":false},{""name"":""getInferredBytes"",""parameters"":[],""returntype"":""ByteArray"",""offset"":20,""safe"":false},{""name"":""getDefaultOwner"",""parameters"":[],""returntype"":""Hash160"",""offset"":27,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
-    /// Optimization: "All"
+    /// Optimization: "All, NeoIr"
     /// </summary>
     public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADIMC0RlZmF1bHROYW1lQAASQAAqQAwEABEiM0AMFH7uGqvrZ+0deR1E5PX8866RcahxQNFOImM=").AsSerializable<Neo.SmartContract.NefFile>();
 

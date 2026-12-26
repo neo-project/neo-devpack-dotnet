@@ -1,15 +1,15 @@
 {
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_ArrowMethod#1": 271061,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_ArrowMethodNoReturn#1": 271342,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_Inline#1": 270911,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_Inline#2": 271164,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_Inline#3": 271805,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineCallerParameterScope#1": 271164,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineCallerParameterScope#2": 271078,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_ArrowMethod#1": 270450,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_ArrowMethodNoReturn#1": 270384,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_Inline#1": 270821,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_Inline#2": 270990,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_Inline#3": 271190,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineCallerParameterScope#1": 270992,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineCallerParameterScope#2": 270992,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineExtensionMethodReceiver#1": 1000100610,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineExtensionMethodReceiver#2": 271260,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NestedInline#1": 272027,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NoInline#1": 271522,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NoInline#2": 271779,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NoInline#3": 272374
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_InlineExtensionMethodReceiver#2": 271024,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NestedInline#1": 271831,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NoInline#1": 271326,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NoInline#2": 271494,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Inline.Test_NoInline#3": 271694
 }

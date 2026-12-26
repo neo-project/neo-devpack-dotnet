@@ -111,7 +111,7 @@ internal static class IrControlFlowSimplifier
                     bool takeJump = (op is OpCode.JMPIF or OpCode.JMPIF_L) ? flowTruth : !flowTruth;
                     int chosenTarget = takeJump ? takenId : fallId;
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0) { SourceLocation = term.SourceLocation });
                     block.PrimaryTargetBlockId = chosenTarget;
                     block.FallThroughBlockId = null;
                     branchesSimplified++;
@@ -121,7 +121,7 @@ internal static class IrControlFlowSimplifier
                 if (takenId == fallId && consumed is [{ Kind: var condKind }] && IrOptimizer.IsNonFaultingBooleanKind(condKind))
                 {
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0) { SourceLocation = term.SourceLocation });
                     block.PrimaryTargetBlockId = takenId;
                     block.FallThroughBlockId = null;
                     branchesSimplified++;
@@ -140,8 +140,8 @@ internal static class IrControlFlowSimplifier
                 {
                     int chosenTarget = taken ? relTaken : relFall;
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP));
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation });
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0) { SourceLocation = term.SourceLocation });
                     block.PrimaryTargetBlockId = chosenTarget;
                     block.FallThroughBlockId = null;
                     branchesSimplified++;
@@ -153,8 +153,8 @@ internal static class IrControlFlowSimplifier
                     IrOptimizer.IsNonFaultingIntegerKind(leftKind) && IrOptimizer.IsNonFaultingIntegerKind(rightKind))
                 {
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP));
-                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0));
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation });
+                    block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.JMP_L, branchTargetOffset: 0) { SourceLocation = term.SourceLocation });
                     block.PrimaryTargetBlockId = relTaken;
                     block.FallThroughBlockId = null;
                     branchesSimplified++;

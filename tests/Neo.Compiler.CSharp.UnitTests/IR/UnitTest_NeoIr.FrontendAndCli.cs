@@ -522,10 +522,96 @@ public partial class UnitTest_NeoIr
             Assert.IsNull(disabled.LastIrOptimizationReport);
             Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, "1");
             Assert.AreEqual("Basic", disabled.CreateResults().manifest.Extra!["nef"]!["optimization"]!.AsString());
+
+            // With env unset, Basic/All enable NeoIR by default while None keeps NeoIR off.
+            Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, null);
+            CompilationOptions defaultBasic = new();
+            Assert.IsTrue(defaultBasic.UseNeoIr);
+            Assert.IsTrue(defaultBasic.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(defaultBasic.IsNeoIrVerificationEnabled);
+
+            CompilationOptions defaultNone = new() { Optimize = CompilationOptions.OptimizationType.None };
+            Assert.IsFalse(defaultNone.UseNeoIr);
+            Assert.IsFalse(defaultNone.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(defaultNone.IsNeoIrVerificationEnabled);
+            var noneCtx = TestHelper.CompileSingleContract(Source, defaultNone);
+            Assert.IsTrue(noneCtx.Success, string.Join(Environment.NewLine, noneCtx.Diagnostics));
+            Assert.IsNull(noneCtx.LastIrOptimizationReport);
+
+            CompilationOptions defaultBasicWithDebug = new() { Debug = CompilationOptions.DebugType.Extended };
+            var defaultCtx = TestHelper.CompileSingleContract("""
+                using Neo.SmartContract.Framework;
+
+                public class DefaultNeoIrDebugContract : SmartContract
+                {
+                    private static int UnusedHelper(int v) => v + 1;
+                    public static int Main(int x) => x + (0 + 1);
+                }
+                """, defaultBasicWithDebug);
+            Assert.IsTrue(defaultCtx.Success, string.Join(Environment.NewLine, defaultCtx.Diagnostics));
+            Assert.IsTrue(defaultCtx.LastIrOptimizationReport is { HasChanges: true });
+            var debugInfo = defaultCtx.CreateDebugInformation();
+            var spV2 = (JObject)((JObject)((JArray)debugInfo["methods"]!)[0]!)["sequence-points-v2"]!;
+            Assert.IsTrue(spV2.Properties.Any(p => ((JObject)p.Value!)["optimization"]?.AsString() == "neoir"),
+                "Expected sequence-points-v2 entries to report 'neoir' optimization when NeoIR modified the contract.");
+
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("0", out bool falsy0) && !falsy0);
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("false", out bool falsyFalse) && !falsyFalse);
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("no", out bool falsyNo) && !falsyNo);
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("off", out bool falsyOff) && !falsyOff);
+            Assert.IsFalse(CompilationOptions.TryParseBooleanEnvironmentFlag("maybe", out _));
+            Assert.IsFalse(CompilationOptions.TryParseBooleanEnvironmentFlag("  ", out _));
         }
         finally
         {
             Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, previous);
+        }
+    }
+
+    [TestMethod]
+    public void Test_CliNoNeoIrAndStandaloneNefCompatibility()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"neo-ir-default-cli-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string sourcePath = Path.Combine(tempDir, "DefaultCliSample.cs");
+            File.WriteAllText(sourcePath, """
+                using Neo.SmartContract.Framework;
+
+                public class DefaultCliSample : SmartContract
+                {
+                    private static int Unused(int v) => v * 7;
+                    public static int AddOne(int x) => x + (0 + 1);
+                }
+                """);
+
+            // 1. Conflicting --neoir and --no-neoir must fail.
+            Assert.AreEqual(1, Program.Main(["--neoir", "--no-neoir", "-o", tempDir, sourcePath]));
+
+            // 2. --no-neoir disables NeoIR optimization and verification.
+            string noIrOut = Path.Combine(tempDir, "no-ir");
+            Assert.AreEqual(0, Program.Main(["--no-neoir", "-o", noIrOut, sourcePath]));
+            string noIrManifest = File.ReadAllText(Path.Combine(noIrOut, "DefaultCliSample.manifest.json"));
+            Assert.IsFalse(noIrManifest.Contains("NeoIr", StringComparison.Ordinal));
+
+            // 3. Default compilation enables NeoIR automatically.
+            string defaultOut = Path.Combine(tempDir, "default-ir");
+            Assert.AreEqual(0, Program.Main(["-o", defaultOut, sourcePath]));
+            string defaultManifest = File.ReadAllText(Path.Combine(defaultOut, "DefaultCliSample.manifest.json"));
+            StringAssert.Contains(defaultManifest, "NeoIr");
+
+            // 4. Standalone .nef optimization must still work without explicit NeoIR flags,
+            // while explicit --no-neoir on .nef is rejected.
+            string nefPath = Path.Combine(noIrOut, "DefaultCliSample.nef");
+            Assert.AreEqual(0, Program.Main([nefPath]));
+            Assert.IsTrue(File.Exists(Path.Combine(noIrOut, "DefaultCliSample.optimized.nef")));
+            Assert.AreEqual(1, Program.Main(["--no-neoir", nefPath]));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
         }
     }
 

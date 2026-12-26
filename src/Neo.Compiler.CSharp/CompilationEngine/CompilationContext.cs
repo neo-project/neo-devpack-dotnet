@@ -836,44 +836,14 @@ namespace Neo.Compiler
         {
             System.Collections.Generic.List<string> documents = [];
             System.Collections.Generic.List<JObject> methods = [];
+            string optimizationTag = LastIrOptimizationReport is { HasChanges: true }
+                ? CompilationOptions.OptimizationType.NeoIr.ToString().ToLowerInvariant()
+                : CompilationOptions.OptimizationType.None.ToString().ToLowerInvariant();
+
             foreach (var m in _methodsConverted.Concat(_contextualLambdas).Where(p => p.SyntaxNode is not null))
             {
-                System.Collections.Generic.List<JString> sequencePoints = [];
-                JObject sequencePointsV2 = new();
-
-                foreach (var ins in m.Instructions.Where(i => i.Location?.Source?.Location.SourceTree is not null))
-                {
-                    var doc = ins.Location!.Source!.Location.SourceTree!.FilePath;
-                    if (!string.IsNullOrEmpty(folder))
-                    {
-                        doc = Path.GetRelativePath(folder, doc);
-                    }
-
-                    var index = documents.IndexOf(doc);
-                    if (index == -1)
-                    {
-                        index = documents.Count;
-                        documents.Add(doc);
-                    }
-
-                    var range = ins.Location.Source.GetRange();
-                    var str = $"{ins.Offset}[{index}]{range}";
-
-                    sequencePoints.Add(new JString(str));
-
-                    // Create sequence-points-v2
-
-                    var v2 = new JObject();
-                    v2["optimization"] = CompilationOptions.OptimizationType.None.ToString().ToLowerInvariant();
-                    v2["source"] = ins.Location.Source.ToJson(index);
-
-                    if (ins.Location.Compiler != null)
-                    {
-                        v2["compiler"] = ins.Location.Compiler.ToJson();
-                    }
-
-                    sequencePointsV2[ins.Offset.ToString()] = v2;
-                }
+                (System.Collections.Generic.List<JString> sequencePoints, JObject sequencePointsV2) =
+                    BuildSequencePoints(m.Instructions, folder, documents, optimizationTag);
 
                 var jsonMethod = new JObject
                 {
@@ -913,6 +883,9 @@ namespace Neo.Compiler
                 if (synth.Instructions.Count == 0)
                     continue;
 
+                (System.Collections.Generic.List<JString> synthSequencePoints, JObject synthSequencePointsV2) =
+                    BuildSequencePoints(synth.Instructions, folder, documents, optimizationTag);
+
                 var synthJson = new JObject
                 {
                     ["id"] = synth.Name,
@@ -921,11 +894,11 @@ namespace Neo.Compiler
                     ["params"] = Array.Empty<JToken>(),
                     ["return"] = synth.ReturnType.ToString(),
                     ["variables"] = Array.Empty<JToken>(),
-                    ["sequence-points"] = Array.Empty<JToken>()
+                    ["sequence-points"] = synthSequencePoints.ToArray()
                 };
 
                 if (Options.Debug == CompilationOptions.DebugType.Extended)
-                    synthJson["sequence-points-v2"] = new JObject();
+                    synthJson["sequence-points-v2"] = synthSequencePointsV2;
 
                 methods.Add(synthJson);
             }
@@ -951,6 +924,53 @@ namespace Neo.Compiler
             }
 
             return ret;
+        }
+
+        private static (System.Collections.Generic.List<JString> SequencePoints, JObject SequencePointsV2) BuildSequencePoints(
+            IEnumerable<Instruction> instructions,
+            string folder,
+            System.Collections.Generic.List<string> documents,
+            string optimizationTag)
+        {
+            System.Collections.Generic.List<JString> sequencePoints = [];
+            JObject sequencePointsV2 = new();
+
+            foreach (var ins in instructions.Where(static i => i.Location?.Source?.Location.SourceTree is not null))
+            {
+                var doc = ins.Location!.Source!.Location.SourceTree!.FilePath;
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    doc = Path.GetRelativePath(folder, doc);
+                }
+
+                var index = documents.IndexOf(doc);
+                if (index == -1)
+                {
+                    index = documents.Count;
+                    documents.Add(doc);
+                }
+
+                var range = ins.Location.Source.GetRange();
+                var str = $"{ins.Offset}[{index}]{range}";
+
+                sequencePoints.Add(new JString(str));
+
+                // Create sequence-points-v2
+                var v2 = new JObject
+                {
+                    ["optimization"] = optimizationTag,
+                    ["source"] = ins.Location.Source.ToJson(index)
+                };
+
+                if (ins.Location.Compiler != null)
+                {
+                    v2["compiler"] = ins.Location.Compiler.ToJson();
+                }
+
+                sequencePointsV2[ins.Offset.ToString()] = v2;
+            }
+
+            return (sequencePoints, sequencePointsV2);
         }
 
         private void ProcessCompilationUnit(HashSet<INamedTypeSymbol> processed, SemanticModel model, CompilationUnitSyntax syntax)

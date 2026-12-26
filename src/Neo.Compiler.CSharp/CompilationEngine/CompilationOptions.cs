@@ -65,8 +65,10 @@ namespace Neo.Compiler
         public bool RunAnalyzers { get; set; }
 
         /// <summary>
-        /// Environment variable that switches the compiler to the full NeoIR pipeline when set to a truthy value
-        /// (<c>1</c>, <c>true</c>, <c>yes</c>, or <c>on</c>).
+        /// Environment variable that overrides whether the full NeoIR pipeline runs when
+        /// <see cref="UseNeoIr"/>, <see cref="OptimizeIr"/>, and <see cref="VerifyIr"/> are not explicitly set.
+        /// Accepts truthy values (<c>1</c>, <c>true</c>, <c>yes</c>, <c>on</c>) and falsy values
+        /// (<c>0</c>, <c>false</c>, <c>no</c>, <c>off</c>).
         /// </summary>
         public const string UseNeoIrEnvironmentVariable = "NEO_COMPILER_USE_NEOIR";
 
@@ -77,17 +79,18 @@ namespace Neo.Compiler
         /// <summary>
         /// Gets or sets whether the one-click NeoIR compilation pipeline is enabled
         /// (runs multi-pass NeoIR optimization and compile-time <c>NC5002</c> stack verification).
-        /// Setting this explicitly to <see langword="false"/> suppresses <see cref="UseNeoIrEnvironmentVariable"/>.
+        /// Defaults to <see langword="true"/> when <see cref="Optimize"/> is not <see cref="OptimizationType.None"/>.
+        /// Setting this explicitly overrides <see cref="UseNeoIrEnvironmentVariable"/>.
         /// </summary>
         public bool UseNeoIr
         {
-            get => _useNeoIr ?? false;
+            get => _useNeoIr ?? (Optimize != OptimizationType.None);
             set => _useNeoIr = value;
         }
 
         /// <summary>
         /// Gets or sets whether compile-time NeoIR stack and slot verification runs after method conversion.
-        /// Setting this explicitly to <see langword="false"/> suppresses <see cref="UseNeoIrEnvironmentVariable"/>.
+        /// Setting this explicitly overrides <see cref="UseNeoIrEnvironmentVariable"/> and the default optimization mode.
         /// </summary>
         public bool VerifyIr
         {
@@ -97,7 +100,7 @@ namespace Neo.Compiler
 
         /// <summary>
         /// Gets or sets whether multi-pass NeoIR optimizations and IR-to-bytecode lowering run during compilation.
-        /// Setting this explicitly to <see langword="false"/> suppresses <see cref="UseNeoIrEnvironmentVariable"/>.
+        /// Setting this explicitly overrides <see cref="UseNeoIrEnvironmentVariable"/> and the default optimization mode.
         /// </summary>
         public bool OptimizeIr
         {
@@ -105,15 +108,19 @@ namespace Neo.Compiler
             set => _optimizeIr = value;
         }
 
+        internal bool HasExplicitNeoIrOption => _useNeoIr.HasValue || _verifyIr.HasValue || _optimizeIr.HasValue;
+
         internal bool IsNeoIrOptimizationEnabled
         {
             get
             {
-                if (OptimizeIr || UseNeoIr || Optimize.HasFlag(OptimizationType.NeoIr))
+                if (_optimizeIr == true || _useNeoIr == true || Optimize.HasFlag(OptimizationType.NeoIr))
                     return true;
                 if (_optimizeIr == false || _useNeoIr == false)
                     return false;
-                return ParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable));
+                if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
+                    return envEnabled;
+                return Optimize != OptimizationType.None;
             }
         }
 
@@ -121,24 +128,48 @@ namespace Neo.Compiler
         {
             get
             {
-                if (VerifyIr || UseNeoIr || Optimize.HasFlag(OptimizationType.NeoIr))
+                if (_verifyIr == true || _useNeoIr == true || Optimize.HasFlag(OptimizationType.NeoIr))
                     return true;
                 if (_verifyIr == false || _useNeoIr == false)
                     return false;
-                return ParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable));
+                if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
+                    return envEnabled;
+                return Optimize != OptimizationType.None;
             }
         }
 
         internal static bool ParseBooleanEnvironmentFlag(string? value)
+            => TryParseBooleanEnvironmentFlag(value, out bool parsed) && parsed;
+
+        internal static bool TryParseBooleanEnvironmentFlag(string? value, out bool result)
         {
             if (string.IsNullOrWhiteSpace(value))
+            {
+                result = false;
                 return false;
+            }
 
             string trimmed = value.Trim();
-            return trimmed.Equals("1", StringComparison.Ordinal) ||
-                   trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                   trimmed.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
-                   trimmed.Equals("on", StringComparison.OrdinalIgnoreCase);
+            if (trimmed.Equals("1", StringComparison.Ordinal) ||
+                trimmed.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("on", StringComparison.OrdinalIgnoreCase))
+            {
+                result = true;
+                return true;
+            }
+
+            if (trimmed.Equals("0", StringComparison.Ordinal) ||
+                trimmed.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("no", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.Equals("off", StringComparison.OrdinalIgnoreCase))
+            {
+                result = false;
+                return true;
+            }
+
+            result = false;
+            return false;
         }
 
         public CSharpParseOptions GetParseOptions()

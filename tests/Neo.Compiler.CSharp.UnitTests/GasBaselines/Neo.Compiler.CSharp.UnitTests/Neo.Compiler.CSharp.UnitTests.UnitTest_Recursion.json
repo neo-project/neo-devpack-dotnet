@@ -9,11 +9,11 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_Factorial#7": 276153,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_Factorial#8": 277139,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_Factorial#9": 278124,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_HanoiTower#1": 272007,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_HanoiTower#2": 294676,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#1": 274792,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#2": 275949,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#3": 277488,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#4": 276877,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#5": 276265
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_HanoiTower#1": 272005,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_HanoiTower#2": 294425,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#1": 275102,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#2": 276336,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#3": 277953,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#4": 277303,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Recursion.Test_MutualRecursion#5": 276653
 }
