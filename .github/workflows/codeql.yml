@@ -14,6 +14,15 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_VERSION: 11.0.1xx
+  NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+  NuGetAudit: 'false'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     name: Analyze C#
@@ -30,7 +39,19 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v6.1.0
         with:
-          dotnet-version: 11.0.1xx
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ env.NUGET_PACKAGES }}
+          key: ${{ runner.os }}-dotnet-${{ env.DOTNET_VERSION }}-nuget-${{ hashFiles('NuGet.Config', 'src/Directory.Build.props', 'tests/Directory.Build.props', '**/*.csproj') }}
+
+      - name: Restore source projects
+        run: |
+          dotnet restore src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj
+          dotnet restore src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj
+          dotnet restore src/Neo.SmartContract.Template/Neo.SmartContract.Template.csproj
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4.39.7
@@ -39,9 +60,9 @@ jobs:
 
       - name: Build source projects
         run: |
-          dotnet build src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj --no-incremental
-          dotnet build src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj --no-incremental
-          dotnet build src/Neo.SmartContract.Template/Neo.SmartContract.Template.csproj --no-incremental
+          dotnet build src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj --no-incremental --no-restore
+          dotnet build src/Neo.SmartContract.Framework/Neo.SmartContract.Framework.csproj --no-incremental --no-restore
+          dotnet build src/Neo.SmartContract.Template/Neo.SmartContract.Template.csproj --no-incremental --no-restore
 
       - name: Analyze
         uses: github/codeql-action/analyze@v4.39.7

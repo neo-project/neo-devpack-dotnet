@@ -576,34 +576,17 @@ namespace Neo.Compiler
 
         public Compilation GetCompilation(string csproj)
         {
-            // Restore project
+            return GetCompilation(csproj, skipRestoreIfAssetsPresent: Options.SkipRestoreIfAssetsPresent);
+        }
 
+        private Compilation GetCompilation(string csproj, bool skipRestoreIfAssetsPresent)
+        {
             csproj = Path.GetFullPath(csproj);
             string folder = Path.GetDirectoryName(csproj)!;
             var assetsPath = Path.Combine(folder, "obj", "project.assets.json");
-            var shouldSkipRestore = Options.SkipRestoreIfAssetsPresent && File.Exists(assetsPath);
+            var shouldSkipRestore = skipRestoreIfAssetsPresent && File.Exists(assetsPath);
 
-            if (!shouldSkipRestore)
-            {
-                DotnetProcessSemaphore.Wait();
-                try
-                {
-                    using var process = Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "dotnet",
-                        Arguments = $"restore \"{csproj}\"",
-                        WorkingDirectory = folder
-                    });
-                    ArgumentNullException.ThrowIfNull(process);
-                    process.WaitForExit();
-                    if (process.ExitCode != 0)
-                        throw new InvalidOperationException($"dotnet restore failed with exit code {process.ExitCode} for '{csproj}'.");
-                }
-                finally
-                {
-                    DotnetProcessSemaphore.Release();
-                }
-            }
+            var (sourceFiles, preprocessorSymbols) = EvaluateProject(csproj, folder, restore: !shouldSkipRestore);
 
             if (!File.Exists(assetsPath))
             {
@@ -615,9 +598,8 @@ namespace Neo.Compiler
             XDocument document = XDocument.Load(csproj);
 
             // Extract Version information from the project file or its Directory.Build.props
-            ExtractVersionInfo(document, Path.GetDirectoryName(csproj)!);
+            ExtractVersionInfo(document, folder);
 
-            var (sourceFiles, preprocessorSymbols) = EvaluateProject(csproj, folder);
             var assets = (JObject)JToken.Parse(File.ReadAllBytes(assetsPath))!;
             List<MetadataReference> references = new(CommonReferences);
             CSharpCompilationOptions compilationOptions = new(OutputKind.DynamicallyLinkedLibrary, deterministic: true, nullableContextOptions: Options.Nullable, allowUnsafe: false);
@@ -632,8 +614,9 @@ namespace Neo.Compiler
             return CSharpCompilation.Create(assets["project"]!["restore"]!["projectName"]!.GetString(), syntaxTrees, references, compilationOptions);
         }
 
-        private static (string[] SourceFiles, string[] PreprocessorSymbols) EvaluateProject(string csproj, string folder)
+        private static (string[] SourceFiles, string[] PreprocessorSymbols) EvaluateProject(string csproj, string folder, bool restore)
         {
+            string resultFile = Path.Combine(Path.GetTempPath(), $"neo-msbuild-eval-{Guid.NewGuid():N}.json");
             var startInfo = new ProcessStartInfo
             {
                 FileName = "dotnet",
@@ -645,55 +628,94 @@ namespace Neo.Compiler
             };
             startInfo.ArgumentList.Add("msbuild");
             startInfo.ArgumentList.Add(csproj);
+            startInfo.ArgumentList.Add("-nr:false");
+            if (restore)
+            {
+                startInfo.ArgumentList.Add("-restore");
+                startInfo.ArgumentList.Add("-t:GetTargetFrameworks");
+                startInfo.ArgumentList.Add("-p:NuGetAudit=false");
+            }
             startInfo.ArgumentList.Add("-nologo");
             startInfo.ArgumentList.Add("-verbosity:quiet");
             startInfo.ArgumentList.Add("-getItem:Compile");
             startInfo.ArgumentList.Add("-getProperty:DefineConstants");
+            startInfo.ArgumentList.Add($"-getResultOutputFile:{resultFile}");
 
-            DotnetProcessSemaphore.Wait();
-            string output;
-            string error;
-            int exitCode;
             try
             {
-                using var process = Process.Start(startInfo);
-                ArgumentNullException.ThrowIfNull(process);
-                Task<string> standardOutput = process.StandardOutput.ReadToEndAsync();
-                Task<string> standardError = process.StandardError.ReadToEndAsync();
-                process.WaitForExit();
+                DotnetProcessSemaphore.Wait();
+                string output;
+                string error;
+                int exitCode;
+                try
+                {
+                    using var process = Process.Start(startInfo);
+                    ArgumentNullException.ThrowIfNull(process);
+                    Task<string> standardOutput = process.StandardOutput.ReadToEndAsync();
+                    Task<string> standardError = process.StandardError.ReadToEndAsync();
+                    process.WaitForExit();
 
-                output = standardOutput.GetAwaiter().GetResult();
-                error = standardError.GetAwaiter().GetResult();
-                exitCode = process.ExitCode;
+                    output = standardOutput.GetAwaiter().GetResult();
+                    error = standardError.GetAwaiter().GetResult();
+                    exitCode = process.ExitCode;
+                }
+                finally
+                {
+                    DotnetProcessSemaphore.Release();
+                }
+
+                if (exitCode != 0)
+                {
+                    string details = string.IsNullOrWhiteSpace(error)
+                        ? output.Trim()
+                        : string.IsNullOrWhiteSpace(output)
+                            ? error.Trim()
+                            : $"{error.Trim()}{Environment.NewLine}{output.Trim()}";
+                    string operation = restore ? "dotnet restore" : "dotnet msbuild project evaluation";
+                    throw new InvalidOperationException($"{operation} failed with exit code {exitCode} for '{csproj}': {details}");
+                }
+
+                if (!File.Exists(resultFile))
+                {
+                    throw new InvalidOperationException($"dotnet msbuild did not write project evaluation output for '{csproj}'.");
+                }
+
+                using FileStream stream = File.OpenRead(resultFile);
+                using JsonDocument evaluation = JsonDocument.Parse(stream);
+                JsonElement root = evaluation.RootElement;
+                if (!root.TryGetProperty("Items", out JsonElement items) ||
+                    !items.TryGetProperty("Compile", out JsonElement compileItems) ||
+                    !root.TryGetProperty("Properties", out JsonElement properties) ||
+                    !properties.TryGetProperty("DefineConstants", out JsonElement defineConstants))
+                {
+                    throw new InvalidOperationException($"dotnet msbuild returned incomplete project evaluation data for '{csproj}'.");
+                }
+
+                string[] sourceFiles = compileItems.EnumerateArray()
+                    .Select(item => item.GetProperty("FullPath").GetString()
+                        ?? throw new InvalidOperationException($"A Compile item in '{csproj}' did not have a FullPath."))
+                    .ToArray();
+                string[] preprocessorSymbols = (defineConstants.GetString() ?? string.Empty)
+                    .Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+                return (sourceFiles, preprocessorSymbols);
             }
             finally
             {
-                DotnetProcessSemaphore.Release();
+                try
+                {
+                    if (File.Exists(resultFile))
+                    {
+                        File.Delete(resultFile);
+                    }
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
             }
-
-            if (exitCode != 0)
-            {
-                throw new InvalidOperationException($"dotnet msbuild project evaluation failed with exit code {exitCode} for '{csproj}': {error.Trim()}");
-            }
-
-            using JsonDocument evaluation = JsonDocument.Parse(output);
-            JsonElement root = evaluation.RootElement;
-            if (!root.TryGetProperty("Items", out JsonElement items) ||
-                !items.TryGetProperty("Compile", out JsonElement compileItems) ||
-                !root.TryGetProperty("Properties", out JsonElement properties) ||
-                !properties.TryGetProperty("DefineConstants", out JsonElement defineConstants))
-            {
-                throw new InvalidOperationException($"dotnet msbuild returned incomplete project evaluation data for '{csproj}'.");
-            }
-
-            string[] sourceFiles = compileItems.EnumerateArray()
-                .Select(item => item.GetProperty("FullPath").GetString()
-                    ?? throw new InvalidOperationException($"A Compile item in '{csproj}' did not have a FullPath."))
-                .ToArray();
-            string[] preprocessorSymbols = (defineConstants.GetString() ?? string.Empty)
-                .Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-            return (sourceFiles, preprocessorSymbols);
         }
 
         private MetadataReference? GetReference(string name, JObject package, JObject assets, string folder, CSharpCompilationOptions compilationOptions)
@@ -784,7 +806,8 @@ namespace Neo.Compiler
             string? projectVersionSuffix = ProjectVersionSuffix;
             try
             {
-                return GetCompilation(csproj);
+                // Parent project restore already restores transitive ProjectReferences.
+                return GetCompilation(csproj, skipRestoreIfAssetsPresent: true);
             }
             finally
             {
