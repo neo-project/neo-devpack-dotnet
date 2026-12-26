@@ -23,6 +23,8 @@ namespace Neo.Compiler
         private const string CatalogBase =
             "https://github.com/neo-project/neo-devpack-dotnet/blob/master-n3/docs/diagnostics/catalog.md#";
 
+        internal static string GetHelpLinkUri(string id) => CatalogBase + id.ToLowerInvariant();
+
         public Diagnostic Diagnostic { get; }
 
         private CompilationException(Location? location, string id, string message, Exception? innerException = null)

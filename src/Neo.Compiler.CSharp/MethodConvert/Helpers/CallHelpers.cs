@@ -126,13 +126,20 @@ internal partial class MethodConvert
                 && convert.Instructions[0].OpCode == OpCode.RET
                 && !symbol.IsExtern)
                 return;  // Do not call meaningless contructors
-            if (NeedInstanceConstructor(symbol) && convert != null && convert.Instructions.Count >= 2)
+            if (NeedInstanceConstructor(symbol)
+                && convert != null
+                && convert.Instructions.Count >= 2
+                && (symbol.MethodKind == MethodKind.Constructor || symbol.ReturnsVoid))
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless contructors
+                {
+                    if (instanceOnStack && symbol.MethodKind != MethodKind.Constructor)
+                        Drop();
+                    return;  // Do not call meaningless constructors or empty void instance methods
+                }
             }
 
             if (instanceOnStack && convert is not null
@@ -217,13 +224,23 @@ internal partial class MethodConvert
                 && convert.Instructions[0].OpCode == OpCode.RET
                 && !symbol.IsExtern)
                 return;  // Do not call meaningless contructors
-            if (NeedInstanceConstructor(symbol) && convert != null && convert.Instructions.Count >= 2)
+            if (NeedInstanceConstructor(symbol)
+                && convert != null
+                && convert.Instructions.Count >= 2
+                && (symbol.MethodKind == MethodKind.Constructor || (symbol.ReturnsVoid && arguments.Length == 0)))
             {
                 Instruction initslot = convert.Instructions[0];
                 Instruction ret = convert.Instructions[1];
                 if (initslot.OpCode == OpCode.INITSLOT && initslot.Operand?[0] == 0 && initslot.Operand[1] == 1
                  && ret.OpCode == OpCode.RET)
-                    return;  // Do not call meaningless contructors
+                {
+                    if (symbol.MethodKind == MethodKind.Constructor || IsNonFaultingReceiver(model, instanceExpression))
+                        return;  // Do not call meaningless constructors or empty void instance methods on safe receivers
+
+                    ConvertInstanceExpression(model, instanceExpression);
+                    Drop();
+                    return;
+                }
             }
 
             // Fix the receiver before argument evaluation: an argument can replace it,
@@ -258,6 +275,13 @@ internal partial class MethodConvert
             PopOutStaticFieldSyncScope();
         }
     }
+
+    private static bool IsNonFaultingReceiver(SemanticModel model, ExpressionSyntax? receiver) => receiver switch
+    {
+        null or ThisExpressionSyntax => true,
+        IdentifierNameSyntax id => model.GetSymbolInfo(id).Symbol is ILocalSymbol or IParameterSymbol or IFieldSymbol { IsStatic: true },
+        _ => false,
+    };
 
     private static bool HasPotentialSideEffects(SemanticModel model, SyntaxNode node)
     {
@@ -1165,8 +1189,11 @@ internal partial class MethodConvert
             AddInstruction(OpCode.SWAP);
             AddInstruction(OpCode.DROP);
         }
+        Instruction callInstruction = AddInstruction(OpCode.CALLA);
+        int argumentCount = symbol.Parameters.Length + (NeedInstanceConstructor(symbol) ? 1 : 0);
+        callInstruction.IndirectCallSignature = new IR.IrCallSignature(argumentCount, !symbol.ReturnsVoid);
         var callInfo = (receiverType, index, symbol);
-        _virtualCallInstructions[AddInstruction(OpCode.CALLA)] = callInfo;
+        _virtualCallInstructions[callInstruction] = callInfo;
     }
 
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null, bool isVTableEntry = false)

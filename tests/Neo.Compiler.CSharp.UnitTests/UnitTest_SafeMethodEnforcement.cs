@@ -1660,16 +1660,24 @@ public class InstanceSafeContract : SmartContract
     private static int Sum4(int a, int b, int c, int d) => a + b + c + d;
     private static int Sum5(int a, int b, int c, int d, int e) => a + b + c + d + e;
 
+    // Discard surplus stack items so each raw wrapper matches its C# signature.
     [OpCode(OpCode.OVER)]
+    [OpCode(OpCode.NIP)]
+    [OpCode(OpCode.NIP)]
     private static extern int VmOver(int a, int b);
 
     [OpCode(OpCode.TUCK)]
+    [OpCode(OpCode.NIP)]
+    [OpCode(OpCode.NIP)]
     private static extern int VmTuck(int a, int b);
 
     [OpCode(OpCode.ROT)]
+    [OpCode(OpCode.NIP)]
+    [OpCode(OpCode.NIP)]
     private static extern int VmRot(int a, int b, int c);
 
     [OpCode(OpCode.PICK)]
+    [OpCode(OpCode.NIP)]
     private static extern int VmPick(int a, int idx);
 
     [OpCode(OpCode.ROLL)]
@@ -1679,6 +1687,7 @@ public class InstanceSafeContract : SmartContract
     private static extern void VmXDrop(int a, int idx);
 
     [OpCode(OpCode.REVERSEN)]
+    [OpCode(OpCode.DROP)]
     private static extern void VmReverseN(int a, int count);
 
     [OpCode(OpCode.MEMCPY)]

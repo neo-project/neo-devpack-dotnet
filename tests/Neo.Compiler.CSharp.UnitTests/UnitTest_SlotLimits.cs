@@ -123,6 +123,8 @@ public class Contract : SmartContract
         for (var i = 0; i < staticSlotCount; i++)
         {
             fields.Append("    private static int Field").Append(i).AppendLine(";");
+            // Keep every slot live even when NeoIR propagates read-only fields.
+            body.Append("        Field").Append(i).AppendLine("++;");
             body.Append("        sum += Field").Append(i).AppendLine(";");
         }
 
