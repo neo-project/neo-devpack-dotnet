@@ -641,21 +641,29 @@ internal partial class MethodConvert
 
     private bool IsAddressableArrayElement(SemanticModel model, ElementAccessExpressionSyntax elementAccess)
     {
-        if (elementAccess.ArgumentList.Arguments.Count != 1 ||
-            model.GetSymbolInfo(elementAccess).Symbol is IPropertySymbol)
+        if (model.GetSymbolInfo(elementAccess).Symbol is IPropertySymbol)
             return false;
 
         ITypeSymbol? receiverType = model.GetTypeInfo(elementAccess.Expression).Type;
-        if (receiverType is null || ResolveTypeParameters(model, receiverType) is not IArrayTypeSymbol { Rank: 1 })
+        if (receiverType is null || ResolveTypeParameters(model, receiverType) is not IArrayTypeSymbol arrayType)
             return false;
 
-        ExpressionSyntax indexExpression = elementAccess.ArgumentList.Arguments[0].Expression;
-        if (indexExpression is RangeExpressionSyntax)
+        if (elementAccess.ArgumentList.Arguments.Count != arrayType.Rank)
             return false;
 
-        TypeInfo indexType = model.GetTypeInfo(indexExpression);
-        return indexType.Type?.ToDisplayString() != "System.Range" &&
-               indexType.ConvertedType?.ToDisplayString() != "System.Range";
+        foreach (ArgumentSyntax argument in elementAccess.ArgumentList.Arguments)
+        {
+            ExpressionSyntax indexExpression = argument.Expression;
+            if (indexExpression is RangeExpressionSyntax)
+                return false;
+
+            TypeInfo indexType = model.GetTypeInfo(indexExpression);
+            if (indexType.Type?.ToDisplayString() == "System.Range" ||
+                indexType.ConvertedType?.ToDisplayString() == "System.Range")
+                return false;
+        }
+
+        return true;
     }
 
     private static bool IsAddressableField(IFieldSymbol field)
@@ -706,20 +714,9 @@ internal partial class MethodConvert
             unwrapped is ElementAccessExpressionSyntax elementAccess &&
             IsAddressableArrayElement(model, elementAccess))
         {
-            // Capture both array and index in left-to-right order so later arguments
-            // cannot redirect the array or mutate the index, and probe bounds immediately.
-            byte arraySlot = AddAnonymousVariable();
-            ConvertExpression(model, elementAccess.Expression);
-            AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STLOC, arraySlot);
-
-            byte indexSlot = AddAnonymousVariable();
-            ConvertExpression(model, elementAccess.ArgumentList.Arguments[0].Expression);
-            AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STLOC, indexSlot);
-
-            AddInstruction(OpCode.PICKITEM);
-            AddInstruction(OpCode.DROP);
+            // Capture the innermost array container and final index in left-to-right order
+            // so later arguments cannot redirect the array or mutate indices, and probe bounds immediately.
+            EmitByRefArrayElementCapture(model, elementAccess, out byte arraySlot, out byte indexSlot, probeElement: true);
 
             return () => ProcessByRefArrayElement(model, parameter, elementAccess,
                 captureOnly: false, arraySlot, indexSlot);
@@ -799,6 +796,38 @@ internal partial class MethodConvert
         }
     }
 
+    private void EmitByRefArrayElementCapture(
+        SemanticModel model,
+        ElementAccessExpressionSyntax elementAccess,
+        out byte arraySlot,
+        out byte indexSlot,
+        bool probeElement)
+    {
+        SeparatedSyntaxList<ArgumentSyntax> arguments = elementAccess.ArgumentList.Arguments;
+        ConvertExpression(model, elementAccess.Expression);
+        if (arguments.Count > 1)
+            EmitArrayDimensionNavigation(model, arguments, arguments.Count - 1);
+
+        arraySlot = AddAnonymousVariable();
+        AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.STLOC, arraySlot);
+
+        ConvertExpression(model, arguments[^1].Expression);
+        indexSlot = AddAnonymousVariable();
+        if (probeElement)
+        {
+            AddInstruction(OpCode.DUP);
+            AccessSlot(OpCode.STLOC, indexSlot);
+            AddInstruction(OpCode.PICKITEM);
+            AddInstruction(OpCode.DROP);
+        }
+        else
+        {
+            AccessSlot(OpCode.STLOC, indexSlot);
+            AddInstruction(OpCode.DROP);
+        }
+    }
+
     private void ProcessByRefArrayElement(
         SemanticModel model,
         IParameterSymbol parameter,
@@ -822,14 +851,7 @@ internal partial class MethodConvert
         }
         else
         {
-            arraySlot = AddAnonymousVariable();
-            indexSlot = AddAnonymousVariable();
-            ConvertExpression(model, elementAccess.Expression);
-            AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STLOC, arraySlot);
-            ConvertExpression(model, elementAccess.ArgumentList.Arguments[0].Expression);
-            AccessSlot(OpCode.STLOC, indexSlot);
-            AddInstruction(OpCode.DROP);
+            EmitByRefArrayElementCapture(model, elementAccess, out arraySlot, out indexSlot, probeElement: false);
         }
 
         AccessSlot(OpCode.LDLOC, arraySlot);

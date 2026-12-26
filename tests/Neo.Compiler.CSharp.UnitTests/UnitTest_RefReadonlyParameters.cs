@@ -832,6 +832,8 @@ public class UnitTest_RefReadonlyParameters
 
             private static int s_aliasVal = 1;
             private static int[] s_items = new int[] { 10, 20 };
+            private static int[,] s_matrix = new int[,] { { 1, 2 }, { 3, 4 } };
+            private static int s_indexTrace = 0;
 
             private static int MutateIntArrayAndReadIn(int[] items, in int x)
             {
@@ -887,6 +889,87 @@ public class UnitTest_RefReadonlyParameters
 
             private static int IgnoreInElement(in int x, int dummy) => dummy;
             private static int IgnoreSingleInElement(in int x) => 7;
+
+            private static int MutateMatrixAndReadIn(int[,] matrix, in int x)
+            {
+                matrix[1, 0] = 99;
+                return x;
+            }
+
+            private static int MutateMatrixAndReadRefReadonly(int[,] matrix, ref readonly int x)
+            {
+                matrix[1, 0] = 77;
+                return x;
+            }
+
+            private static int MutateStaticMatrixAndRead(ref readonly int x)
+            {
+                s_matrix[1, 0] = 88;
+                return x;
+            }
+
+            private static int MutateCubeAndReadIn(int[,,] cube, in int x)
+            {
+                cube[1, 0, 2] = 66;
+                return x;
+            }
+
+            private static int MutateByteMatrixAndReadIn(byte[,] bytes, in byte x)
+            {
+                bytes[1, 0] = 55;
+                return x;
+            }
+
+            private static string MutateStringMatrixAndReadIn(string[,] grid, in string x)
+            {
+                grid[1, 0] = "after";
+                return x;
+            }
+
+            private static int MutateStructMatrixFieldAndRead(MutableCounter[,] counters, in MutableCounter c)
+            {
+                counters[1, 0].Value = 99;
+                return c.Value;
+            }
+
+            private static int ReplaceStructMatrixAndRead(MutableCounter[,] counters, ref readonly MutableCounter c)
+            {
+                counters[1, 0] = new MutableCounter { Value = 77 };
+                return c.Value;
+            }
+
+            private static int DefensiveCopyStructMatrix(MutableCounter[,] counters, in MutableCounter c)
+            {
+                int first = c.Increment();
+                return first * 10 + counters[1, 0].Value;
+            }
+
+            private static int TraceIndex(int value, int digit)
+            {
+                s_indexTrace = s_indexTrace * 10 + digit;
+                return value;
+            }
+
+            private static int MutateMatrixAndIndices(ref int[,] matrix, ref int row, ref int col)
+            {
+                s_indexTrace = s_indexTrace * 10 + 3;
+                matrix[1, 0] = 55;
+                row = 0;
+                col = 1;
+                matrix = new int[,] { { 999, 888 }, { 777, 666 } };
+                return 0;
+            }
+
+            private static int RecurseInWithMatrixElement(int[,] matrix, in int a, in int b, int depth)
+            {
+                if (depth == 0)
+                {
+                    matrix[1, 0] = 7;
+                    return a * 10 + b;
+                }
+                int inner = RecurseInWithMatrixElement(matrix, in a, b + 1, depth - 1);
+                return inner * 100 + a * 10 + b;
+            }
 
             private static int IndirectA(in int x, int n)
             {
@@ -1086,6 +1169,97 @@ public class UnitTest_RefReadonlyParameters
                 return singleParam ? IgnoreSingleInElement(in items[^distance]) : IgnoreInElement(in items[^distance], 1);
             }
 
+            public static int TestMultidimensionalArrayElementAliasing()
+            {
+                // 2D int[,] with `in`
+                int[,] m1 = new int[,] { { 1, 2 }, { 3, 4 } };
+                int r1 = MutateMatrixAndReadIn(m1, in m1[1, 0]);                                // 99
+
+                // 2D int[,] with `ref readonly` (both `ref` and implicit call forms)
+                int[,] m2 = new int[,] { { 1, 2 }, { 3, 4 } };
+                int r2 = MutateMatrixAndReadRefReadonly(m2, ref m2[1, 0]);                      // 77
+                int[,] m3 = new int[,] { { 1, 2 }, { 3, 4 } };
+                int r3 = MutateMatrixAndReadRefReadonly(m3, m3[1, 0]);                          // 77
+
+                // Single-parameter call (ProcessByRefArrayElement without CaptureByRefArgument)
+                s_matrix = new int[,] { { 1, 2 }, { 3, 4 } };
+                int r4 = MutateStaticMatrixAndRead(in s_matrix[1, 0]);                          // 88
+
+                // 3D int[,,]
+                int[,,] cube = new int[,,]
+                {
+                    { { 1, 2, 3 }, { 4, 5, 6 } },
+                    { { 7, 8, 9 }, { 10, 11, 12 } }
+                };
+                int r5 = MutateCubeAndReadIn(cube, in cube[1, 0, 2]);                           // 66
+
+                // 2D byte[,] (both initializer and allocated NEWBUFFER forms)
+                byte[,] b1 = new byte[,] { { 1, 2 }, { 3, 4 } };
+                int r6 = MutateByteMatrixAndReadIn(b1, in b1[1, 0]);                            // 55
+                byte[,] b2 = new byte[2, 2];
+                b2[1, 0] = 9;
+                int r7 = MutateByteMatrixAndReadIn(b2, in b2[1, 0]);                            // 55
+
+                // 2D string[,]
+                string[,] grid = new string[,] { { "a", "b" }, { "before", "d" } };
+                string s8 = MutateStringMatrixAndReadIn(grid, in grid[1, 0]);                   // "after"
+
+                // 2D struct[,] (field mutation, replacement, defensive copy)
+                MutableCounter[,] c1 = new MutableCounter[,]
+                {
+                    { new MutableCounter { Value = 1 }, new MutableCounter { Value = 2 } },
+                    { new MutableCounter { Value = 3 }, new MutableCounter { Value = 4 } }
+                };
+                int r9 = MutateStructMatrixFieldAndRead(c1, in c1[1, 0]);                       // 99
+
+                MutableCounter[,] c2 = new MutableCounter[,]
+                {
+                    { new MutableCounter { Value = 1 }, new MutableCounter { Value = 2 } },
+                    { new MutableCounter { Value = 3 }, new MutableCounter { Value = 4 } }
+                };
+                int r10 = ReplaceStructMatrixAndRead(c2, ref c2[1, 0]);                         // 77
+
+                MutableCounter[,] c3 = new MutableCounter[,]
+                {
+                    { new MutableCounter { Value = 1 }, new MutableCounter { Value = 2 } },
+                    { new MutableCounter { Value = 3 }, new MutableCounter { Value = 4 } }
+                };
+                int r11 = DefensiveCopyStructMatrix(c3, in c3[1, 0]);                           // 43 (4 * 10 + 3)
+
+                // Evaluation order & once-only evaluation of indices when a later argument mutates matrix and indices
+                s_indexTrace = 0;
+                int[,] evalMatrix = new int[,] { { 10, 20 }, { 30, 40 } };
+                int row = 1;
+                int col = 0;
+                int r12 = ReadIntElementWithSideEffect(
+                    in evalMatrix[TraceIndex(row, 1), TraceIndex(col, 2)],
+                    MutateMatrixAndIndices(ref evalMatrix, ref row, ref col));                  // 55, trace 123
+
+                // Recursive forwarding of multidimensional array element
+                int[,] recMatrix = new int[,] { { 1, 2 }, { 3, 4 } };
+                int r13 = RecurseInWithMatrixElement(recMatrix, in recMatrix[1, 0], 1, 2);      // 737271
+
+                return (r1 == 99 ? 1 : 0)
+                    + (r2 == 77 ? 2 : 0)
+                    + (r3 == 77 ? 4 : 0)
+                    + (r4 == 88 ? 8 : 0)
+                    + (r5 == 66 ? 16 : 0)
+                    + (r6 == 55 ? 32 : 0)
+                    + (r7 == 55 ? 64 : 0)
+                    + (s8 == "after" ? 128 : 0)
+                    + (r9 == 99 ? 256 : 0)
+                    + (r10 == 77 ? 512 : 0)
+                    + (r11 == 43 && c3[1, 0].Value == 3 ? 1024 : 0)
+                    + (r12 == 55 && s_indexTrace == 123 && row == 0 && col == 1 && evalMatrix[0, 0] == 999 ? 2048 : 0)
+                    + (r13 == 737271 && recMatrix[1, 0] == 7 ? 4096 : 0);                       // 8191
+            }
+
+            public static int TestMultidimensionalArrayBoundsProbe(bool singleParam, bool nullArray, int row, int col)
+            {
+                int[,] matrix = nullArray ? null! : new int[,] { { 1, 2 }, { 3, 4 } };
+                return singleParam ? IgnoreSingleInElement(in matrix[row, col]) : IgnoreInElement(in matrix[row, col], 1);
+            }
+
             public static int TestIndirectRecursionByRef()
             {
                 // Exact A -> B -> A
@@ -1212,6 +1386,7 @@ public class UnitTest_RefReadonlyParameters
         var contract = engine.Deploy<RefReadonlyRegressionContractProxy>(context.CreateExecutable(), context.CreateManifest());
 
         Assert.AreEqual(new BigInteger(4095), contract.TestFromEndArrayElementAliasing());
+        Assert.AreEqual(new BigInteger(8191), contract.TestMultidimensionalArrayElementAliasing());
         Assert.AreEqual(new BigInteger(4095), contract.TestIndirectRecursionByRef());
 
         Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(true, false, 0));
@@ -1222,6 +1397,15 @@ public class UnitTest_RefReadonlyParameters
         Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(false, false, -1));
         Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(true, true, 1));
         Assert.ThrowsExactly<TestException>(() => contract.TestFromEndArrayBoundsProbe(false, true, 1));
+
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(true, false, 2, 0));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(false, false, 2, 0));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(true, false, 0, 2));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(false, false, 0, 2));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(true, false, -1, 0));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(false, false, 0, -1));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(true, true, 0, 0));
+        Assert.ThrowsExactly<TestException>(() => contract.TestMultidimensionalArrayBoundsProbe(false, true, 0, 0));
     }
 
     public abstract class RefReadonlyContractProxy(SmartContractInitialize initialize)
@@ -1256,6 +1440,8 @@ public class UnitTest_RefReadonlyParameters
     {
         [DisplayName("testFromEndArrayElementAliasing")] public abstract BigInteger? TestFromEndArrayElementAliasing();
         [DisplayName("testFromEndArrayBoundsProbe")] public abstract BigInteger? TestFromEndArrayBoundsProbe(bool singleParam, bool nullArray, BigInteger distance);
+        [DisplayName("testMultidimensionalArrayElementAliasing")] public abstract BigInteger? TestMultidimensionalArrayElementAliasing();
+        [DisplayName("testMultidimensionalArrayBoundsProbe")] public abstract BigInteger? TestMultidimensionalArrayBoundsProbe(bool singleParam, bool nullArray, BigInteger row, BigInteger col);
         [DisplayName("testIndirectRecursionByRef")] public abstract BigInteger? TestIndirectRecursionByRef();
     }
 }
