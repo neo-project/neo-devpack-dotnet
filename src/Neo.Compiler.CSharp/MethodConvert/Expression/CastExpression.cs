@@ -50,9 +50,9 @@ internal partial class MethodConvert
         ITypeSymbol? sType = rawSourceType is null ? null : ResolveTypeParameters(model, rawSourceType);
         ITypeSymbol tType = ResolveTypeParameters(model, rawTargetType);
 
-        // (Func<int, int>)(x => x + 1) and (Func<int, int>)Method create a delegate exactly like
-        // assigning the lambda or method group to a delegate variable; the operand has no type.
-        if (sType is null && tType.TypeKind == TypeKind.Delegate)
+        // (Func<int, int>)(x => x + 1), (Func<int, int>)Method, and (int[])[1, 2] provide a
+        // target type for an operand that has no natural type of its own.
+        if (sType is null && (tType.TypeKind == TypeKind.Delegate || expression.Expression is CollectionExpressionSyntax))
         {
             ConvertExpression(model, expression.Expression);
             return;
@@ -60,6 +60,31 @@ internal partial class MethodConvert
 
         if (sType is not null && IsByteArrayToByteStringCast(sType, tType) && TryConvertConstantByteArrayToByteString(model, expression.Expression))
             return;
+
+        if (tType.IsSpanType())
+        {
+            if (UnwrapParentheses(expression.Expression).IsKind(SyntaxKind.NullLiteralExpression))
+            {
+                PushDefault(tType);
+                return;
+            }
+
+            if (sType?.SpecialType == SpecialType.System_String)
+                throw CompilationException.UnsupportedSyntax(expression, StringToReadOnlySpanCharNotSupportedMessage);
+
+            if (sType is IArrayTypeSymbol)
+            {
+                ConvertExpression(model, expression.Expression);
+                EmitNullToEmptySpan(tType);
+                return;
+            }
+
+            if (sType is not null && sType.IsSpanType())
+            {
+                ConvertExpression(model, expression.Expression);
+                return;
+            }
+        }
 
         IMethodSymbol? method = model.GetSymbolInfo(expression).Symbol as IMethodSymbol
             ?? (rawSourceType is not null ? model.ClassifyConversion(expression.Expression, rawTargetType).MethodSymbol : null);

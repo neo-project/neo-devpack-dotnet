@@ -75,7 +75,13 @@ internal partial class MethodConvert
 
         model = model.GetModelForNode(syntax);
         var conversion = model.GetConversion(syntax);
-        if (!conversion.IsImplicit || !conversion.IsUserDefined ||
+        if (!conversion.IsImplicit)
+            return;
+
+        if (TryApplyNullToEmptySpanConversion(model, syntax))
+            return;
+
+        if (!conversion.IsUserDefined ||
             conversion.MethodSymbol is not IMethodSymbol method ||
             !IsDeclaredByCurrentCompilation(model, method))
             return;
@@ -94,6 +100,40 @@ internal partial class MethodConvert
             EmitLiftedUnaryOperation(sourceType, EmitConversion);
         else
             EmitConversion();
+    }
+
+    private const string StringToReadOnlySpanCharNotSupportedMessage =
+        "Converting 'string' to 'ReadOnlySpan<char>' is not supported because NeoVM strings are UTF-8 ByteStrings rather than UTF-16 char sequences. Use 'char[]' or 'ReadOnlySpan<byte>' instead.";
+
+    private bool TryApplyNullToEmptySpanConversion(SemanticModel model, ExpressionSyntax syntax)
+    {
+        var typeInfo = model.GetTypeInfo(syntax);
+        if (typeInfo.ConvertedType is null || !typeInfo.ConvertedType.IsSpanType())
+            return false;
+
+        if (typeInfo.Type?.SpecialType == SpecialType.System_String)
+            throw CompilationException.UnsupportedSyntax(syntax, StringToReadOnlySpanCharNotSupportedMessage);
+
+        if (typeInfo.Type is IArrayTypeSymbol
+            || UnwrapParentheses(syntax).IsKind(SyntaxKind.NullLiteralExpression))
+        {
+            ITypeSymbol targetType = ResolveTypeParameters(model, typeInfo.ConvertedType);
+            EmitNullToEmptySpan(targetType);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void EmitNullToEmptySpan(ITypeSymbol targetSpanType)
+    {
+        JumpTarget notNullTarget = new();
+        AddInstruction(OpCode.DUP);
+        AddInstruction(OpCode.ISNULL);
+        Jump(OpCode.JMPIFNOT_L, notNullTarget);
+        AddInstruction(OpCode.DROP);
+        PushDefault(targetSpanType);
+        notNullTarget.Instruction = AddInstruction(OpCode.NOP);
     }
 
     private bool TryConvertConstant(SemanticModel model, ExpressionSyntax syntax, SyntaxNode? syntaxNode)
