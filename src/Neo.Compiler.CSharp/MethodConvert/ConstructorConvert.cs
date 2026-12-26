@@ -157,6 +157,12 @@ internal partial class MethodConvert
         public HashSet<int> ScannedDelegates { get; } = new();
     }
 
+    private sealed class JumpExitTarget
+    {
+        public Dictionary<ISymbol, DelegateValueSet> Env { get; } = new(SymbolEqualityComparer.Default);
+        public bool Reached { get; set; }
+    }
+
     private void ProcessStaticFields(SemanticModel model)
     {
         HashSet<INamedTypeSymbol> initializedClasses = new(SymbolEqualityComparer.Default);
@@ -407,8 +413,8 @@ internal partial class MethodConvert
             HashSet<ISymbol> capturedDelegateSymbols = CollectCapturedDelegateSymbols(syntax, semanticModel);
             HashSet<ISymbol> trackedDelegateParameters = new(SymbolEqualityComparer.Default);
             Dictionary<ISymbol, DelegateValueSet> rootEnv = new(SymbolEqualityComparer.Default);
-            Stack<Dictionary<ISymbol, DelegateValueSet>?> breakTargetStack = new();
-            Stack<Dictionary<ISymbol, DelegateValueSet>?> continueTargetStack = new();
+            Stack<JumpExitTarget> breakTargetStack = new();
+            Stack<JumpExitTarget> continueTargetStack = new();
             Stack<Dictionary<ISymbol, DelegateValueSet>> tryThrowEnvStack = new();
 
             if (currentMethod is not null &&
@@ -1033,11 +1039,11 @@ internal partial class MethodConvert
                             var headerEnv = CloneEnv(env);
                             for (int pass = 0; pass < 8; pass++)
                             {
-                                var contEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
-                                var breakEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                                var contTarget = new JumpExitTarget();
+                                var breakTarget = new JumpExitTarget();
                                 var bodyEnv = CloneEnv(headerEnv);
-                                breakTargetStack.Push(breakEnv);
-                                continueTargetStack.Push(contEnv);
+                                breakTargetStack.Push(breakTarget);
+                                continueTargetStack.Push(contTarget);
                                 try
                                 {
                                     WalkNode(doStmt.Statement, bodyEnv, valueConsumed: false);
@@ -1049,19 +1055,19 @@ internal partial class MethodConvert
                                 }
 
                                 if (CanFallThrough(doStmt.Statement))
-                                    MergeEnvInto(contEnv, bodyEnv);
+                                    MergeEnvInto(contTarget.Env, bodyEnv);
 
                                 if (canContinue)
-                                    WalkNode(doStmt.Condition, contEnv, valueConsumed: false);
+                                    WalkNode(doStmt.Condition, contTarget.Env, valueConsumed: false);
 
-                                MergeEnvInto(exitEnv, breakEnv);
+                                MergeEnvInto(exitEnv, breakTarget.Env);
                                 if (canContinue && TryGetStaticBool(semanticModel, doStmt.Condition) != true)
-                                    MergeEnvInto(exitEnv, contEnv);
+                                    MergeEnvInto(exitEnv, contTarget.Env);
 
                                 if (!canContinue || TryGetStaticBool(semanticModel, doStmt.Condition) == false)
                                     break;
 
-                                if (!MergeEnvInto(headerEnv, contEnv))
+                                if (!MergeEnvInto(headerEnv, contTarget.Env))
                                     break;
                             }
                             ReplaceEnv(env, exitEnv);
@@ -1135,44 +1141,103 @@ internal partial class MethodConvert
                         {
                             var throwEnv = CloneEnv(env);
                             var tryEnv = CloneEnv(env);
-                            tryThrowEnvStack.Push(throwEnv);
-                            try
-                            {
-                                WalkNode(tryStmt.Block, tryEnv, valueConsumed: false);
-                            }
-                            finally
-                            {
-                                tryThrowEnvStack.Pop();
-                            }
+                            JumpExitTarget? localBreak = tryStmt.Finally is not null && breakTargetStack.Count > 0
+                                ? new JumpExitTarget()
+                                : null;
+                            JumpExitTarget? localContinue = tryStmt.Finally is not null && continueTargetStack.Count > 0
+                                ? new JumpExitTarget()
+                                : null;
+
+                            if (localBreak is not null)
+                                breakTargetStack.Push(localBreak);
+                            if (localContinue is not null)
+                                continueTargetStack.Push(localContinue);
 
                             var afterTryCatch = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
                             bool anyNormalExit = false;
-                            if (CanFallThrough(tryStmt.Block))
+                            Dictionary<ISymbol, DelegateValueSet>? finallyThrowEnv = null;
+                            try
                             {
-                                MergeEnvInto(afterTryCatch, tryEnv);
-                                anyNormalExit = true;
-                            }
-
-                            foreach (CatchClauseSyntax catchClause in tryStmt.Catches)
-                            {
-                                var catchEnv = CloneEnv(throwEnv);
-                                if (catchClause.Filter is not null)
-                                    WalkNode(catchClause.Filter, catchEnv, valueConsumed: false);
-                                WalkNode(catchClause.Block, catchEnv, valueConsumed: false);
-                                if (CanFallThrough(catchClause.Block))
+                                tryThrowEnvStack.Push(throwEnv);
+                                try
                                 {
-                                    MergeEnvInto(afterTryCatch, catchEnv);
+                                    WalkNode(tryStmt.Block, tryEnv, valueConsumed: false);
+                                }
+                                finally
+                                {
+                                    tryThrowEnvStack.Pop();
+                                }
+
+                                if (CanFallThrough(tryStmt.Block))
+                                {
+                                    MergeEnvInto(afterTryCatch, tryEnv);
                                     anyNormalExit = true;
                                 }
+
+                                if (tryStmt.Finally is not null)
+                                    finallyThrowEnv = CloneEnv(throwEnv);
+
+                                if (finallyThrowEnv is not null)
+                                    tryThrowEnvStack.Push(finallyThrowEnv);
+                                try
+                                {
+                                    foreach (CatchClauseSyntax catchClause in tryStmt.Catches)
+                                    {
+                                        var catchEnv = CloneEnv(throwEnv);
+                                        if (catchClause.Filter is not null)
+                                            WalkNode(catchClause.Filter, catchEnv, valueConsumed: false);
+                                        WalkNode(catchClause.Block, catchEnv, valueConsumed: false);
+                                        if (CanFallThrough(catchClause.Block))
+                                        {
+                                            MergeEnvInto(afterTryCatch, catchEnv);
+                                            anyNormalExit = true;
+                                        }
+                                    }
+                                }
+                                finally
+                                {
+                                    if (finallyThrowEnv is not null)
+                                        tryThrowEnvStack.Pop();
+                                }
+                            }
+                            finally
+                            {
+                                if (localContinue is not null)
+                                    continueTargetStack.Pop();
+                                if (localBreak is not null)
+                                    breakTargetStack.Pop();
                             }
 
                             if (tryStmt.Finally is not null)
                             {
-                                var finallyEnv = CloneEnv(throwEnv);
+                                bool finallyFallsThrough = CanFallThrough(tryStmt.Finally.Block);
+                                var finallyEnv = finallyThrowEnv!;
                                 MergeEnvInto(finallyEnv, afterTryCatch);
                                 WalkNode(tryStmt.Finally.Block, finallyEnv, valueConsumed: false);
-                                if (anyNormalExit)
+                                if (anyNormalExit && finallyFallsThrough)
                                     ReplaceEnv(env, finallyEnv);
+
+                                if (localBreak is { Reached: true })
+                                {
+                                    WalkNode(tryStmt.Finally.Block, localBreak.Env, valueConsumed: false);
+                                    if (finallyFallsThrough)
+                                    {
+                                        JumpExitTarget outerBreak = breakTargetStack.Peek();
+                                        MergeEnvInto(outerBreak.Env, localBreak.Env);
+                                        outerBreak.Reached = true;
+                                    }
+                                }
+
+                                if (localContinue is { Reached: true })
+                                {
+                                    WalkNode(tryStmt.Finally.Block, localContinue.Env, valueConsumed: false);
+                                    if (finallyFallsThrough)
+                                    {
+                                        JumpExitTarget outerContinue = continueTargetStack.Peek();
+                                        MergeEnvInto(outerContinue.Env, localContinue.Env);
+                                        outerContinue.Reached = true;
+                                    }
+                                }
                             }
                             else if (anyNormalExit)
                             {
@@ -1182,13 +1247,21 @@ internal partial class MethodConvert
                         }
 
                     case BreakStatementSyntax:
-                        if (breakTargetStack.Count > 0 && breakTargetStack.Peek() is { } breakTarget)
-                            MergeEnvInto(breakTarget, env);
+                        if (breakTargetStack.Count > 0)
+                        {
+                            JumpExitTarget breakTarget = breakTargetStack.Peek();
+                            MergeEnvInto(breakTarget.Env, env);
+                            breakTarget.Reached = true;
+                        }
                         return null;
 
                     case ContinueStatementSyntax:
-                        if (continueTargetStack.Count > 0 && continueTargetStack.Peek() is { } contTarget)
-                            MergeEnvInto(contTarget, env);
+                        if (continueTargetStack.Count > 0)
+                        {
+                            JumpExitTarget contTarget = continueTargetStack.Peek();
+                            MergeEnvInto(contTarget.Env, env);
+                            contTarget.Reached = true;
+                        }
                         return null;
 
                     case SwitchStatementSyntax switchStmt:
@@ -1321,14 +1394,14 @@ internal partial class MethodConvert
                 var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
                 for (int pass = 0; pass < 8; pass++)
                 {
-                    var contEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
-                    var breakEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    var contTarget = new JumpExitTarget();
+                    var breakTarget = new JumpExitTarget();
                     var iterEnv = CloneEnv(headerEnv);
-                    breakTargetStack.Push(breakEnv);
-                    continueTargetStack.Push(contEnv);
+                    breakTargetStack.Push(breakTarget);
+                    continueTargetStack.Push(contTarget);
                     try
                     {
-                        walkIteration(iterEnv, contEnv);
+                        walkIteration(iterEnv, contTarget.Env);
                     }
                     finally
                     {
@@ -1336,11 +1409,11 @@ internal partial class MethodConvert
                         breakTargetStack.Pop();
                     }
 
-                    MergeEnvInto(exitEnv, breakEnv);
+                    MergeEnvInto(exitEnv, breakTarget.Env);
                     if (!conditionAlwaysTrue)
                         MergeEnvInto(exitEnv, iterEnv);
 
-                    if (!MergeEnvInto(headerEnv, contEnv))
+                    if (!MergeEnvInto(headerEnv, contTarget.Env))
                         break;
                 }
                 ReplaceEnv(env, exitEnv);
@@ -1440,8 +1513,9 @@ internal partial class MethodConvert
                      (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))));
                 if (hasInternalJump)
                 {
-                    var switchExitEnv = CloneEnv(env);
-                    breakTargetStack.Push(switchExitEnv);
+                    var switchExitTarget = new JumpExitTarget();
+                    MergeEnvInto(switchExitTarget.Env, env);
+                    breakTargetStack.Push(switchExitTarget);
                     try
                     {
                         foreach (SwitchSectionSyntax section in switchStmt.Sections)
@@ -1451,7 +1525,7 @@ internal partial class MethodConvert
                     {
                         breakTargetStack.Pop();
                     }
-                    MergeEnvInto(env, switchExitEnv);
+                    MergeEnvInto(env, switchExitTarget.Env);
                     return;
                 }
 
@@ -1459,8 +1533,8 @@ internal partial class MethodConvert
                 SwitchSectionSyntax? defaultSection = null;
                 bool defaultWalked = false;
                 bool definitelyMatched = false;
-                var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
-                breakTargetStack.Push(exitEnv);
+                var exitTarget = new JumpExitTarget();
+                breakTargetStack.Push(exitTarget);
                 try
                 {
                     foreach (SwitchSectionSyntax section in switchStmt.Sections)
@@ -1543,7 +1617,7 @@ internal partial class MethodConvert
                     }
                     else if (!definitelyMatched && defaultSection is null)
                     {
-                        MergeEnvInto(exitEnv, env);
+                        MergeEnvInto(exitTarget.Env, env);
                     }
                 }
                 finally
@@ -1551,7 +1625,7 @@ internal partial class MethodConvert
                     breakTargetStack.Pop();
                 }
 
-                ReplaceEnv(env, exitEnv);
+                ReplaceEnv(env, exitTarget.Env);
             }
 
             void ProcessNode(SyntaxNode node)

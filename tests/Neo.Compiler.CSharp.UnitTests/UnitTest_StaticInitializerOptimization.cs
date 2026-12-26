@@ -3140,6 +3140,213 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(519), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "break")]
+    [DataRow(CompilationOptions.OptimizationType.None, "continue")]
+    [DataRow(CompilationOptions.OptimizationType.None, "straight")]
+    [DataRow(CompilationOptions.OptimizationType.None, "literal")]
+    [DataRow(CompilationOptions.OptimizationType.None, "loop")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "break")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "continue")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "straight")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "literal")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "loop")]
+    [DataRow(CompilationOptions.OptimizationType.All, "break")]
+    [DataRow(CompilationOptions.OptimizationType.All, "continue")]
+    [DataRow(CompilationOptions.OptimizationType.All, "straight")]
+    [DataRow(CompilationOptions.OptimizationType.All, "literal")]
+    [DataRow(CompilationOptions.OptimizationType.All, "loop")]
+    public void TryFinallyDelegateAssignmentsPropagateAcrossJumpExits(
+        CompilationOptions.OptimizationType optimization, string path)
+    {
+        var statement = path switch
+        {
+            "break" => "while (true) { try { break; } finally { f = () => B.Read(); } }",
+            "continue" => "int i = 0; while (i < 1) { try { i++; continue; } finally { f = () => B.Read(); } }",
+            "straight" => "try { } finally { f = () => B.Read(); }",
+            "loop" => "while (true) { f = () => B.Read(); break; }",
+            "literal" => "while (true) { try { break; } finally { f = () => 7; } }",
+            _ => throw new ArgumentException(nameof(path))
+        };
+        string src = $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+            public class A { public static int N = 5; public static int Read() => N; }
+            public class B { public static int N = 7; public static int Read() => N; }
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    Func<int> f = () => A.Read();
+                    {{statement}}
+                    return f() + 1;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}/{path}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<StaticInitializerContract>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(8, actual);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void NestedTryFinallyAndCatchJumpExitsPreserveStaticInitializers(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class InitA { public static int N = 1; public static int Read() => N; }
+            public class InitB { public static int N = 2; public static int Read() => N; }
+            public class InitC { public static int N = 3; public static int Read() => N; }
+            public class InitD { public static int N = 4; public static int Read() => N; }
+            public class InitE { public static int N = 5; public static int Read() => N; }
+            public class InitF { public static int N = 6; public static int Read() => N; }
+            public class InitG { public static int N = 7; public static int Read() => N; }
+            public class InitH { public static int N = 8; public static int Read() => N; }
+            public class InitI { public static int N = 9; public static int Read() => N; }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    int total = 0;
+
+                    // 1. Nested try/finally break where outer finally does not overwrite inner finally.
+                    Func<int> f1;
+                    while (true)
+                    {
+                        try
+                        {
+                            try { break; }
+                            finally { f1 = () => InitB.Read(); }
+                        }
+                        finally { _ = 0; }
+                    }
+                    total += f1(); // 2
+
+                    // 2. Nested try/finally continue where outer finally assigns delegate.
+                    Func<int> f2 = () => InitA.Read();
+                    for (int i = 0; i < 1; i++)
+                    {
+                        try
+                        {
+                            try { continue; }
+                            finally { f2 = () => InitA.Read(); }
+                        }
+                        finally { f2 = () => InitC.Read(); }
+                    }
+                    total += f2(); // 3
+
+                    // 3. Catch break through finally.
+                    Func<int> f3 = () => InitA.Read();
+                    while (true)
+                    {
+                        try { throw new Exception("x"); }
+                        catch { break; }
+                        finally { f3 = () => InitD.Read(); }
+                    }
+                    total += f3(); // 4
+
+                    // 4. Catch continue through finally inside do/while.
+                    Func<int> f4 = () => InitA.Read();
+                    int d = 0;
+                    do
+                    {
+                        d++;
+                        try { throw new Exception("y"); }
+                        catch { continue; }
+                        finally { f4 = () => InitE.Read(); }
+                    }
+                    while (d < 1);
+                    total += f4(); // 5
+
+                    // 5. Switch break through try/finally.
+                    Func<int> f5 = () => InitA.Read();
+                    switch (d)
+                    {
+                        case 1:
+                            try { break; }
+                            finally { f5 = () => InitF.Read(); }
+                        default:
+                            break;
+                    }
+                    total += f5(); // 6
+
+                    // 6. Foreach break through try/finally.
+                    Func<int> f6 = () => InitA.Read();
+                    int[] arr = new int[] { 10 };
+                    foreach (int item in arr)
+                    {
+                        try { break; }
+                        finally { f6 = () => InitG.Read(); }
+                    }
+                    total += f6(); // 7
+
+                    // 7. Catch assigns before rethrow; finally invokes delegate.
+                    Func<int> f7 = () => InitA.Read();
+                    try
+                    {
+                        try { throw new Exception("z"); }
+                        catch
+                        {
+                            f7 = () => InitH.Read();
+                            throw;
+                        }
+                        finally
+                        {
+                            total += f7(); // 8
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    // 8. Non-falling-through finally still invokes delegate from break path.
+                    Func<int> f8 = () => InitA.Read();
+                    try
+                    {
+                        while (true)
+                        {
+                            try
+                            {
+                                f8 = () => InitI.Read();
+                                break;
+                            }
+                            finally
+                            {
+                                total += f8(); // 9
+                                throw new Exception("stop");
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    // 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 = 44
+                    return total;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var actual = engine.Deploy<StaticInitializerContract>(nef, manifest).Get();
+        Assert.AreEqual<BigInteger?>(44, actual);
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
