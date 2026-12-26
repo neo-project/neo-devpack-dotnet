@@ -379,7 +379,7 @@ jobs:
     needs: [Test, PublishPackage]
     concurrency:
       group: ${{ github.workflow }}-release-${{ github.ref }}
-      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
