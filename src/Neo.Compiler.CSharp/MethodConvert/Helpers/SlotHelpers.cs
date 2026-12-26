@@ -475,6 +475,17 @@ internal partial class MethodConvert
         }
     }
 
+    private static bool HasMultipleByRefParameters(IMethodSymbol symbol)
+    {
+        int count = 0;
+        foreach (IParameterSymbol parameter in symbol.Parameters)
+        {
+            if (IsByRef(parameter.RefKind) && ++count >= 2)
+                return true;
+        }
+        return false;
+    }
+
     private void PrepareArgumentsForMethod(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention = CallingConvention.Cdecl)
     {
         // 1. Process named arguments
@@ -653,8 +664,17 @@ internal partial class MethodConvert
 
         ResetByRefInstanceBindings(symbol);
 
+        bool stageByRefStores = NeedsDeferredByRefStaging(model, symbol, arguments, callingConvention);
+        if (stageByRefStores)
+            BeginDeferredByRefStores();
+
+        int emittedParameterCount = 0;
         foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
         {
+            if (stageByRefStores)
+                SetDeferredByRefParameterIndex(emittedParameterCount);
+            emittedParameterCount++;
+
             if (byRefArguments.TryGetValue(parameter, out var emitByRefArgument))
                 emitByRefArgument();
             else if (slots.TryGetValue(parameter, out byte slot))
@@ -664,6 +684,9 @@ internal partial class MethodConvert
             else
                 PushParameterDefaultValue(parameter);
         }
+
+        if (stageByRefStores)
+            FlushDeferredByRefStores(emittedParameterCount);
 
         foreach (byte slot in anonymousSlots)
             RemoveAnonymousVariable(slot);
@@ -739,8 +762,17 @@ internal partial class MethodConvert
 
         ResetByRefInstanceBindings(symbol);
 
+        bool stageByRefStores = NeedsDeferredByRefStaging(model, symbol, arguments, callingConvention);
+        if (stageByRefStores)
+            BeginDeferredByRefStores();
+
+        int emittedParameterCount = 0;
         foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
         {
+            if (stageByRefStores)
+                SetDeferredByRefParameterIndex(emittedParameterCount);
+            emittedParameterCount++;
+
             if (!parameter.IsParams)
             {
                 if (byRefArguments.TryGetValue(parameter, out var emitByRefArgument))
@@ -773,6 +805,9 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.PACK);
             }
         }
+
+        if (stageByRefStores)
+            FlushDeferredByRefStores(emittedParameterCount);
 
         foreach (byte slot in anonymousSlots)
             RemoveAnonymousVariable(slot);

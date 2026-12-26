@@ -2271,6 +2271,187 @@ public class UnitTest_RefReadonlyParameters
     }
 
     [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void RecursiveByRefParameterSwaps_PreserveAllValues(CompilationOptions.OptimizationType optimization)
+    {
+        const string swapSource = """
+            using Neo.SmartContract.Framework;
+
+            public class RecursiveSwapContract : SmartContract
+            {
+                private sealed class IntBox
+                {
+                    public int Value;
+                }
+
+                private static int ReadIn(in int a, in int b, int n)
+                {
+                    if (n == 0) return a * 10 + b;
+                    return ReadIn(in b, in a, n - 1);
+                }
+
+                private static int ReadRefReadonly(ref readonly int a, ref readonly int b, int n)
+                {
+                    if (n == 0) return a * 10 + b;
+                    return ReadRefReadonly(in b, in a, n - 1);
+                }
+
+                private static int ReadInBeforeAndAfter(in int a, in int b, int n)
+                {
+                    if (n == 0) return a * 10 + b;
+                    int inner = ReadInBeforeAndAfter(in b, in a, n - 1);
+                    return inner * 100 + a * 10 + b;
+                }
+
+                private static int ReadRefReadonlyBeforeAndAfter(ref readonly int a, ref readonly int b, int n)
+                {
+                    if (n == 0) return a * 10 + b;
+                    int inner = ReadRefReadonlyBeforeAndAfter(in b, in a, n - 1);
+                    return inner * 100 + a * 10 + b;
+                }
+
+                private static int RotateIn(in int a, in int b, in int c, int n)
+                {
+                    if (n == 0) return a * 100 + b * 10 + c;
+                    return RotateIn(in b, in c, in a, n - 1);
+                }
+
+                private static int RotateRefReadonly(ref readonly int a, ref readonly int b, ref readonly int c, int n)
+                {
+                    if (n == 0) return a * 100 + b * 10 + c;
+                    return RotateRefReadonly(in b, in c, in a, n - 1);
+                }
+
+                private static int PingIn(in int a, in int b, int n)
+                    => n == 0 ? a * 10 + b : PongIn(in b, in a, n - 1);
+
+                private static int PongIn(in int x, in int y, int n)
+                    => n == 0 ? x * 10 + y : PingIn(in y, in x, n - 1);
+
+                private static int PingRefReadonly(ref readonly int a, ref readonly int b, int n)
+                    => n == 0 ? a * 10 + b : PongRefReadonly(in b, in a, n - 1);
+
+                private static int PongRefReadonly(ref readonly int x, ref readonly int y, int n)
+                    => n == 0 ? x * 10 + y : PingRefReadonly(in y, in x, n - 1);
+
+                private static int ReadBoxes(IntBox box1, IntBox box2, in int a, in int b, int n)
+                {
+                    if (n == 0)
+                    {
+                        box1.Value = 7;
+                        box2.Value = 8;
+                        return a * 10 + b;
+                    }
+                    return ReadBoxes(box1, box2, in b, in a, n - 1);
+                }
+
+                private static int ReadArrayElements(int[] items, ref readonly int a, ref readonly int b, int n)
+                {
+                    if (n == 0)
+                    {
+                        items[0] = 7;
+                        items[1] = 8;
+                        return a * 10 + b;
+                    }
+                    return ReadArrayElements(items, in b, in a, n - 1);
+                }
+
+                private static int SwapRef(ref int a, ref int b, int n)
+                {
+                    if (n == 0)
+                    {
+                        a += 10;
+                        b += 20;
+                        return a * 100 + b;
+                    }
+                    ref int ra = ref a;
+                    ref int rb = ref b;
+                    return SwapRef(ref rb, ref ra, n - 1);
+                }
+
+                private static int SwapInWithParams(in int a, in int b, int n, params int[] extra)
+                {
+                    if (n == 0)
+                    {
+                        int sum = 0;
+                        for (int i = 0; i < extra.Length; i++)
+                            sum += extra[i];
+                        return a * 100 + b * 10 + sum;
+                    }
+                    return SwapInWithParams(in b, in a, n - 1, extra);
+                }
+
+                public static int GetInSwap() => ReadIn(1, 2, 1);
+                public static int GetRefReadonlySwap() => ReadRefReadonly(1, 2, 1);
+
+                public static int TestAllSwaps()
+                {
+                    int inDepth2 = ReadIn(1, 2, 2);
+                    int inDepth3 = ReadIn(1, 2, 3);
+                    int rrDepth2 = ReadRefReadonly(1, 2, 2);
+                    int rrDepth3 = ReadRefReadonly(1, 2, 3);
+                    int inRestore = ReadInBeforeAndAfter(1, 2, 1);
+                    int rrRestore = ReadRefReadonlyBeforeAndAfter(1, 2, 1);
+
+                    int rotIn1 = RotateIn(1, 2, 3, 1);
+                    int rotIn2 = RotateIn(1, 2, 3, 2);
+                    int rotIn3 = RotateIn(1, 2, 3, 3);
+                    int rotRr1 = RotateRefReadonly(1, 2, 3, 1);
+                    int rotRr2 = RotateRefReadonly(1, 2, 3, 2);
+
+                    int mutualIn1 = PingIn(1, 2, 1);
+                    int mutualIn2 = PingIn(1, 2, 2);
+                    int mutualRr1 = PingRefReadonly(1, 2, 1);
+
+                    IntBox b1 = new IntBox { Value = 1 };
+                    IntBox b2 = new IntBox { Value = 2 };
+                    int boxSwap = ReadBoxes(b1, b2, in b1.Value, in b2.Value, 1);
+
+                    int[] arr = new int[] { 1, 2 };
+                    int arrSwap = ReadArrayElements(arr, in arr[0], in arr[1], 1);
+
+                    int x1 = 1, y1 = 2;
+                    int refSwap1 = SwapRef(ref x1, ref y1, 1);
+                    int x2 = 1, y2 = 2;
+                    int refSwap2 = SwapRef(ref x2, ref y2, 2);
+
+                    int paramsSwap = SwapInWithParams(1, 2, 1, 3, 4);
+
+                    int same = 5;
+                    int aliasSwap = ReadIn(in same, in same, 1);
+
+                    return (inDepth2 == 12 && inDepth3 == 21 ? 1 : 0)
+                        + (rrDepth2 == 12 && rrDepth3 == 21 ? 2 : 0)
+                        + (inRestore == 2112 && rrRestore == 2112 ? 4 : 0)
+                        + (rotIn1 == 231 && rotIn2 == 312 && rotIn3 == 123 ? 8 : 0)
+                        + (rotRr1 == 231 && rotRr2 == 312 ? 16 : 0)
+                        + (mutualIn1 == 21 && mutualIn2 == 12 && mutualRr1 == 21 ? 32 : 0)
+                        + (boxSwap == 87 && arrSwap == 87 ? 64 : 0)
+                        + (refSwap1 == 1221 && x1 == 21 && y1 == 12 ? 128 : 0)
+                        + (refSwap2 == 1122 && x2 == 11 && y2 == 22 ? 256 : 0)
+                        + (paramsSwap == 217 && aliasSwap == 55 ? 512 : 0);
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+
+        var context = TestHelper.CompileSingleContract(swapSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics.Select(d => d.ToString()))}");
+
+        var engine = new TestEngine(true);
+        engine.Fee = 200_00000000;
+        var contract = engine.Deploy<RecursiveSwapContractProxy>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(21), contract.GetInSwap());
+        Assert.AreEqual(new BigInteger(21), contract.GetRefReadonlySwap());
+        Assert.AreEqual(new BigInteger(1023), contract.TestAllSwaps());
+    }
+
+    [TestMethod]
     public void RefIndexerBinding_ReportsUnsupportedSyntax()
     {
         var options = TestHelper.CreateDefaultOptions();
@@ -2335,5 +2516,13 @@ public class UnitTest_RefReadonlyParameters
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
         [DisplayName("testSwappedRecursiveByRef")] public abstract BigInteger? TestSwappedRecursiveByRef();
+    }
+
+    public abstract class RecursiveSwapContractProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("getInSwap")] public abstract BigInteger? GetInSwap();
+        [DisplayName("getRefReadonlySwap")] public abstract BigInteger? GetRefReadonlySwap();
+        [DisplayName("testAllSwaps")] public abstract BigInteger? TestAllSwaps();
     }
 }

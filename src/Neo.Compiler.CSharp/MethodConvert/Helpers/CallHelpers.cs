@@ -42,10 +42,20 @@ internal partial class MethodConvert
                 obj.IsThisReceiver);
     }
 
+    private readonly record struct DeferredByRefStore(byte FieldIndex, int ParameterStackIndex, bool IsCalleeByRefSlot);
+
+    private sealed class DeferredByRefStoreScope
+    {
+        public List<DeferredByRefStore> Stores { get; } = [];
+        public int CurrentParameterIndex { get; set; }
+    }
+
     private readonly Stack<Dictionary<IParameterSymbol, List<CompilationContext.OutSyncTarget>>> _outStaticFieldSyncScopes = new();
     private readonly Stack<Dictionary<ByRefAliasLocation, IParameterSymbol>> _byRefAliasScopes = new();
     private readonly Stack<Dictionary<IParameterSymbol, (byte Original, byte Alias)>> _byRefAliasParameters = new();
     private readonly Stack<RecursiveByRefCallInfo?> _recursiveByRefCallScopes = new();
+    private readonly Stack<DeferredByRefStoreScope> _deferredByRefStoreScopes = new();
+    private readonly Stack<int> _deferredByRefStoreDepths = new();
     private ExpressionSyntax? _preEvaluatedInstanceExpression;
     private byte? _preEvaluatedInstanceSlot;
 
@@ -340,13 +350,24 @@ internal partial class MethodConvert
                     continue;
 
                 if (argumentExpressions.TryGetValue(calleeParam, out ExpressionSyntax? argExpr) &&
-                    model.GetConversion(argExpr).IsIdentity &&
-                    model.GetSymbolInfo(UnwrapParentheses(argExpr)).Symbol is IParameterSymbol argSymbol)
+                    model.GetConversion(argExpr).IsIdentity)
                 {
-                    foreach (IParameterSymbol callerParam in Symbol.Parameters)
+                    ISymbol? rawSymbol = model.GetSymbolInfo(UnwrapParentheses(argExpr)).Symbol;
+                    if (rawSymbol is ILocalSymbol refLocal &&
+                        TryGetRefBinding(refLocal, out RefBinding refBinding) &&
+                        refBinding.Kind == RefBindingKind.Parameter &&
+                        refBinding.FieldPath is null or { Length: 0 })
                     {
-                        if (IsByRef(callerParam.RefKind) && IsSameParameter(argSymbol, callerParam))
-                            forwardedMutableCallerParams.Add(callerParam);
+                        rawSymbol = refBinding.ParameterSymbol;
+                    }
+
+                    if (rawSymbol is IParameterSymbol argSymbol)
+                    {
+                        foreach (IParameterSymbol callerParam in Symbol.Parameters)
+                        {
+                            if (IsByRef(callerParam.RefKind) && IsSameParameter(argSymbol, callerParam))
+                                forwardedMutableCallerParams.Add(callerParam);
+                        }
                     }
                 }
             }
@@ -501,6 +522,7 @@ internal partial class MethodConvert
         _byRefAliasScopes.Push(new Dictionary<ByRefAliasLocation, IParameterSymbol>(new ByRefAliasLocationComparer()));
         _byRefAliasParameters.Push(new Dictionary<IParameterSymbol, (byte Original, byte Alias)>(SymbolEqualityComparer.Default));
         _recursiveByRefCallScopes.Push(null);
+        _deferredByRefStoreDepths.Push(_deferredByRefStoreScopes.Count);
     }
 
     private void PopOutStaticFieldSyncScope()
@@ -510,6 +532,9 @@ internal partial class MethodConvert
         _outStaticFieldSyncScopes.Pop();
         _byRefAliasScopes.Pop();
         _recursiveByRefCallScopes.Pop();
+        int targetDeferredDepth = _deferredByRefStoreDepths.Pop();
+        while (_deferredByRefStoreScopes.Count > targetDeferredDepth)
+            _deferredByRefStoreScopes.Pop();
         foreach (var alias in _byRefAliasParameters.Pop())
             _context.AssociateCapturedStaticField(alias.Key, alias.Value.Original);
     }
@@ -537,47 +562,253 @@ internal partial class MethodConvert
             syncTargets.Add(target);
     }
 
+    private bool NeedsDeferredByRefStaging(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention)
+    {
+        if (!HasMultipleByRefParameters(symbol))
+            return false;
+
+        var argumentExpressions = MapArgumentExpressionsToParameters(symbol, arguments);
+        HashSet<byte> writtenSlots = [];
+        foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
+        {
+            if (!IsByRef(parameter.RefKind))
+                continue;
+
+            if (argumentExpressions.TryGetValue(parameter, out ExpressionSyntax? expression))
+            {
+                ExpressionSyntax root = UnwrapValueTypeFieldRoot(model, expression, out _);
+                ISymbol? argSymbol = model.GetSymbolInfo(root).Symbol;
+                if (argSymbol is ILocalSymbol refLocal && TryGetRefBinding(refLocal, out RefBinding binding))
+                {
+                    argSymbol = binding.Kind switch
+                    {
+                        RefBindingKind.LocalSlot => binding.LocalSymbol,
+                        RefBindingKind.Parameter => binding.ParameterSymbol,
+                        RefBindingKind.StaticField => binding.StaticFieldSymbol,
+                        _ => null
+                    };
+                }
+
+                if (argSymbol is not null)
+                {
+                    byte? sourceSlot = argSymbol switch
+                    {
+                        IParameterSymbol callerParam when _byRefInstanceBindingSlots.TryGetValue(callerParam, out var bindingInfo) =>
+                            _context.GetOrAddCapturedStaticField(bindingInfo.Parameter),
+                        IFieldSymbol { IsStatic: true } staticField =>
+                            _context.AddStaticField(staticField),
+                        _ when _context.TryGetCapturedStaticField(argSymbol, out byte capturedSlot) =>
+                            capturedSlot,
+                        _ => null
+                    };
+
+                    if (sourceSlot is byte slot && writtenSlots.Contains(slot))
+                        return true;
+                }
+            }
+
+            writtenSlots.Add(_context.GetOrAddCapturedStaticField(parameter));
+        }
+
+        return false;
+    }
+
+    private bool HasOutSyncStaticSlotHazard(
+        List<(byte ParameterStaticSlot, List<CompilationContext.OutSyncTarget> SyncTargets)> pendingSyncs,
+        bool skipBoundInstanceParams)
+    {
+        if (pendingSyncs.Count < 2)
+            return false;
+
+        for (int i = 0; i < pendingSyncs.Count; i++)
+        {
+            foreach (CompilationContext.OutSyncTarget sync in pendingSyncs[i].SyncTargets)
+            {
+                byte? targetSlot = sync.Symbol switch
+                {
+                    IParameterSymbol boundParam when skipBoundInstanceParams &&
+                        _byRefInstanceBindingSlots.TryGetValue(boundParam, out var boundInfo) =>
+                        _context.GetOrAddCapturedStaticField(boundInfo.Parameter),
+                    IFieldSymbol { IsStatic: true } staticField =>
+                        _context.AddStaticField(staticField),
+                    IParameterSymbol param when !_parameters.ContainsKey(param) &&
+                        !_parameters.ContainsKey(param.OriginalDefinition) &&
+                        _context.TryGetCapturedStaticField(param, out byte paramSlot) =>
+                        paramSlot,
+                    ILocalSymbol local when (!_byRefCapturedSymbols.Contains(local) || _lambdaCapturedSymbols.Contains(local) || !_localVariables.ContainsKey(local)) &&
+                        _context.TryGetCapturedStaticField(local, out byte localSlot) =>
+                        localSlot,
+                    _ => null
+                };
+
+                if (targetSlot is not byte writeSlot)
+                    continue;
+
+                for (int j = i + 1; j < pendingSyncs.Count; j++)
+                {
+                    if (pendingSyncs[j].ParameterStaticSlot == writeSlot)
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private void BeginDeferredByRefStores()
+        => _deferredByRefStoreScopes.Push(new DeferredByRefStoreScope());
+
+    private void SetDeferredByRefParameterIndex(int parameterIndex)
+    {
+        if (_deferredByRefStoreScopes.Count > 0)
+            _deferredByRefStoreScopes.Peek().CurrentParameterIndex = parameterIndex;
+    }
+
+    private void FlushDeferredByRefStores(int totalParameters)
+    {
+        DeferredByRefStoreScope scope = _deferredByRefStoreScopes.Pop();
+        foreach (DeferredByRefStore store in scope.Stores)
+        {
+            int depthFromTop = totalParameters - 1 - store.ParameterStackIndex;
+            switch (depthFromTop)
+            {
+                case 0:
+                    AddInstruction(OpCode.DUP);
+                    break;
+                case 1:
+                    AddInstruction(OpCode.OVER);
+                    break;
+                default:
+                    Push(depthFromTop);
+                    AddInstruction(OpCode.PICK);
+                    break;
+            }
+
+            if (store.IsCalleeByRefSlot)
+                AccessCalleeByRefSlot(OpCode.STSFLD, store.FieldIndex);
+            else
+                AccessSlot(OpCode.STSFLD, store.FieldIndex);
+        }
+    }
+
+    private void EmitCalleeByRefValueStore(byte fieldIndex, bool duplicateOnStack)
+    {
+        if (_deferredByRefStoreScopes.Count > 0)
+        {
+            DeferredByRefStoreScope scope = _deferredByRefStoreScopes.Peek();
+            scope.Stores.Add(new DeferredByRefStore(fieldIndex, scope.CurrentParameterIndex, IsCalleeByRefSlot: true));
+            return;
+        }
+
+        if (duplicateOnStack)
+            AddInstruction(OpCode.DUP);
+        AccessCalleeByRefSlot(OpCode.STSFLD, fieldIndex);
+        if (!duplicateOnStack)
+            AddInstruction(OpCode.PUSHNULL);
+    }
+
+    private void EmitRegularByRefMirrorStore(byte fieldIndex)
+    {
+        if (_deferredByRefStoreScopes.Count > 0)
+        {
+            DeferredByRefStoreScope scope = _deferredByRefStoreScopes.Peek();
+            scope.Stores.Add(new DeferredByRefStore(fieldIndex, scope.CurrentParameterIndex, IsCalleeByRefSlot: false));
+            return;
+        }
+
+        AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.STSFLD, fieldIndex);
+    }
+
     private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters, bool skipBoundInstanceParams = false)
     {
         var scope = GetCurrentOutStaticFieldSyncScope();
+        List<(byte ParameterStaticSlot, List<CompilationContext.OutSyncTarget> SyncTargets)> pendingSyncs = [];
         foreach (var parameter in parameters)
         {
-            if (!scope.TryGetValue(parameter, out var syncTargets))
-                continue;
+            if (scope.TryGetValue(parameter, out var syncTargets) && syncTargets.Count > 0)
+                pendingSyncs.Add((_context.GetOrAddCapturedStaticField(parameter), syncTargets));
+        }
 
-            byte parameterStaticSlot = _context.GetOrAddCapturedStaticField(parameter);
-            foreach (var sync in syncTargets)
+        if (pendingSyncs.Count == 0)
+            return;
+
+        if (!HasOutSyncStaticSlotHazard(pendingSyncs, skipBoundInstanceParams))
+        {
+            foreach (var (parameterStaticSlot, syncTargets) in pendingSyncs)
             {
-                if (skipBoundInstanceParams &&
-                    sync.Symbol is IParameterSymbol boundParam &&
-                    _byRefInstanceBindingSlots.TryGetValue(boundParam, out var boundInfo))
-                {
-                    JumpTarget skipSync = new();
-                    AccessSlot(OpCode.LDLOC, boundInfo.Slot);
-                    AddInstruction(OpCode.ISNULL);
-                    JumpIfFalseLong(skipSync);
-                    AccessCalleeByRefSlot(OpCode.LDSFLD, parameterStaticSlot);
-                    AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(boundInfo.Parameter));
-                    skipSync.Instruction = AddInstruction(OpCode.NOP);
-                    continue;
-                }
-
-                AccessCalleeByRefSlot(OpCode.LDSFLD, parameterStaticSlot);
-                switch (sync.Symbol)
-                {
-                    case IParameterSymbol param:
-                        StArgSlot(param);
-                        break;
-                    case ILocalSymbol local:
-                        StLocSlot(local);
-                        break;
-                    case IFieldSymbol fieldSync:
-                        StoreOutFieldValue(fieldSync, sync.InstanceSlot, sync.InstanceSlotIsLocal);
-                        break;
-                    default:
-                        throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Unsupported symbol type '{sync.Symbol.GetType().Name}' for parameter synchronization. Only parameters, local variables, and fields are supported.");
-                }
+                foreach (var sync in syncTargets)
+                    EmitSingleOutStaticFieldSync(parameterStaticSlot, sync, skipBoundInstanceParams);
             }
+            return;
+        }
+
+        foreach (var (parameterStaticSlot, _) in pendingSyncs)
+            AccessCalleeByRefSlot(OpCode.LDSFLD, parameterStaticSlot);
+
+        for (int i = pendingSyncs.Count - 1; i >= 0; i--)
+        {
+            var syncTargets = pendingSyncs[i].SyncTargets;
+            for (int j = 0; j < syncTargets.Count; j++)
+            {
+                if (j < syncTargets.Count - 1)
+                    AddInstruction(OpCode.DUP);
+                EmitStoreOutSyncTarget(syncTargets[j], skipBoundInstanceParams);
+            }
+        }
+    }
+
+    private void EmitSingleOutStaticFieldSync(byte parameterStaticSlot, CompilationContext.OutSyncTarget sync, bool skipBoundInstanceParams)
+    {
+        if (skipBoundInstanceParams &&
+            sync.Symbol is IParameterSymbol boundParam &&
+            _byRefInstanceBindingSlots.TryGetValue(boundParam, out var boundInfo))
+        {
+            JumpTarget skipSync = new();
+            AccessSlot(OpCode.LDLOC, boundInfo.Slot);
+            AddInstruction(OpCode.ISNULL);
+            JumpIfFalseLong(skipSync);
+            AccessCalleeByRefSlot(OpCode.LDSFLD, parameterStaticSlot);
+            AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(boundInfo.Parameter));
+            skipSync.Instruction = AddInstruction(OpCode.NOP);
+            return;
+        }
+
+        AccessCalleeByRefSlot(OpCode.LDSFLD, parameterStaticSlot);
+        EmitStoreOutSyncTarget(sync, skipBoundInstanceParams: false);
+    }
+
+    private void EmitStoreOutSyncTarget(CompilationContext.OutSyncTarget sync, bool skipBoundInstanceParams)
+    {
+        if (skipBoundInstanceParams &&
+            sync.Symbol is IParameterSymbol boundParam &&
+            _byRefInstanceBindingSlots.TryGetValue(boundParam, out var boundInfo))
+        {
+            JumpTarget skipSync = new();
+            JumpTarget done = new();
+            AccessSlot(OpCode.LDLOC, boundInfo.Slot);
+            AddInstruction(OpCode.ISNULL);
+            JumpIfFalseLong(skipSync);
+            AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(boundInfo.Parameter));
+            Jump(OpCode.JMP_L, done);
+            skipSync.Instruction = AddInstruction(OpCode.DROP);
+            done.Instruction = AddInstruction(OpCode.NOP);
+            return;
+        }
+
+        switch (sync.Symbol)
+        {
+            case IParameterSymbol param:
+                StArgSlot(param);
+                break;
+            case ILocalSymbol local:
+                StLocSlot(local);
+                break;
+            case IFieldSymbol fieldSync:
+                StoreOutFieldValue(fieldSync, sync.InstanceSlot, sync.InstanceSlotIsLocal);
+                break;
+            default:
+                throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Unsupported symbol type '{sync.Symbol.GetType().Name}' for parameter synchronization. Only parameters, local variables, and fields are supported.");
         }
     }
 
@@ -703,20 +934,18 @@ internal partial class MethodConvert
 
     private void ProcessReadOnlyByRefDefaultValue(IParameterSymbol parameter)
     {
-        PushParameterDefaultValue(parameter);
-        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
         AddInstruction(OpCode.PUSHNULL);
         AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
-        AddInstruction(OpCode.PUSHNULL);
+        PushParameterDefaultValue(parameter);
+        EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: false);
     }
 
     private void ProcessReadOnlyByRefRValue(SemanticModel model, IParameterSymbol parameter, ExpressionSyntax expression)
     {
         ConvertExpression(model, expression);
-        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
         AddInstruction(OpCode.PUSHNULL);
         AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
-        AddInstruction(OpCode.PUSHNULL);
+        EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: false);
     }
 
     private Action CaptureByRefArgument(SemanticModel model, IMethodSymbol methodSymbol, IParameterSymbol parameter, SyntaxNode argument)
@@ -729,11 +958,10 @@ internal partial class MethodConvert
             AccessSlot(OpCode.STLOC, valueSlot);
             return () =>
             {
-                AccessSlot(OpCode.LDLOC, valueSlot);
-                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
                 AddInstruction(OpCode.PUSHNULL);
                 AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
-                AddInstruction(OpCode.PUSHNULL);
+                AccessSlot(OpCode.LDLOC, valueSlot);
+                EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: false);
             };
         }
 
@@ -945,8 +1173,7 @@ internal partial class MethodConvert
             AddInstruction(OpCode.PUSHNULL);
         }
 
-        AddInstruction(OpCode.DUP);
-        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+        EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
     }
 
     private void ProcessByRefThisStructFieldPath(IParameterSymbol parameter, int[] fieldOffsets, bool isRef)
@@ -1091,8 +1318,7 @@ internal partial class MethodConvert
         {
             LdLocSlot(local);
             ProcessOutSymbol(parameter, local);
-            AddInstruction(OpCode.DUP);
-            AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+            EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
             EmitPackByRefBindingFromSlotRoot(fieldOffsets, parameter);
             return;
         }
@@ -1103,10 +1329,7 @@ internal partial class MethodConvert
             PushDefault(local.Type);
         bool skipLocalStore = ProcessOutSymbol(parameter, local) && !isRef;
         if (!skipLocalStore)
-        {
-            AddInstruction(OpCode.DUP);
-            AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
-        }
+            EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
     }
 
     private void ProcessByRefParameterSymbol(IParameterSymbol parameter, IParameterSymbol param, bool isRef, int[] fieldOffsets)
@@ -1118,8 +1341,7 @@ internal partial class MethodConvert
                 AccessSlot(OpCode.LDSFLD, _context.GetOrAddCapturedStaticField(bindingInfo.Parameter));
                 ProcessOutSymbol(parameter, param);
                 EmitExtendByRefBinding(bindingInfo.Slot, fieldOffsets, parameter);
-                AddInstruction(OpCode.DUP);
-                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
                 return;
             }
 
@@ -1128,10 +1350,7 @@ internal partial class MethodConvert
             AccessSlot(OpCode.LDLOC, bindingInfo.Slot);
             AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
             if (!skipBoundParamStore)
-            {
-                AddInstruction(OpCode.DUP);
-                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
-            }
+                EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
             return;
         }
 
@@ -1139,8 +1358,7 @@ internal partial class MethodConvert
         {
             LdArgSlot(param);
             ProcessOutSymbol(parameter, param);
-            AddInstruction(OpCode.DUP);
-            AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+            EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
             EmitPackByRefBindingFromSlotRoot(fieldOffsets, parameter);
             return;
         }
@@ -1151,10 +1369,7 @@ internal partial class MethodConvert
             PushDefault(param.Type);
         bool skipParamStore = ProcessOutSymbol(parameter, param) && !isRef;
         if (!skipParamStore)
-        {
-            AddInstruction(OpCode.DUP);
-            AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
-        }
+            EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
     }
 
     private void ProcessByRefStaticField(IParameterSymbol parameter, IFieldSymbol field, bool isRef, int[] fieldOffsets)
@@ -1175,10 +1390,8 @@ internal partial class MethodConvert
         bool skipInitialStore = ProcessOutSymbol(parameter, field) && !isRef;
         if (!skipInitialStore)
         {
-            AddInstruction(OpCode.DUP);
-            AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
-            AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STSFLD, fieldIndex);
+            EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
+            EmitRegularByRefMirrorStore(fieldIndex);
         }
     }
 
@@ -1230,8 +1443,7 @@ internal partial class MethodConvert
                     throw CompilationException.UnsupportedSyntax(identifierName, $"ref arguments cannot target discards.");
                 ProcessOutSymbol(parameter, parameter);
                 PushDefault(parameter.Type);
-                AddInstruction(OpCode.DUP);
-                AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
                 break;
             default:
                 throw CompilationException.UnsupportedSyntax(identifierName, $"Unsupported identifier '{identifierName.Identifier.ValueText}' in out parameter. Use a variable name or discard ('_').");
@@ -1298,10 +1510,8 @@ internal partial class MethodConvert
             hasStableReceiver ? receiverSymbol : null, hasStableReceiver && isThisReceiver);
         if (!_context.TryGetCapturedStaticField(field, out var fieldStorageIndex))
             fieldStorageIndex = _context.GetOrAddCapturedStaticField(field);
-        AddInstruction(OpCode.DUP);
-        AccessCalleeByRefSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
-        AddInstruction(OpCode.DUP);
-        AccessSlot(OpCode.STSFLD, fieldStorageIndex);
+        EmitCalleeByRefValueStore(_context.GetOrAddCapturedStaticField(parameter), duplicateOnStack: true);
+        EmitRegularByRefMirrorStore(fieldStorageIndex);
     }
 
     private static bool TryGetStableReceiver(SemanticModel model, ExpressionSyntax? receiver,
