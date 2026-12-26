@@ -244,11 +244,11 @@ public static partial class IrDataFlow
             ? cur.IntConstant
             : null;
         IrIntRange? metRange = null;
-        if (metKind == IrValueKind.Integer && !metInt.HasValue &&
+        if (metKind is IrValueKind.Integer or IrValueKind.Unknown && !metInt.HasValue &&
             cur.EffectiveIntRange is { } r1 && inc.EffectiveIntRange is { } r2)
         {
             IrIntRange joined = widen ? r1.WidenJoin(r2) : r1.Join(r2);
-            if (joined.IsConstant)
+            if (metKind == IrValueKind.Integer && joined.IsConstant)
                 metInt = joined.Min;
             else
                 metRange = joined;

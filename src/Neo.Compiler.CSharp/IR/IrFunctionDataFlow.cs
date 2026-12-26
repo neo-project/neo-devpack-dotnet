@@ -146,7 +146,7 @@ internal readonly record struct IrSlotValue(
     public static IrSlotValue FromStackValue(IrStackValue value)
     {
         BigInteger? intConst = value.Kind == IrValueKind.Integer ? value.IntConstant : null;
-        IrIntRange? intRange = value.Kind == IrValueKind.Integer && !intConst.HasValue ? value.IntRange : null;
+        IrIntRange? intRange = !intConst.HasValue && value.Kind is IrValueKind.Integer or IrValueKind.Unknown ? value.IntRange : null;
         bool? boolConst = value.Kind == IrValueKind.Boolean ? value.BoolConstant : null;
         IrByteStringConstant? bsConst = value.Kind == IrValueKind.ByteString ? value.ByteStringConstant : null;
         IrFunction? ptrTarget = value.Kind == IrValueKind.Pointer ? value.PointerTarget : null;
@@ -162,11 +162,11 @@ internal readonly record struct IrSlotValue(
             ? IntConstant
             : null;
         IrIntRange? metRange = null;
-        if (metKind == IrValueKind.Integer && !metInt.HasValue &&
+        if (metKind is IrValueKind.Integer or IrValueKind.Unknown && !metInt.HasValue &&
             EffectiveIntRange is { } r1 && other.EffectiveIntRange is { } r2)
         {
             IrIntRange joined = widen ? r1.WidenJoin(r2) : r1.Join(r2);
-            if (joined.IsConstant)
+            if (metKind == IrValueKind.Integer && joined.IsConstant)
                 metInt = joined.Min;
             else
                 metRange = joined;
