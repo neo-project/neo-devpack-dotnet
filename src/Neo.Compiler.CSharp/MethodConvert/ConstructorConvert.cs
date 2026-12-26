@@ -84,9 +84,55 @@ internal partial class MethodConvert
                 SymbolEqualityComparer.Default.GetHashCode(obj.Type));
     }
 
+    private sealed class MethodParameterKeyComparer : IEqualityComparer<(IMethodSymbol Method, int Ordinal)>
+    {
+        public static readonly MethodParameterKeyComparer Instance = new();
+
+        public bool Equals((IMethodSymbol Method, int Ordinal) x, (IMethodSymbol Method, int Ordinal) y) =>
+            x.Ordinal == y.Ordinal &&
+            SymbolEqualityComparer.Default.Equals(x.Method, y.Method);
+
+        public int GetHashCode((IMethodSymbol Method, int Ordinal) obj) =>
+            HashCode.Combine(
+                SymbolEqualityComparer.Default.GetHashCode(obj.Method),
+                obj.Ordinal);
+    }
+
+    private sealed class DelegateValueSet
+    {
+        public HashSet<int> DeferredIds { get; } = new();
+        public HashSet<(IMethodSymbol Method, int Ordinal)> Parameters { get; } = new(MethodParameterKeyComparer.Instance);
+        public HashSet<INamedTypeSymbol> UnknownTypes { get; } = new(SymbolEqualityComparer.Default);
+
+        public bool IsEmpty => DeferredIds.Count == 0 && Parameters.Count == 0 && UnknownTypes.Count == 0;
+
+        public DelegateValueSet Clone()
+        {
+            DelegateValueSet copy = new();
+            copy.DeferredIds.UnionWith(DeferredIds);
+            copy.Parameters.UnionWith(Parameters);
+            copy.UnknownTypes.UnionWith(UnknownTypes);
+            return copy;
+        }
+
+        public bool UnionWith(DelegateValueSet? other)
+        {
+            if (other is null || other.IsEmpty)
+                return false;
+
+            bool changed = false;
+            foreach (int id in other.DeferredIds)
+                changed |= DeferredIds.Add(id);
+            foreach (var param in other.Parameters)
+                changed |= Parameters.Add(param);
+            foreach (INamedTypeSymbol type in other.UnknownTypes)
+                changed |= UnknownTypes.Add(type);
+            return changed;
+        }
+    }
+
     private sealed class DeferredDelegate(
         INamedTypeSymbol delegateType,
-        ILocalSymbol? localOwner,
         SyntaxNode? anonymousFunction,
         IAssemblySymbol? assembly,
         IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap,
@@ -95,7 +141,6 @@ internal partial class MethodConvert
         bool allowVirtual)
     {
         public INamedTypeSymbol DelegateType { get; } = delegateType;
-        public ILocalSymbol? LocalOwner { get; } = localOwner;
         public SyntaxNode? AnonymousFunction { get; } = anonymousFunction;
         public IAssemblySymbol? Assembly { get; } = assembly;
         public IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? TypeMap { get; } = typeMap;
@@ -106,7 +151,8 @@ internal partial class MethodConvert
 
     private sealed class DelegateScanState
     {
-        public Dictionary<ILocalSymbol, INamedTypeSymbol> InvokedLocals { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<int> InvokedDeferredIds { get; } = new();
+        public HashSet<(IMethodSymbol Method, int Ordinal)> InvokedParameters { get; } = new(MethodParameterKeyComparer.Instance);
         public HashSet<INamedTypeSymbol> InvokedTypes { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<int> ScannedDelegates { get; } = new();
     }
@@ -129,8 +175,9 @@ internal partial class MethodConvert
         HashSet<(IMethodSymbol, INamedTypeSymbol)> reachableVirtualMethods = new(VirtualOverridePairComparer.Instance);
         HashSet<(IMethodSymbol, INamedTypeSymbol)> reachableScannedOverrides = new(VirtualOverridePairComparer.Instance);
         List<DeferredDelegate> deferredDelegates = new();
-        HashSet<ILocalSymbol> escapedDelegateLocals = new(SymbolEqualityComparer.Default);
-        HashSet<ILocalSymbol> indirectDelegateLocals = new(SymbolEqualityComparer.Default);
+        HashSet<int> escapedDeferredIds = new();
+        HashSet<(IMethodSymbol Method, int Ordinal)> escapedParameters = new(MethodParameterKeyComparer.Instance);
+        Dictionary<(IMethodSymbol Method, int Ordinal), DelegateValueSet> parameterIncomingValues = new(MethodParameterKeyComparer.Instance);
         DelegateScanState readFieldDelegates = new();
         DelegateScanState vtableDelegates = new();
         DelegateScanState reachableDelegates = new();
@@ -349,209 +396,1062 @@ internal partial class MethodConvert
             DelegateScanState delegateState,
             bool recordReadFields = true,
             bool registerVTables = true,
-            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap = null)
+            IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? typeMap = null,
+            IMethodSymbol? currentMethod = null)
         {
             if (assembly is not ISourceAssemblySymbol sourceAssembly) return;
             SemanticModel semanticModel = sourceAssembly.Compilation.GetSemanticModel(syntax.SyntaxTree);
             Compilation compilation = sourceAssembly.Compilation;
 
-            WalkNode(syntax);
+            bool allowStrongUpdates = !ContainsGotoOrLabel(syntax);
+            HashSet<ISymbol> capturedDelegateSymbols = CollectCapturedDelegateSymbols(syntax, semanticModel);
+            HashSet<ISymbol> trackedDelegateParameters = new(SymbolEqualityComparer.Default);
+            Dictionary<ISymbol, DelegateValueSet> rootEnv = new(SymbolEqualityComparer.Default);
+            Stack<Dictionary<ISymbol, DelegateValueSet>?> breakTargetStack = new();
+            Stack<Dictionary<ISymbol, DelegateValueSet>?> continueTargetStack = new();
+            Stack<Dictionary<ISymbol, DelegateValueSet>> tryThrowEnvStack = new();
 
-            void WalkNode(SyntaxNode node)
+            if (currentMethod is not null &&
+                currentMethod.MethodKind is MethodKind.Ordinary or MethodKind.Constructor or MethodKind.LocalFunction)
+            {
+                foreach (IParameterSymbol origParam in currentMethod.OriginalDefinition.Parameters)
+                {
+                    if (SubstituteType(origParam.Type, typeMap, compilation) is not INamedTypeSymbol { TypeKind: TypeKind.Delegate } paramDelegateType)
+                        continue;
+
+                    trackedDelegateParameters.Add(origParam);
+                    var paramKey = (currentMethod, origParam.Ordinal);
+                    if (origParam.RefKind is RefKind.Ref or RefKind.Out || capturedDelegateSymbols.Contains(origParam))
+                    {
+                        escapedParameters.Add(paramKey);
+                        rootEnv[origParam] = CreateUnknownValue(paramDelegateType);
+                    }
+                    else
+                    {
+                        rootEnv[origParam] = CreateParameterValue(paramKey);
+                    }
+                }
+            }
+
+            WalkNode(syntax, rootEnv, valueConsumed: false);
+
+            static Dictionary<ISymbol, DelegateValueSet> CloneEnv(Dictionary<ISymbol, DelegateValueSet> source)
+            {
+                Dictionary<ISymbol, DelegateValueSet> clone = new(SymbolEqualityComparer.Default);
+                foreach (var (key, value) in source)
+                    clone[key] = value.Clone();
+                return clone;
+            }
+
+            static bool MergeEnvInto(Dictionary<ISymbol, DelegateValueSet> target, Dictionary<ISymbol, DelegateValueSet> source)
+            {
+                bool changed = false;
+                foreach (var (key, value) in source)
+                {
+                    if (!target.TryGetValue(key, out DelegateValueSet? existing))
+                    {
+                        target[key] = value.Clone();
+                        if (!value.IsEmpty)
+                            changed = true;
+                    }
+                    else
+                    {
+                        changed |= existing.UnionWith(value);
+                    }
+                }
+                return changed;
+            }
+
+            static void ReplaceEnv(Dictionary<ISymbol, DelegateValueSet> target, Dictionary<ISymbol, DelegateValueSet> source)
+            {
+                target.Clear();
+                foreach (var (key, value) in source)
+                    target[key] = value.Clone();
+            }
+
+            static DelegateValueSet CreateDeferredValue(int id)
+            {
+                DelegateValueSet value = new();
+                value.DeferredIds.Add(id);
+                return value;
+            }
+
+            static DelegateValueSet CreateParameterValue((IMethodSymbol Method, int Ordinal) paramKey)
+            {
+                DelegateValueSet value = new();
+                value.Parameters.Add(paramKey);
+                return value;
+            }
+
+            static DelegateValueSet CreateUnknownValue(INamedTypeSymbol delegateType)
+            {
+                DelegateValueSet value = new();
+                value.UnknownTypes.Add(delegateType);
+                return value;
+            }
+
+            bool IsTrackedDelegateSymbol(ISymbol? symbol)
+            {
+                if (symbol is ILocalSymbol local && IsDelegateType(SubstituteType(local.Type, typeMap, compilation)))
+                    return !capturedDelegateSymbols.Contains(local) || true;
+                return symbol is IParameterSymbol param && trackedDelegateParameters.Contains(param);
+            }
+
+            DelegateValueSet CreateUnknownValueForSymbol(ISymbol symbol)
+            {
+                ITypeSymbol? rawType = symbol switch
+                {
+                    ILocalSymbol local => local.Type,
+                    IParameterSymbol param => param.Type,
+                    _ => null
+                };
+                return SubstituteType(rawType, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Delegate } named
+                    ? CreateUnknownValue(named)
+                    : new DelegateValueSet();
+            }
+
+            void AssignTrackedSymbol(ISymbol symbol, DelegateValueSet? value, bool isStrong, Dictionary<ISymbol, DelegateValueSet> env)
+            {
+                bool captured = capturedDelegateSymbols.Contains(symbol);
+                if (captured)
+                    EscapeDelegateValue(value);
+
+                DelegateValueSet assigned = value?.Clone() ?? new DelegateValueSet();
+                if (isStrong && allowStrongUpdates && !captured)
+                {
+                    env[symbol] = assigned;
+                }
+                else
+                {
+                    if (!env.TryGetValue(symbol, out DelegateValueSet? existing))
+                        env[symbol] = assigned;
+                    else
+                        existing.UnionWith(assigned);
+                }
+
+                foreach (var throwEnv in tryThrowEnvStack)
+                {
+                    if (!throwEnv.TryGetValue(symbol, out DelegateValueSet? throwExisting))
+                        throwEnv[symbol] = assigned.Clone();
+                    else
+                        throwExisting.UnionWith(assigned);
+                }
+            }
+
+            void MarkAssignmentTargetsUnknown(SyntaxNode targetNode, Dictionary<ISymbol, DelegateValueSet> env)
+            {
+                foreach (SyntaxNode descendant in targetNode.DescendantNodesAndSelf())
+                {
+                    ISymbol? sym = descendant switch
+                    {
+                        SingleVariableDesignationSyntax desig => semanticModel.GetDeclaredSymbol(desig),
+                        IdentifierNameSyntax id when !IsQualifiedNameChild(id) => semanticModel.GetSymbolInfo(id).Symbol,
+                        _ => null
+                    };
+                    if (sym is not null && IsTrackedDelegateSymbol(sym))
+                        AssignTrackedSymbol(sym, CreateUnknownValueForSymbol(sym), isStrong: false, env);
+                }
+            }
+
+            bool CanFallThrough(StatementSyntax statement)
+            {
+                try
+                {
+                    ControlFlowAnalysis? flow = semanticModel.AnalyzeControlFlow(statement);
+                    return flow is not { Succeeded: true } || flow.EndPointIsReachable;
+                }
+                catch (ArgumentException)
+                {
+                    return true;
+                }
+            }
+
+            void CheckExpressionConversions(ExpressionSyntax expr)
+            {
+                if (semanticModel.GetConversion(expr) is { IsUserDefined: true, MethodSymbol: { } conversionMethod })
+                    ScanMethodAndOverrides(SubstituteMethod(conversionMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
+            }
+
+            DelegateValueSet? GetExpressionDelegateFallback(ExpressionSyntax expr, bool valueConsumed)
+            {
+                if (SubstituteType(semanticModel.GetTypeInfo(expr).Type, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Delegate } exprDelegateType)
+                {
+                    DelegateValueSet val = CreateUnknownValue(exprDelegateType);
+                    if (!valueConsumed)
+                        EscapeDelegateValue(val);
+                    return val;
+                }
+                return null;
+            }
+
+            DelegateValueSet? WalkNode(SyntaxNode node, Dictionary<ISymbol, DelegateValueSet> env, bool valueConsumed = false)
             {
                 if (node is AttributeListSyntax)
-                    return;
+                    return null;
                 if (node is LocalFunctionStatementSyntax && !ReferenceEquals(node, syntax))
-                    return;
+                    return null;
                 if (node is AnonymousFunctionExpressionSyntax anonymousFunction && !ReferenceEquals(node, syntax))
                 {
-                    RecordDeferredLambda(anonymousFunction);
-                    return;
+                    int id = RecordDeferredLambda(anonymousFunction);
+                    DelegateValueSet? val = id >= 0 ? CreateDeferredValue(id) : null;
+                    if (!valueConsumed)
+                        EscapeDelegateValue(val);
+                    return val;
                 }
                 if (node is TypeOfExpressionSyntax or SizeOfExpressionSyntax or DefaultExpressionSyntax ||
                     semanticModel.GetOperation(node) is INameOfOperation)
                 {
-                    if (node is DefaultExpressionSyntax defaultExpr &&
-                        SubstituteType(semanticModel.GetTypeInfo(defaultExpr).Type, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Struct } structType)
+                    if (node is DefaultExpressionSyntax defaultExpr)
                     {
-                        RecordReachableReceiverType(structType);
+                        ITypeSymbol? defaultType = SubstituteType(semanticModel.GetTypeInfo(defaultExpr).Type, typeMap, compilation);
+                        if (defaultType is INamedTypeSymbol { TypeKind: TypeKind.Struct } structType)
+                            RecordReachableReceiverType(structType);
+                        CheckExpressionConversions(defaultExpr);
+                        return IsDelegateType(defaultType) ? new DelegateValueSet() : null;
                     }
-                    if (node is ExpressionSyntax nonEvalExpr &&
-                        semanticModel.GetConversion(nonEvalExpr) is { IsUserDefined: true, MethodSymbol: { } nonEvalConversion })
-                    {
-                        ScanMethodAndOverrides(SubstituteMethod(nonEvalConversion, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
-                    }
-                    return;
+                    if (node is ExpressionSyntax nonEvalExpr)
+                        CheckExpressionConversions(nonEvalExpr);
+                    return null;
                 }
-
-                ProcessNode(node);
 
                 switch (node)
                 {
-                    case IfStatementSyntax ifStmt:
-                        WalkNode(ifStmt.Condition);
-                        bool? ifConst = TryGetStaticBool(semanticModel, ifStmt.Condition);
-                        if (ifConst == true)
-                        {
-                            WalkNode(ifStmt.Statement);
-                            if (ifStmt.Else is not null && ContainsLabeledStatement(ifStmt.Else.Statement))
-                                WalkNode(ifStmt.Else);
-                        }
-                        else if (ifConst == false)
-                        {
-                            if (ContainsLabeledStatement(ifStmt.Statement))
-                                WalkNode(ifStmt.Statement);
-                            if (ifStmt.Else is not null)
-                                WalkNode(ifStmt.Else);
-                        }
-                        else
-                        {
-                            WalkNode(ifStmt.Statement);
-                            if (ifStmt.Else is not null)
-                                WalkNode(ifStmt.Else);
-                        }
-                        break;
+                    case ParenthesizedExpressionSyntax paren:
+                        CheckExpressionConversions(paren);
+                        return WalkNode(paren.Expression, env, valueConsumed);
 
-                    case ConditionalExpressionSyntax condExpr:
-                        WalkNode(condExpr.Condition);
-                        bool? condConst = TryGetStaticBool(semanticModel, condExpr.Condition);
-                        if (condConst == true)
-                            WalkNode(condExpr.WhenTrue);
-                        else if (condConst == false)
-                            WalkNode(condExpr.WhenFalse);
-                        else
+                    case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                        CheckExpressionConversions(postfix);
+                        return WalkNode(postfix.Operand, env, valueConsumed);
+
+                    case ExpressionStatementSyntax exprStmt:
+                        WalkNode(exprStmt.Expression, env, valueConsumed: true);
+                        return null;
+
+                    case VariableDeclaratorSyntax declarator:
+                        if (semanticModel.GetDeclaredSymbol(declarator) is ILocalSymbol declaredLocal)
                         {
-                            WalkNode(condExpr.WhenTrue);
-                            WalkNode(condExpr.WhenFalse);
-                        }
-                        break;
+                            ITypeSymbol? localType = SubstituteType(declaredLocal.Type, typeMap, compilation);
+                            if (localType is INamedTypeSymbol { TypeKind: TypeKind.Struct } localStruct)
+                                RecordReachableReceiverType(localStruct);
 
-                    case BinaryExpressionSyntax binary:
-                        WalkNode(binary.Left);
-                        if (!IsShortCircuitedRightOperand(semanticModel, binary))
-                            WalkNode(binary.Right);
-                        break;
-
-                    case ConditionalAccessExpressionSyntax condAccess:
-                        WalkNode(condAccess.Expression);
-                        if (semanticModel.GetConstantValue(condAccess.Expression) is not { HasValue: true, Value: null })
-                            WalkNode(condAccess.WhenNotNull);
-                        break;
-
-                    case WhileStatementSyntax whileStmt:
-                        WalkNode(whileStmt.Condition);
-                        if (TryGetStaticBool(semanticModel, whileStmt.Condition) != false ||
-                            ContainsLabeledStatement(whileStmt.Statement))
-                        {
-                            WalkNode(whileStmt.Statement);
-                        }
-                        break;
-
-                    case DoStatementSyntax doStmt:
-                        WalkNode(doStmt.Statement);
-                        if (CanReachLoopContinuation(semanticModel, doStmt.Statement))
-                            WalkNode(doStmt.Condition);
-                        break;
-
-                    case ForStatementSyntax forStmt:
-                        if (forStmt.Declaration is not null)
-                            WalkNode(forStmt.Declaration);
-                        foreach (ExpressionSyntax initializer in forStmt.Initializers)
-                            WalkNode(initializer);
-                        if (forStmt.Condition is not null)
-                            WalkNode(forStmt.Condition);
-                        if (forStmt.Condition is null ||
-                            TryGetStaticBool(semanticModel, forStmt.Condition) != false ||
-                            ContainsLabeledStatement(forStmt.Statement))
-                        {
-                            WalkNode(forStmt.Statement);
-                            if (CanReachLoopContinuation(semanticModel, forStmt.Statement))
+                            if (declarator.Initializer is not null)
                             {
-                                foreach (ExpressionSyntax incrementor in forStmt.Incrementors)
-                                    WalkNode(incrementor);
+                                if (IsDelegateType(localType))
+                                {
+                                    DelegateValueSet? initVal = WalkNode(declarator.Initializer.Value, env, valueConsumed: true);
+                                    AssignTrackedSymbol(declaredLocal, initVal, isStrong: true, env);
+                                    return null;
+                                }
+                                WalkNode(declarator.Initializer.Value, env, valueConsumed: false);
+                                return null;
                             }
                         }
-                        break;
-
-                    case SwitchStatementSyntax switchStmt:
-                        WalkSwitchStatement(switchStmt);
-                        break;
-
-                    case SwitchExpressionSyntax switchExpr:
-                        WalkNode(switchExpr.GoverningExpression);
-                        Optional<object?> switchVal = semanticModel.GetConstantValue(switchExpr.GoverningExpression);
-                        foreach (SwitchExpressionArmSyntax arm in switchExpr.Arms)
+                        else if (declarator.Initializer is not null)
                         {
-                            bool? patternMatch = switchVal.HasValue
-                                ? TryEvaluateConstantPattern(semanticModel, arm.Pattern, switchVal.Value)
-                                : null;
-                            if (patternMatch == false)
-                                continue;
-                            if (patternMatch is null)
-                                WalkNode(arm.Pattern);
+                            WalkNode(declarator.Initializer.Value, env, valueConsumed: false);
+                        }
+                        return null;
 
-                            if (arm.WhenClause is not null)
+                    case AssignmentExpressionSyntax assignment:
+                        {
+                            CheckExpressionConversions(assignment);
+                            ExpressionSyntax targetLeft = UnwrapDelegateReceiver(assignment.Left);
+                            if (targetLeft is IdentifierNameSyntax && !IsQualifiedNameChild(targetLeft))
                             {
-                                WalkNode(arm.WhenClause.Condition);
-                                bool? guardConst = TryGetStaticBool(semanticModel, arm.WhenClause.Condition);
-                                if (guardConst == false)
-                                    continue;
-                                WalkNode(arm.Expression);
-                                if (patternMatch == true && guardConst == true)
-                                    break;
+                                ISymbol? leftSym = semanticModel.GetSymbolInfo(targetLeft).Symbol;
+                                if (leftSym is IDiscardSymbol && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
+                                {
+                                    WalkNode(assignment.Right, env, valueConsumed: true);
+                                    return null;
+                                }
+                                if (leftSym is not null && IsTrackedDelegateSymbol(leftSym))
+                                {
+                                    DelegateValueSet? rhs = WalkNode(assignment.Right, env, valueConsumed: true);
+                                    bool isSimple = assignment.IsKind(SyntaxKind.SimpleAssignmentExpression);
+                                    AssignTrackedSymbol(leftSym, rhs, isStrong: isSimple, env);
+                                    DelegateValueSet? result = isSimple
+                                        ? rhs?.Clone()
+                                        : env.TryGetValue(leftSym, out var cur) ? cur.Clone() : rhs?.Clone();
+                                    if (!valueConsumed)
+                                        EscapeDelegateValue(result);
+                                    return result;
+                                }
+                            }
+
+                            WalkNode(assignment.Left, env, valueConsumed: false);
+                            WalkNode(assignment.Right, env, valueConsumed: false);
+                            if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
+                            {
+                                ScanDeconstructionInfo(semanticModel.GetDeconstructionInfo(assignment));
+                                if (assignment.Left is TupleExpressionSyntax or DeclarationExpressionSyntax)
+                                    MarkAssignmentTargetsUnknown(assignment.Left, env);
+                            }
+                            return null;
+                        }
+
+                    case ConditionalAccessExpressionSyntax condAccess:
+                        {
+                            CheckExpressionConversions(condAccess);
+                            DelegateValueSet? receiverVal = WalkNode(condAccess.Expression, env, valueConsumed: true);
+                            if (semanticModel.GetConstantValue(condAccess.Expression) is { HasValue: true, Value: null })
+                                return null;
+
+                            if (condAccess.WhenNotNull is InvocationExpressionSyntax condInv &&
+                                condInv.Expression is MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } &&
+                                semanticModel.GetSymbolInfo(condInv).Symbol is IMethodSymbol { Name: "Invoke", ContainingType.TypeKind: TypeKind.Delegate } condInvokeMethod)
+                            {
+                                var branchEnv = CloneEnv(env);
+                                foreach (ArgumentSyntax arg in condInv.ArgumentList.Arguments)
+                                    WalkNode(arg, branchEnv, valueConsumed: false);
+                                MergeEnvInto(env, branchEnv);
+
+                                if (semanticModel.GetSymbolInfo(UnwrapDelegateReceiver(condAccess.Expression)).Symbol is not IEventSymbol &&
+                                    SubstituteType(condInvokeMethod.ContainingType, typeMap, compilation) is INamedTypeSymbol condDelegateType)
+                                {
+                                    RecordInvokedDelegateValue(delegateState, receiverVal, condDelegateType, recordReadFields, registerVTables);
+                                }
+                                return GetExpressionDelegateFallback(condAccess, valueConsumed);
+                            }
+
+                            EscapeDelegateValue(receiverVal);
+                            var whenNotNullEnv = CloneEnv(env);
+                            DelegateValueSet? condResult = WalkNode(condAccess.WhenNotNull, whenNotNullEnv, valueConsumed);
+                            MergeEnvInto(env, whenNotNullEnv);
+                            return condResult;
+                        }
+
+                    case InvocationExpressionSyntax invocation:
+                        {
+                            CheckExpressionConversions(invocation);
+                            ISymbol? invSymbol = semanticModel.GetSymbolInfo(invocation).Symbol;
+                            if (invSymbol is IMethodSymbol { Name: "Invoke", ContainingType.TypeKind: TypeKind.Delegate } invokeMethod)
+                            {
+                                ExpressionSyntax receiverExpr = invocation.Expression is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } ma
+                                    ? ma.Expression
+                                    : invocation.Expression;
+                                DelegateValueSet? receiverVal = WalkNode(receiverExpr, env, valueConsumed: true);
+                                foreach (ArgumentSyntax arg in invocation.ArgumentList.Arguments)
+                                    WalkNode(arg, env, valueConsumed: false);
+                                if (semanticModel.GetSymbolInfo(UnwrapDelegateReceiver(receiverExpr)).Symbol is not IEventSymbol &&
+                                    SubstituteType(invokeMethod.ContainingType, typeMap, compilation) is INamedTypeSymbol delegateType)
+                                {
+                                    RecordInvokedDelegateValue(delegateState, receiverVal, delegateType, recordReadFields, registerVTables);
+                                }
+                                return GetExpressionDelegateFallback(invocation, valueConsumed);
+                            }
+
+                            if (invSymbol is IMethodSymbol method)
+                            {
+                                if (invocation.Expression is MemberAccessExpressionSyntax ma)
+                                    WalkNode(ma.Expression, env, valueConsumed: false);
+                                else if (invocation.Expression is not SimpleNameSyntax and not MemberBindingExpressionSyntax)
+                                    WalkNode(invocation.Expression, env, valueConsumed: false);
+
+                                IMethodSymbol substitutedMethod = SubstituteMethod(method, typeMap, compilation)!;
+                                WalkCallArguments(invocation.ArgumentList, substitutedMethod, env);
+                                var (receiverType, allowVirtual) = GetReceiverConstraint(invocation, substitutedMethod.ContainingType, substitutedMethod.IsStatic);
+                                ScanMethodAndOverrides(substitutedMethod, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, receiverType, allowVirtual);
+                                return GetExpressionDelegateFallback(invocation, valueConsumed);
+                            }
+
+                            foreach (SyntaxNode child in invocation.ChildNodes())
+                                WalkNode(child, env, valueConsumed: false);
+                            return GetExpressionDelegateFallback(invocation, valueConsumed);
+                        }
+
+                    case BaseObjectCreationExpressionSyntax objCreate:
+                        {
+                            CheckExpressionConversions(objCreate);
+                            if (semanticModel.GetOperation(objCreate) is IDelegateCreationOperation &&
+                                objCreate.ArgumentList is { Arguments.Count: 1 })
+                            {
+                                DelegateValueSet? val = WalkNode(objCreate.ArgumentList.Arguments[0].Expression, env, valueConsumed: true);
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(val);
+                                return val;
+                            }
+
+                            RecordReachableReceiverType(SubstituteType(semanticModel.GetTypeInfo(objCreate).Type, typeMap, compilation));
+                            if (semanticModel.GetSymbolInfo(objCreate).Symbol is IMethodSymbol ctor)
+                            {
+                                IMethodSymbol substitutedCtor = SubstituteMethod(ctor, typeMap, compilation)!;
+                                RecordReachableReceiverType(substitutedCtor.ContainingType);
+                                if (recordReadFields || registerVTables)
+                                    RegisterCreatedTypeVTable(substitutedCtor.ContainingType);
+                                if (objCreate.ArgumentList is not null)
+                                    WalkCallArguments(objCreate.ArgumentList, substitutedCtor, env);
+                                ScanMethodAndOverrides(substitutedCtor, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, null, false);
+                            }
+                            else if (objCreate.ArgumentList is not null)
+                            {
+                                WalkNode(objCreate.ArgumentList, env, valueConsumed: false);
+                            }
+
+                            if (objCreate.Initializer is not null)
+                                WalkNode(objCreate.Initializer, env, valueConsumed: false);
+                            return null;
+                        }
+
+                    case ConstructorInitializerSyntax ctorInit:
+                        if (semanticModel.GetSymbolInfo(ctorInit).Symbol is IMethodSymbol baseCtor)
+                        {
+                            IMethodSymbol substitutedCtor = SubstituteMethod(baseCtor, typeMap, compilation)!;
+                            WalkCallArguments(ctorInit.ArgumentList, substitutedCtor, env);
+                            ScanMethodAndOverrides(substitutedCtor, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, null, false);
+                        }
+                        else
+                        {
+                            WalkNode(ctorInit.ArgumentList, env, valueConsumed: false);
+                        }
+                        return null;
+
+                    case PrimaryConstructorBaseTypeSyntax primaryBase:
+                        if (semanticModel.GetSymbolInfo(primaryBase).Symbol is IMethodSymbol primaryCtor)
+                        {
+                            IMethodSymbol substitutedCtor = SubstituteMethod(primaryCtor, typeMap, compilation)!;
+                            if (primaryBase.ArgumentList is not null)
+                                WalkCallArguments(primaryBase.ArgumentList, substitutedCtor, env);
+                            ScanMethodAndOverrides(substitutedCtor, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, null, false);
+                        }
+                        else if (primaryBase.ArgumentList is not null)
+                        {
+                            WalkNode(primaryBase.ArgumentList, env, valueConsumed: false);
+                        }
+                        return null;
+
+                    case CastExpressionSyntax cast:
+                        {
+                            CheckExpressionConversions(cast);
+                            if (semanticModel.GetTypeInfo(cast.Expression).Type is not null &&
+                                semanticModel.GetTypeInfo(cast.Type).Type is { } targetType &&
+                                semanticModel.ClassifyConversion(cast.Expression, targetType) is { IsUserDefined: true, MethodSymbol: { } castMethod })
+                            {
+                                ScanMethodAndOverrides(SubstituteMethod(castMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
+                            }
+
+                            ITypeSymbol? castResultType = SubstituteType(semanticModel.GetTypeInfo(cast).Type, typeMap, compilation);
+                            if (semanticModel.GetOperation(cast) is IDelegateCreationOperation || IsDelegateType(castResultType))
+                            {
+                                DelegateValueSet? val = WalkNode(cast.Expression, env, valueConsumed: true);
+                                if (val is null && castResultType is INamedTypeSymbol { TypeKind: TypeKind.Delegate } castDelegate)
+                                    val = CreateUnknownValue(castDelegate);
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(val);
+                                return val;
+                            }
+
+                            WalkNode(cast.Expression, env, valueConsumed: false);
+                            return null;
+                        }
+
+                    case IfStatementSyntax ifStmt:
+                        {
+                            WalkNode(ifStmt.Condition, env, valueConsumed: false);
+                            bool? ifConst = TryGetStaticBool(semanticModel, ifStmt.Condition);
+                            if (ifConst == true)
+                            {
+                                WalkNode(ifStmt.Statement, env, valueConsumed: false);
+                                if (ifStmt.Else is not null && ContainsLabeledStatement(ifStmt.Else.Statement))
+                                {
+                                    var deadElseEnv = CloneEnv(env);
+                                    WalkNode(ifStmt.Else, deadElseEnv, valueConsumed: false);
+                                    MergeEnvInto(env, deadElseEnv);
+                                }
+                            }
+                            else if (ifConst == false)
+                            {
+                                if (ContainsLabeledStatement(ifStmt.Statement))
+                                {
+                                    var deadThenEnv = CloneEnv(env);
+                                    WalkNode(ifStmt.Statement, deadThenEnv, valueConsumed: false);
+                                    MergeEnvInto(env, deadThenEnv);
+                                }
+                                if (ifStmt.Else is not null)
+                                    WalkNode(ifStmt.Else, env, valueConsumed: false);
                             }
                             else
                             {
-                                WalkNode(arm.Expression);
-                                if (patternMatch == true)
+                                var thenEnv = CloneEnv(env);
+                                var elseEnv = CloneEnv(env);
+                                WalkNode(ifStmt.Statement, thenEnv, valueConsumed: false);
+                                bool thenFallsThrough = CanFallThrough(ifStmt.Statement);
+                                bool elseFallsThrough = true;
+                                if (ifStmt.Else is not null)
+                                {
+                                    WalkNode(ifStmt.Else.Statement, elseEnv, valueConsumed: false);
+                                    elseFallsThrough = CanFallThrough(ifStmt.Else.Statement);
+                                }
+
+                                var merged = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                                if (thenFallsThrough)
+                                    MergeEnvInto(merged, thenEnv);
+                                if (elseFallsThrough)
+                                    MergeEnvInto(merged, elseEnv);
+                                if (thenFallsThrough || elseFallsThrough)
+                                    ReplaceEnv(env, merged);
+                            }
+                            return null;
+                        }
+
+                    case ConditionalExpressionSyntax condExpr:
+                        {
+                            CheckExpressionConversions(condExpr);
+                            WalkNode(condExpr.Condition, env, valueConsumed: false);
+                            bool? condConst = TryGetStaticBool(semanticModel, condExpr.Condition);
+                            if (condConst == true)
+                                return WalkNode(condExpr.WhenTrue, env, valueConsumed);
+                            if (condConst == false)
+                                return WalkNode(condExpr.WhenFalse, env, valueConsumed);
+
+                            var trueEnv = CloneEnv(env);
+                            var falseEnv = CloneEnv(env);
+                            DelegateValueSet? trueVal = WalkNode(condExpr.WhenTrue, trueEnv, valueConsumed: true);
+                            DelegateValueSet? falseVal = WalkNode(condExpr.WhenFalse, falseEnv, valueConsumed: true);
+                            var merged = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                            MergeEnvInto(merged, trueEnv);
+                            MergeEnvInto(merged, falseEnv);
+                            ReplaceEnv(env, merged);
+
+                            DelegateValueSet? combined = null;
+                            if (trueVal is not null || falseVal is not null)
+                            {
+                                combined = new DelegateValueSet();
+                                combined.UnionWith(trueVal);
+                                combined.UnionWith(falseVal);
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(combined);
+                            }
+                            return combined;
+                        }
+
+                    case BinaryExpressionSyntax binary:
+                        {
+                            CheckExpressionConversions(binary);
+                            if (semanticModel.GetSymbolInfo(binary).Symbol is IMethodSymbol opMethod)
+                                ScanMethodAndOverrides(SubstituteMethod(opMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
+
+                            if (binary.IsKind(SyntaxKind.CoalesceExpression))
+                            {
+                                DelegateValueSet? leftVal = WalkNode(binary.Left, env, valueConsumed: true);
+                                DelegateValueSet? result = leftVal?.Clone();
+                                if (!IsShortCircuitedRightOperand(semanticModel, binary))
+                                {
+                                    var rightEnv = CloneEnv(env);
+                                    DelegateValueSet? rightVal = WalkNode(binary.Right, rightEnv, valueConsumed: true);
+                                    MergeEnvInto(env, rightEnv);
+                                    if (rightVal is not null)
+                                    {
+                                        result ??= new DelegateValueSet();
+                                        result.UnionWith(rightVal);
+                                    }
+                                }
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(result);
+                                return result;
+                            }
+
+                            if (binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression))
+                            {
+                                WalkNode(binary.Left, env, valueConsumed: true);
+                                WalkNode(binary.Right, env, valueConsumed: true);
+                                return null;
+                            }
+
+                            if ((binary.IsKind(SyntaxKind.AddExpression) || binary.IsKind(SyntaxKind.SubtractExpression)) &&
+                                IsDelegateType(SubstituteType(semanticModel.GetTypeInfo(binary).Type, typeMap, compilation)))
+                            {
+                                DelegateValueSet? leftVal = WalkNode(binary.Left, env, valueConsumed: true);
+                                DelegateValueSet? rightVal = WalkNode(binary.Right, env, valueConsumed: true);
+                                DelegateValueSet combined = new();
+                                combined.UnionWith(leftVal);
+                                combined.UnionWith(rightVal);
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(combined);
+                                return combined;
+                            }
+
+                            WalkNode(binary.Left, env, valueConsumed: false);
+                            if (!IsShortCircuitedRightOperand(semanticModel, binary))
+                            {
+                                if (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression))
+                                {
+                                    var rightEnv = CloneEnv(env);
+                                    WalkNode(binary.Right, rightEnv, valueConsumed: false);
+                                    MergeEnvInto(env, rightEnv);
+                                }
+                                else
+                                {
+                                    WalkNode(binary.Right, env, valueConsumed: false);
+                                }
+                            }
+                            return null;
+                        }
+
+                    case IsPatternExpressionSyntax isPattern:
+                        CheckExpressionConversions(isPattern);
+                        if (isPattern.Pattern is ConstantPatternSyntax ||
+                            (isPattern.Pattern is UnaryPatternSyntax unaryPat && unaryPat.IsKind(SyntaxKind.NotPattern) && unaryPat.Pattern is ConstantPatternSyntax))
+                        {
+                            WalkNode(isPattern.Expression, env, valueConsumed: true);
+                            WalkNode(isPattern.Pattern, env, valueConsumed: false);
+                        }
+                        else
+                        {
+                            WalkNode(isPattern.Expression, env, valueConsumed: false);
+                            WalkNode(isPattern.Pattern, env, valueConsumed: false);
+                        }
+                        return null;
+
+                    case WhileStatementSyntax whileStmt:
+                        {
+                            bool? condConst = TryGetStaticBool(semanticModel, whileStmt.Condition);
+                            if (condConst == false && !ContainsLabeledStatement(whileStmt.Statement))
+                            {
+                                WalkNode(whileStmt.Condition, env, valueConsumed: false);
+                                return null;
+                            }
+
+                            WalkLoopFixpoint(
+                                env,
+                                walkIteration: (headerEnv, contEnv) =>
+                                {
+                                    WalkNode(whileStmt.Condition, headerEnv, valueConsumed: false);
+                                    var bodyEnv = CloneEnv(headerEnv);
+                                    WalkNode(whileStmt.Statement, bodyEnv, valueConsumed: false);
+                                    if (CanFallThrough(whileStmt.Statement))
+                                        MergeEnvInto(contEnv, bodyEnv);
+                                },
+                                conditionAlwaysTrue: condConst == true);
+                            return null;
+                        }
+
+                    case DoStatementSyntax doStmt:
+                        {
+                            bool canContinue = CanReachLoopContinuation(semanticModel, doStmt.Statement);
+                            var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                            var headerEnv = CloneEnv(env);
+                            for (int pass = 0; pass < 8; pass++)
+                            {
+                                var contEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                                var breakEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                                var bodyEnv = CloneEnv(headerEnv);
+                                breakTargetStack.Push(breakEnv);
+                                continueTargetStack.Push(contEnv);
+                                try
+                                {
+                                    WalkNode(doStmt.Statement, bodyEnv, valueConsumed: false);
+                                }
+                                finally
+                                {
+                                    continueTargetStack.Pop();
+                                    breakTargetStack.Pop();
+                                }
+
+                                if (CanFallThrough(doStmt.Statement))
+                                    MergeEnvInto(contEnv, bodyEnv);
+
+                                if (canContinue)
+                                    WalkNode(doStmt.Condition, contEnv, valueConsumed: false);
+
+                                MergeEnvInto(exitEnv, breakEnv);
+                                if (canContinue && TryGetStaticBool(semanticModel, doStmt.Condition) != true)
+                                    MergeEnvInto(exitEnv, contEnv);
+
+                                if (!canContinue || TryGetStaticBool(semanticModel, doStmt.Condition) == false)
+                                    break;
+
+                                if (!MergeEnvInto(headerEnv, contEnv))
                                     break;
                             }
+                            ReplaceEnv(env, exitEnv);
+                            return null;
                         }
-                        break;
+
+                    case ForStatementSyntax forStmt:
+                        {
+                            if (forStmt.Declaration is not null)
+                                WalkNode(forStmt.Declaration, env, valueConsumed: false);
+                            foreach (ExpressionSyntax initializer in forStmt.Initializers)
+                                WalkNode(initializer, env, valueConsumed: false);
+
+                            bool? condConst = forStmt.Condition is not null ? TryGetStaticBool(semanticModel, forStmt.Condition) : true;
+                            if (condConst == false && !ContainsLabeledStatement(forStmt.Statement))
+                            {
+                                WalkNode(forStmt.Condition!, env, valueConsumed: false);
+                                return null;
+                            }
+
+                            bool canContinue = CanReachLoopContinuation(semanticModel, forStmt.Statement);
+                            WalkLoopFixpoint(
+                                env,
+                                walkIteration: (headerEnv, contEnv) =>
+                                {
+                                    if (forStmt.Condition is not null)
+                                        WalkNode(forStmt.Condition, headerEnv, valueConsumed: false);
+                                    var bodyEnv = CloneEnv(headerEnv);
+                                    WalkNode(forStmt.Statement, bodyEnv, valueConsumed: false);
+                                    if (CanFallThrough(forStmt.Statement))
+                                        MergeEnvInto(contEnv, bodyEnv);
+                                    if (canContinue)
+                                    {
+                                        foreach (ExpressionSyntax incrementor in forStmt.Incrementors)
+                                            WalkNode(incrementor, contEnv, valueConsumed: false);
+                                    }
+                                },
+                                conditionAlwaysTrue: condConst == true);
+                            return null;
+                        }
+
+                    case CommonForEachStatementSyntax forEachSyntax:
+                        {
+                            ProcessNode(forEachSyntax);
+                            WalkNode(forEachSyntax.Expression, env, valueConsumed: false);
+                            WalkLoopFixpoint(
+                                env,
+                                walkIteration: (headerEnv, contEnv) =>
+                                {
+                                    var bodyEnv = CloneEnv(headerEnv);
+                                    if (forEachSyntax is ForEachStatementSyntax fe &&
+                                        semanticModel.GetDeclaredSymbol(fe) is ILocalSymbol iterLocal &&
+                                        IsTrackedDelegateSymbol(iterLocal))
+                                    {
+                                        AssignTrackedSymbol(iterLocal, CreateUnknownValueForSymbol(iterLocal), isStrong: true, bodyEnv);
+                                    }
+                                    else if (forEachSyntax is ForEachVariableStatementSyntax fev)
+                                    {
+                                        WalkNode(fev.Variable, bodyEnv, valueConsumed: false);
+                                        MarkAssignmentTargetsUnknown(fev.Variable, bodyEnv);
+                                    }
+                                    WalkNode(forEachSyntax.Statement, bodyEnv, valueConsumed: false);
+                                    if (CanFallThrough(forEachSyntax.Statement))
+                                        MergeEnvInto(contEnv, bodyEnv);
+                                },
+                                conditionAlwaysTrue: false);
+                            return null;
+                        }
+
+                    case TryStatementSyntax tryStmt:
+                        {
+                            var throwEnv = CloneEnv(env);
+                            var tryEnv = CloneEnv(env);
+                            tryThrowEnvStack.Push(throwEnv);
+                            try
+                            {
+                                WalkNode(tryStmt.Block, tryEnv, valueConsumed: false);
+                            }
+                            finally
+                            {
+                                tryThrowEnvStack.Pop();
+                            }
+
+                            var afterTryCatch = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                            bool anyNormalExit = false;
+                            if (CanFallThrough(tryStmt.Block))
+                            {
+                                MergeEnvInto(afterTryCatch, tryEnv);
+                                anyNormalExit = true;
+                            }
+
+                            foreach (CatchClauseSyntax catchClause in tryStmt.Catches)
+                            {
+                                var catchEnv = CloneEnv(throwEnv);
+                                if (catchClause.Filter is not null)
+                                    WalkNode(catchClause.Filter, catchEnv, valueConsumed: false);
+                                WalkNode(catchClause.Block, catchEnv, valueConsumed: false);
+                                if (CanFallThrough(catchClause.Block))
+                                {
+                                    MergeEnvInto(afterTryCatch, catchEnv);
+                                    anyNormalExit = true;
+                                }
+                            }
+
+                            if (tryStmt.Finally is not null)
+                            {
+                                var finallyEnv = CloneEnv(throwEnv);
+                                MergeEnvInto(finallyEnv, afterTryCatch);
+                                WalkNode(tryStmt.Finally.Block, finallyEnv, valueConsumed: false);
+                                if (anyNormalExit)
+                                    ReplaceEnv(env, finallyEnv);
+                            }
+                            else if (anyNormalExit)
+                            {
+                                ReplaceEnv(env, afterTryCatch);
+                            }
+                            return null;
+                        }
+
+                    case BreakStatementSyntax:
+                        if (breakTargetStack.Count > 0 && breakTargetStack.Peek() is { } breakTarget)
+                            MergeEnvInto(breakTarget, env);
+                        return null;
+
+                    case ContinueStatementSyntax:
+                        if (continueTargetStack.Count > 0 && continueTargetStack.Peek() is { } contTarget)
+                            MergeEnvInto(contTarget, env);
+                        return null;
+
+                    case SwitchStatementSyntax switchStmt:
+                        WalkSwitchStatement(switchStmt, env);
+                        return null;
+
+                    case SwitchExpressionSyntax switchExpr:
+                        {
+                            CheckExpressionConversions(switchExpr);
+                            WalkNode(switchExpr.GoverningExpression, env, valueConsumed: false);
+                            Optional<object?> switchVal = semanticModel.GetConstantValue(switchExpr.GoverningExpression);
+                            var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                            DelegateValueSet? combined = null;
+                            foreach (SwitchExpressionArmSyntax arm in switchExpr.Arms)
+                            {
+                                bool? patternMatch = switchVal.HasValue
+                                    ? TryEvaluateConstantPattern(semanticModel, arm.Pattern, switchVal.Value)
+                                    : null;
+                                if (patternMatch == false)
+                                    continue;
+
+                                var armEnv = CloneEnv(env);
+                                if (patternMatch is null)
+                                    WalkNode(arm.Pattern, armEnv, valueConsumed: false);
+
+                                if (arm.WhenClause is not null)
+                                {
+                                    WalkNode(arm.WhenClause.Condition, armEnv, valueConsumed: false);
+                                    bool? guardConst = TryGetStaticBool(semanticModel, arm.WhenClause.Condition);
+                                    if (guardConst == false)
+                                        continue;
+                                    DelegateValueSet? armVal = WalkNode(arm.Expression, armEnv, valueConsumed: true);
+                                    if (armVal is not null)
+                                    {
+                                        combined ??= new DelegateValueSet();
+                                        combined.UnionWith(armVal);
+                                    }
+                                    MergeEnvInto(exitEnv, armEnv);
+                                    if (patternMatch == true && guardConst == true)
+                                        break;
+                                }
+                                else
+                                {
+                                    DelegateValueSet? armVal = WalkNode(arm.Expression, armEnv, valueConsumed: true);
+                                    if (armVal is not null)
+                                    {
+                                        combined ??= new DelegateValueSet();
+                                        combined.UnionWith(armVal);
+                                    }
+                                    MergeEnvInto(exitEnv, armEnv);
+                                    if (patternMatch == true)
+                                        break;
+                                }
+                            }
+                            if (exitEnv.Count > 0)
+                                ReplaceEnv(env, exitEnv);
+                            if (!valueConsumed)
+                                EscapeDelegateValue(combined);
+                            return combined;
+                        }
 
                     case BlockSyntax block:
                         foreach (StatementSyntax statement in block.Statements)
                         {
                             if (IsUnreachableStatement(semanticModel, statement) && !ContainsLabeledStatement(statement))
                                 continue;
-                            WalkNode(statement);
+                            WalkNode(statement, env, valueConsumed: false);
                         }
-                        break;
+                        return null;
 
                     case SwitchSectionSyntax section:
                         foreach (SwitchLabelSyntax label in section.Labels)
-                            WalkNode(label);
-                        WalkSwitchSectionStatements(section);
-                        break;
+                            WalkNode(label, env, valueConsumed: false);
+                        WalkSwitchSectionStatements(section, env);
+                        return null;
 
                     default:
-                        foreach (SyntaxNode child in node.ChildNodes())
-                            WalkNode(child);
-                        break;
+                        {
+                            ISymbol? nodeSymbol = semanticModel.GetSymbolInfo(node).Symbol;
+                            if (nodeSymbol is IMethodSymbol mgMethod && !IsQualifiedNameChild(node) &&
+                                TryRecordDeferredMethodGroup(node, mgMethod, out int mgId))
+                            {
+                                if (node is MemberAccessExpressionSyntax mgMember)
+                                    WalkNode(mgMember.Expression, env, valueConsumed: false);
+                                if (node is ExpressionSyntax mgExpr)
+                                    CheckExpressionConversions(mgExpr);
+                                DelegateValueSet? val = mgId >= 0 ? CreateDeferredValue(mgId) : null;
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(val);
+                                return val;
+                            }
+
+                            if (node is IdentifierNameSyntax && !IsQualifiedNameChild(node) &&
+                                nodeSymbol is not null && IsTrackedDelegateSymbol(nodeSymbol))
+                            {
+                                CheckExpressionConversions((ExpressionSyntax)node);
+                                DelegateValueSet val = env.TryGetValue(nodeSymbol, out var cur)
+                                    ? cur.Clone()
+                                    : CreateUnknownValueForSymbol(nodeSymbol);
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(val);
+                                return val;
+                            }
+
+                            if (node is LiteralExpressionSyntax literal &&
+                                (literal.IsKind(SyntaxKind.NullLiteralExpression) || literal.IsKind(SyntaxKind.DefaultLiteralExpression)))
+                            {
+                                ProcessNode(node);
+                                ITypeSymbol? litType = SubstituteType(semanticModel.GetTypeInfo(literal).Type, typeMap, compilation);
+                                return IsDelegateType(litType) ? new DelegateValueSet() : null;
+                            }
+
+                            ProcessNode(node);
+                            foreach (SyntaxNode child in node.ChildNodes())
+                                WalkNode(child, env, valueConsumed: false);
+
+                            if (node is ExpressionSyntax fallbackExpr)
+                                return GetExpressionDelegateFallback(fallbackExpr, valueConsumed);
+                            return null;
+                        }
                 }
             }
 
-            void WalkSwitchSectionStatements(SwitchSectionSyntax section)
+            void WalkLoopFixpoint(
+                Dictionary<ISymbol, DelegateValueSet> env,
+                Action<Dictionary<ISymbol, DelegateValueSet>, Dictionary<ISymbol, DelegateValueSet>> walkIteration,
+                bool conditionAlwaysTrue)
+            {
+                var headerEnv = CloneEnv(env);
+                var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                for (int pass = 0; pass < 8; pass++)
+                {
+                    var contEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    var breakEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                    var iterEnv = CloneEnv(headerEnv);
+                    breakTargetStack.Push(breakEnv);
+                    continueTargetStack.Push(contEnv);
+                    try
+                    {
+                        walkIteration(iterEnv, contEnv);
+                    }
+                    finally
+                    {
+                        continueTargetStack.Pop();
+                        breakTargetStack.Pop();
+                    }
+
+                    MergeEnvInto(exitEnv, breakEnv);
+                    if (!conditionAlwaysTrue)
+                        MergeEnvInto(exitEnv, iterEnv);
+
+                    if (!MergeEnvInto(headerEnv, contEnv))
+                        break;
+                }
+                ReplaceEnv(env, exitEnv);
+            }
+
+            void WalkCallArguments(ArgumentListSyntax argumentList, IMethodSymbol substitutedCallee, Dictionary<ISymbol, DelegateValueSet> env)
+            {
+                bool trackable = IsTrackableSourceMethod(substitutedCallee);
+                foreach (ArgumentSyntax arg in argumentList.Arguments)
+                {
+                    if (arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
+                    {
+                        if (arg.Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax desig } &&
+                            semanticModel.GetDeclaredSymbol(desig) is ILocalSymbol outLocal &&
+                            IsTrackedDelegateSymbol(outLocal))
+                        {
+                            AssignTrackedSymbol(outLocal, CreateUnknownValueForSymbol(outLocal), isStrong: true, env);
+                            continue;
+                        }
+                        ExpressionSyntax outTarget = UnwrapDelegateReceiver(arg.Expression);
+                        if (outTarget is IdentifierNameSyntax && !IsQualifiedNameChild(outTarget) &&
+                            semanticModel.GetSymbolInfo(outTarget).Symbol is ISymbol outSym &&
+                            IsTrackedDelegateSymbol(outSym))
+                        {
+                            AssignTrackedSymbol(outSym, CreateUnknownValueForSymbol(outSym), isStrong: true, env);
+                            continue;
+                        }
+                        WalkNode(arg.Expression, env, valueConsumed: false);
+                        continue;
+                    }
+
+                    if (arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword))
+                    {
+                        ExpressionSyntax refTarget = UnwrapDelegateReceiver(arg.Expression);
+                        if (refTarget is IdentifierNameSyntax && !IsQualifiedNameChild(refTarget) &&
+                            semanticModel.GetSymbolInfo(refTarget).Symbol is ISymbol refSym &&
+                            IsTrackedDelegateSymbol(refSym))
+                        {
+                            if (env.TryGetValue(refSym, out var cur))
+                                EscapeDelegateValue(cur);
+                            AssignTrackedSymbol(refSym, CreateUnknownValueForSymbol(refSym), isStrong: false, env);
+                            continue;
+                        }
+                        WalkNode(arg.Expression, env, valueConsumed: false);
+                        continue;
+                    }
+
+                    if (trackable && TryGetTrackableDelegateParameterOrdinal(arg, substitutedCallee, out int paramOrdinal))
+                    {
+                        DelegateValueSet? argVal = WalkNode(arg.Expression, env, valueConsumed: true);
+                        RecordParameterIncomingValue((substitutedCallee, paramOrdinal), argVal);
+                        continue;
+                    }
+
+                    WalkNode(arg.Expression, env, valueConsumed: false);
+                }
+            }
+
+            bool TryGetTrackableDelegateParameterOrdinal(ArgumentSyntax arg, IMethodSymbol substitutedCallee, out int ordinal)
+            {
+                ordinal = -1;
+                if (semanticModel.GetOperation(arg) is not IArgumentOperation { Parameter: { } rawParam } argOp ||
+                    argOp.ArgumentKind == ArgumentKind.ParamArray)
+                    return false;
+
+                int index = rawParam.OriginalDefinition.Ordinal;
+                if (index < 0 || index >= substitutedCallee.Parameters.Length)
+                    return false;
+
+                IParameterSymbol calleeParam = substitutedCallee.Parameters[index];
+                if (calleeParam.RefKind is RefKind.Ref or RefKind.Out || calleeParam.IsParams)
+                    return false;
+
+                if (!IsDelegateType(calleeParam.Type))
+                    return false;
+
+                ordinal = index;
+                return true;
+            }
+
+            void WalkSwitchSectionStatements(SwitchSectionSyntax section, Dictionary<ISymbol, DelegateValueSet> env)
             {
                 foreach (StatementSyntax statement in section.Statements)
                 {
                     if (IsUnreachableStatement(semanticModel, statement) && !ContainsLabeledStatement(statement))
                         continue;
-                    WalkNode(statement);
+                    WalkNode(statement, env, valueConsumed: false);
                 }
             }
 
-            void WalkSwitchStatement(SwitchStatementSyntax switchStmt)
+            void WalkSwitchStatement(SwitchStatementSyntax switchStmt, Dictionary<ISymbol, DelegateValueSet> env)
             {
-                WalkNode(switchStmt.Expression);
+                WalkNode(switchStmt.Expression, env, valueConsumed: false);
                 bool hasInternalJump = switchStmt.DescendantNodes().Any(d =>
                     d is LabeledStatementSyntax ||
                     (d is GotoStatementSyntax g &&
                      (g.IsKind(SyntaxKind.GotoCaseStatement) || g.IsKind(SyntaxKind.GotoDefaultStatement))));
                 if (hasInternalJump)
                 {
-                    foreach (SwitchSectionSyntax section in switchStmt.Sections)
-                        WalkNode(section);
+                    var switchExitEnv = CloneEnv(env);
+                    breakTargetStack.Push(switchExitEnv);
+                    try
+                    {
+                        foreach (SwitchSectionSyntax section in switchStmt.Sections)
+                            WalkNode(section, env, valueConsumed: false);
+                    }
+                    finally
+                    {
+                        breakTargetStack.Pop();
+                    }
+                    MergeEnvInto(env, switchExitEnv);
                     return;
                 }
 
@@ -559,81 +1459,99 @@ internal partial class MethodConvert
                 SwitchSectionSyntax? defaultSection = null;
                 bool defaultWalked = false;
                 bool definitelyMatched = false;
-
-                foreach (SwitchSectionSyntax section in switchStmt.Sections)
+                var exitEnv = new Dictionary<ISymbol, DelegateValueSet>(SymbolEqualityComparer.Default);
+                breakTargetStack.Push(exitEnv);
+                try
                 {
-                    bool sectionMayMatch = false;
-                    bool sectionHasDefault = false;
-                    foreach (SwitchLabelSyntax label in section.Labels)
+                    foreach (SwitchSectionSyntax section in switchStmt.Sections)
                     {
-                        if (label is DefaultSwitchLabelSyntax)
+                        bool sectionMayMatch = false;
+                        bool sectionHasDefault = false;
+                        foreach (SwitchLabelSyntax label in section.Labels)
                         {
-                            defaultSection = section;
-                            sectionHasDefault = true;
-                            continue;
-                        }
-
-                        if (label is CaseSwitchLabelSyntax caseLabel)
-                        {
-                            bool? labelMatch = governing.HasValue &&
-                                semanticModel.GetConstantValue(caseLabel.Value) is { HasValue: true, Value: var labelVal }
-                                ? ConstantValuesEqual(governing.Value, labelVal)
-                                : null;
-                            if (labelMatch == false)
-                                continue;
-                            sectionMayMatch = true;
-                            if (labelMatch == true)
+                            if (label is DefaultSwitchLabelSyntax)
                             {
-                                definitelyMatched = true;
-                                break;
+                                defaultSection = section;
+                                sectionHasDefault = true;
+                                continue;
                             }
-                        }
-                        else if (label is CasePatternSwitchLabelSyntax patternLabel)
-                        {
-                            bool? patternMatch = governing.HasValue
-                                ? TryEvaluateConstantPattern(semanticModel, patternLabel.Pattern, governing.Value)
-                                : null;
-                            if (patternMatch == false)
-                                continue;
-                            if (patternMatch is null)
-                                WalkNode(patternLabel.Pattern);
-                            if (patternLabel.WhenClause is not null)
+
+                            if (label is CaseSwitchLabelSyntax caseLabel)
                             {
-                                WalkNode(patternLabel.WhenClause.Condition);
-                                bool? guardConst = TryGetStaticBool(semanticModel, patternLabel.WhenClause.Condition);
-                                if (guardConst == false)
+                                bool? labelMatch = governing.HasValue &&
+                                    semanticModel.GetConstantValue(caseLabel.Value) is { HasValue: true, Value: var labelVal }
+                                    ? ConstantValuesEqual(governing.Value, labelVal)
+                                    : null;
+                                if (labelMatch == false)
                                     continue;
                                 sectionMayMatch = true;
-                                if (patternMatch == true && guardConst == true)
+                                if (labelMatch == true)
                                 {
                                     definitelyMatched = true;
                                     break;
                                 }
                             }
-                            else
+                            else if (label is CasePatternSwitchLabelSyntax patternLabel)
                             {
-                                sectionMayMatch = true;
-                                if (patternMatch == true)
+                                bool? patternMatch = governing.HasValue
+                                    ? TryEvaluateConstantPattern(semanticModel, patternLabel.Pattern, governing.Value)
+                                    : null;
+                                if (patternMatch == false)
+                                    continue;
+                                if (patternMatch is null)
+                                    WalkNode(patternLabel.Pattern, env, valueConsumed: false);
+                                if (patternLabel.WhenClause is not null)
                                 {
-                                    definitelyMatched = true;
-                                    break;
+                                    WalkNode(patternLabel.WhenClause.Condition, env, valueConsumed: false);
+                                    bool? guardConst = TryGetStaticBool(semanticModel, patternLabel.WhenClause.Condition);
+                                    if (guardConst == false)
+                                        continue;
+                                    sectionMayMatch = true;
+                                    if (patternMatch == true && guardConst == true)
+                                    {
+                                        definitelyMatched = true;
+                                        break;
+                                    }
+                                }
+                                else
+                                {
+                                    sectionMayMatch = true;
+                                    if (patternMatch == true)
+                                    {
+                                        definitelyMatched = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
+
+                        if (sectionMayMatch)
+                        {
+                            var sectionEnv = CloneEnv(env);
+                            WalkSwitchSectionStatements(section, sectionEnv);
+                            if (sectionHasDefault)
+                                defaultWalked = true;
+                            if (definitelyMatched)
+                                break;
+                        }
                     }
 
-                    if (sectionMayMatch)
+                    if (!definitelyMatched && defaultSection is not null && !defaultWalked)
                     {
-                        WalkSwitchSectionStatements(section);
-                        if (sectionHasDefault)
-                            defaultWalked = true;
-                        if (definitelyMatched)
-                            break;
+                        var defaultEnv = CloneEnv(env);
+                        WalkSwitchSectionStatements(defaultSection, defaultEnv);
+                    }
+                    else if (!definitelyMatched && defaultSection is null)
+                    {
+                        MergeEnvInto(exitEnv, env);
                     }
                 }
+                finally
+                {
+                    breakTargetStack.Pop();
+                }
 
-                if (!definitelyMatched && defaultSection is not null && !defaultWalked)
-                    WalkSwitchSectionStatements(defaultSection);
+                ReplaceEnv(env, exitEnv);
             }
 
             void ProcessNode(SyntaxNode node)
@@ -668,42 +1586,22 @@ internal partial class MethodConvert
                             if (IsQualifiedNameChild(node))
                                 break;
 
-                            if (TryRecordDeferredMethodGroup(node, method))
-                                break;
-
                             if (method is { Name: "Invoke", ContainingType.TypeKind: TypeKind.Delegate })
-                            {
-                                if (node is InvocationExpressionSyntax delegateInvocation)
-                                    RecordDelegateInvocation(delegateInvocation, method);
                                 break;
-                            }
 
                             IMethodSymbol substitutedMethod = SubstituteMethod(method, typeMap, compilation)!;
-                            // A base constructor runs on the same instance and needs no separate table.
-                            if (node is BaseObjectCreationExpressionSyntax)
-                            {
-                                RecordReachableReceiverType(substitutedMethod.ContainingType);
-                                if (recordReadFields || registerVTables)
-                                    RegisterCreatedTypeVTable(substitutedMethod.ContainingType);
-                            }
+                            MarkMethodParametersUnknown(substitutedMethod);
                             var (receiverType, allowVirtual) = GetReceiverConstraint(node, substitutedMethod.ContainingType, substitutedMethod.IsStatic);
                             ScanMethodAndOverrides(substitutedMethod, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, receiverType, allowVirtual);
                             break;
                         }
-                    case ILocalSymbol local when IsDelegateType(local.Type):
-                        RecordDelegateLocalReference(node, local);
-                        break;
                 }
 
                 switch (node)
                 {
                     case ExpressionSyntax expr:
                         {
-                            if (expr is BaseObjectCreationExpressionSyntax)
-                            {
-                                RecordReachableReceiverType(SubstituteType(semanticModel.GetTypeInfo(expr).Type, typeMap, compilation));
-                            }
-                            else if (expr.IsKind(SyntaxKind.DefaultLiteralExpression))
+                            if (expr.IsKind(SyntaxKind.DefaultLiteralExpression))
                             {
                                 if (SubstituteType(semanticModel.GetTypeInfo(expr).Type, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Struct } structType)
                                     RecordReachableReceiverType(structType);
@@ -714,56 +1612,23 @@ internal partial class MethodConvert
                                     RecordReachableReceiverType(elemStruct);
                             }
 
-                            if (semanticModel.GetConversion(expr) is { IsUserDefined: true, MethodSymbol: { } conversionMethod })
-                                ScanMethodAndOverrides(SubstituteMethod(conversionMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
+                            CheckExpressionConversions(expr);
 
-                            if (expr is CastExpressionSyntax cast &&
-                                semanticModel.GetTypeInfo(cast.Expression).Type is not null &&
-                                semanticModel.GetTypeInfo(cast.Type).Type is { } targetType &&
-                                semanticModel.ClassifyConversion(cast.Expression, targetType) is { IsUserDefined: true, MethodSymbol: { } castMethod })
-                            {
-                                ScanMethodAndOverrides(SubstituteMethod(castMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
-                            }
-                            else if (expr is InitializerExpressionSyntax initializer &&
+                            if (expr is InitializerExpressionSyntax initializer &&
                                 initializer.IsKind(SyntaxKind.CollectionInitializerExpression))
                             {
                                 foreach (ExpressionSyntax element in initializer.Expressions)
                                 {
                                     if (semanticModel.GetCollectionInitializerSymbolInfo(element).Symbol is IMethodSymbol addMethod)
-                                        ScanMethodAndOverrides(SubstituteMethod(addMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
+                                    {
+                                        IMethodSymbol? substitutedAdd = SubstituteMethod(addMethod, typeMap, compilation);
+                                        MarkMethodParametersUnknown(substitutedAdd);
+                                        ScanMethodAndOverrides(substitutedAdd, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
+                                    }
                                 }
-                            }
-                            else if (expr is AssignmentExpressionSyntax assignment)
-                            {
-                                if (assignment.Left is IdentifierNameSyntax &&
-                                    semanticModel.GetSymbolInfo(assignment.Left).Symbol is ILocalSymbol assignedLocal &&
-                                    IsDelegateType(assignedLocal.Type) &&
-                                    (!IsDirectDelegateCreationExpression(semanticModel, assignment.Right) ||
-                                     !assignment.IsKind(SyntaxKind.SimpleAssignmentExpression)))
-                                {
-                                    indirectDelegateLocals.Add(assignedLocal);
-                                }
-                                if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
-                                    ScanDeconstructionInfo(semanticModel.GetDeconstructionInfo(assignment));
                             }
                             break;
                         }
-                    case VariableDeclaratorSyntax declarator:
-                        if (semanticModel.GetDeclaredSymbol(declarator) is ILocalSymbol declaredLocal)
-                        {
-                            if (SubstituteType(declaredLocal.Type, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Struct } localStruct)
-                                RecordReachableReceiverType(localStruct);
-                            else if (declarator.Initializer is not null &&
-                                IsDelegateType(declaredLocal.Type) &&
-                                !IsDirectDelegateCreationExpression(semanticModel, declarator.Initializer.Value))
-                                indirectDelegateLocals.Add(declaredLocal);
-                        }
-                        break;
-                    case SingleVariableDesignationSyntax designation:
-                        if (semanticModel.GetDeclaredSymbol(designation) is ILocalSymbol designatedLocal &&
-                            IsDelegateType(designatedLocal.Type))
-                            indirectDelegateLocals.Add(designatedLocal);
-                        break;
                     case CommonForEachStatementSyntax forEachSyntax:
                         {
                             ForEachStatementInfo forEachInfo = semanticModel.GetForEachStatementInfo(forEachSyntax);
@@ -790,21 +1655,21 @@ internal partial class MethodConvert
                 }
             }
 
-            void RecordDeferredLambda(AnonymousFunctionExpressionSyntax anonymousFunction)
+            int RecordDeferredLambda(AnonymousFunctionExpressionSyntax anonymousFunction)
             {
                 if (GetDelegateTypeForCreation(anonymousFunction) is not { } delegateType)
-                    return;
-                ILocalSymbol? localOwner = GetLocalOwnerForDelegateCreation(anonymousFunction);
-                AddDeferredDelegate(new DeferredDelegate(delegateType, localOwner, anonymousFunction, assembly, typeMap, null, null, false));
+                    return -1;
+                return AddDeferredDelegate(new DeferredDelegate(delegateType, anonymousFunction, assembly, typeMap, null, null, false));
             }
 
-            bool TryRecordDeferredMethodGroup(SyntaxNode node, IMethodSymbol method)
+            bool TryRecordDeferredMethodGroup(SyntaxNode node, IMethodSymbol method, out int id)
             {
+                id = -1;
                 IOperation? op = semanticModel.GetOperation(node);
                 if (op is IDelegateCreationOperation { Target: IMethodReferenceOperation targetOp })
                 {
                     if (!ReferenceEquals(targetOp.Syntax, node))
-                        return true;
+                        return false;
                 }
                 else if (op is not IMethodReferenceOperation)
                 {
@@ -816,8 +1681,7 @@ internal partial class MethodConvert
 
                 IMethodSymbol substitutedMethod = SubstituteMethod(method, typeMap, compilation)!;
                 var (receiverType, allowVirtual) = GetReceiverConstraint(node, substitutedMethod.ContainingType, substitutedMethod.IsStatic);
-                ILocalSymbol? localOwner = GetLocalOwnerForDelegateCreation(node);
-                AddDeferredDelegate(new DeferredDelegate(delegateType, localOwner, null, null, null, substitutedMethod, receiverType, allowVirtual));
+                id = AddDeferredDelegate(new DeferredDelegate(delegateType, null, null, null, substitutedMethod, receiverType, allowVirtual));
                 return true;
             }
 
@@ -834,114 +1698,6 @@ internal partial class MethodConvert
                 return SubstituteType(rawType, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Delegate } named
                     ? named
                     : null;
-            }
-
-            ILocalSymbol? GetLocalOwnerForDelegateCreation(SyntaxNode expr)
-            {
-                SyntaxNode current = expr;
-                while (true)
-                {
-                    if (current.Parent is ParenthesizedExpressionSyntax paren)
-                    {
-                        current = paren;
-                    }
-                    else if (current.Parent is CastExpressionSyntax cast &&
-                        semanticModel.GetOperation(cast) is IDelegateCreationOperation)
-                    {
-                        current = cast;
-                    }
-                    else if (current.Parent is ArgumentSyntax
-                    {
-                        Parent: ArgumentListSyntax
-                        {
-                            Arguments.Count: 1,
-                            Parent: BaseObjectCreationExpressionSyntax objCreate
-                        }
-                    } &&
-                        semanticModel.GetOperation(objCreate) is IDelegateCreationOperation)
-                    {
-                        current = objCreate;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-
-                ILocalSymbol? candidate = current.Parent switch
-                {
-                    EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator } =>
-                        semanticModel.GetDeclaredSymbol(declarator) as ILocalSymbol,
-                    AssignmentExpressionSyntax assignment when ReferenceEquals(assignment.Right, current) &&
-                        assignment.Parent is ExpressionStatementSyntax &&
-                        (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) ||
-                         assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression)) =>
-                        semanticModel.GetSymbolInfo(assignment.Left).Symbol as ILocalSymbol,
-                    _ => null
-                };
-
-                return candidate is not null && IsDelegateType(candidate.Type) ? candidate : null;
-            }
-
-            void RecordDelegateInvocation(InvocationExpressionSyntax invocation, IMethodSymbol invokeMethod)
-            {
-                ExpressionSyntax receiver = GetDelegateInvocationReceiver(invocation);
-                if (semanticModel.GetSymbolInfo(receiver).Symbol is IEventSymbol)
-                    return;
-
-                if (SubstituteType(invokeMethod.ContainingType, typeMap, compilation) is not INamedTypeSymbol delegateType)
-                    return;
-
-                if (receiver is IdentifierNameSyntax &&
-                    semanticModel.GetSymbolInfo(receiver).Symbol is ILocalSymbol local &&
-                    IsDelegateType(local.Type))
-                {
-                    RecordInvokedDelegateLocal(delegateState, local, delegateType, recordReadFields, registerVTables);
-                }
-                else
-                {
-                    RecordInvokedDelegateType(delegateState, delegateType, recordReadFields, registerVTables);
-                }
-            }
-
-            void RecordDelegateLocalReference(SyntaxNode node, ILocalSymbol local)
-            {
-                if (IsDirectDelegateInvocationTarget(node))
-                    return;
-
-                SyntaxNode current = node;
-                while (current.Parent is ParenthesizedExpressionSyntax ||
-                    (current.Parent is PostfixUnaryExpressionSyntax postfix &&
-                     postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)))
-                {
-                    current = current.Parent;
-                }
-
-                if (current.Parent is AssignmentExpressionSyntax assignment &&
-                    ReferenceEquals(assignment.Left, current) &&
-                    assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
-                {
-                    if (assignment.Parent is not ExpressionStatementSyntax)
-                        escapedDelegateLocals.Add(local);
-                    return;
-                }
-
-                if (current.Parent is ArgumentSyntax arg)
-                {
-                    if (arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
-                    {
-                        indirectDelegateLocals.Add(local);
-                        return;
-                    }
-                    if (arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword))
-                    {
-                        indirectDelegateLocals.Add(local);
-                        escapedDelegateLocals.Add(local);
-                        return;
-                    }
-                }
-
-                escapedDelegateLocals.Add(local);
             }
 
             (INamedTypeSymbol? ReceiverType, bool AllowVirtual) GetReceiverConstraint(SyntaxNode node, INamedTypeSymbol memberContainingType, bool isStatic)
@@ -1022,52 +1778,144 @@ internal partial class MethodConvert
             }
         }
 
-        void AddDeferredDelegate(DeferredDelegate entry)
+        int AddDeferredDelegate(DeferredDelegate entry)
         {
-            foreach (DeferredDelegate existing in deferredDelegates)
+            for (int i = 0; i < deferredDelegates.Count; i++)
             {
+                DeferredDelegate existing = deferredDelegates[i];
                 if (existing.AnonymousFunction is not null && entry.AnonymousFunction is not null)
                 {
                     if (ReferenceEquals(existing.AnonymousFunction, entry.AnonymousFunction) &&
-                        SymbolEqualityComparer.Default.Equals(existing.LocalOwner, entry.LocalOwner) &&
                         TypeMapsEqual(existing.TypeMap, entry.TypeMap))
-                        return;
+                        return i;
                 }
                 else if (existing.AnonymousFunction is null && entry.AnonymousFunction is null &&
                     SymbolEqualityComparer.Default.Equals(existing.MethodGroup, entry.MethodGroup) &&
                     SymbolEqualityComparer.Default.Equals(existing.DelegateType, entry.DelegateType) &&
-                    SymbolEqualityComparer.Default.Equals(existing.LocalOwner, entry.LocalOwner))
+                    SymbolEqualityComparer.Default.Equals(existing.ReceiverType, entry.ReceiverType) &&
+                    existing.AllowVirtual == entry.AllowVirtual)
                 {
-                    return;
+                    return i;
                 }
             }
 
             deferredDelegates.Add(entry);
+            return deferredDelegates.Count - 1;
         }
 
-        void RecordInvokedDelegateLocal(DelegateScanState delegateState, ILocalSymbol local, INamedTypeSymbol delegateType, bool recordReadFields, bool registerVTables)
+        void EscapeDelegateValue(DelegateValueSet? value)
         {
-            delegateState.InvokedLocals[local] = delegateType;
+            if (value is null || value.IsEmpty)
+                return;
+
+            foreach (int id in value.DeferredIds)
+                escapedDeferredIds.Add(id);
+            foreach (var paramKey in value.Parameters)
+                escapedParameters.Add(paramKey);
+        }
+
+        void RecordParameterIncomingValue((IMethodSymbol Method, int Ordinal) key, DelegateValueSet? value)
+        {
+            if (value is null || value.IsEmpty)
+                return;
+
+            if (!parameterIncomingValues.TryGetValue(key, out DelegateValueSet? incoming))
+            {
+                incoming = new DelegateValueSet();
+                parameterIncomingValues[key] = incoming;
+            }
+            incoming.UnionWith(value);
+        }
+
+        void PropagateOverrideDelegateParameters(IMethodSymbol baseMethod, IMethodSymbol overrideMethod)
+        {
+            if (SymbolEqualityComparer.Default.Equals(baseMethod, overrideMethod))
+                return;
+
+            int count = Math.Min(baseMethod.Parameters.Length, overrideMethod.Parameters.Length);
+            for (int i = 0; i < count; i++)
+            {
+                if (!IsDelegateType(overrideMethod.Parameters[i].Type))
+                    continue;
+
+                var overrideKey = (overrideMethod, i);
+                if (!parameterIncomingValues.TryGetValue(overrideKey, out DelegateValueSet? incoming))
+                {
+                    incoming = new DelegateValueSet();
+                    parameterIncomingValues[overrideKey] = incoming;
+                }
+                incoming.Parameters.Add((baseMethod, i));
+            }
+        }
+
+        void MarkMethodParametersUnknown(IMethodSymbol? method)
+        {
+            if (method is null)
+                return;
+
+            method = method.ReducedFrom ?? method;
+            foreach (IParameterSymbol param in method.Parameters)
+            {
+                if (param.Type is not INamedTypeSymbol { TypeKind: TypeKind.Delegate } paramDelegateType)
+                    continue;
+
+                var key = (method, param.Ordinal);
+                if (!parameterIncomingValues.TryGetValue(key, out DelegateValueSet? incoming))
+                {
+                    incoming = new DelegateValueSet();
+                    parameterIncomingValues[key] = incoming;
+                }
+                incoming.UnknownTypes.Add(paramDelegateType);
+            }
+        }
+
+        bool RecordInvokedDeferredId(DelegateScanState delegateState, int id, bool recordReadFields, bool registerVTables)
+        {
+            bool added = delegateState.InvokedDeferredIds.Add(id);
             DelegateScanState shared = recordReadFields ? readFieldDelegates : registerVTables ? vtableDelegates : reachableDelegates;
-            shared.InvokedLocals[local] = delegateType;
+            shared.InvokedDeferredIds.Add(id);
+            return added;
         }
 
-        void RecordInvokedDelegateType(DelegateScanState delegateState, INamedTypeSymbol delegateType, bool recordReadFields, bool registerVTables)
+        bool RecordInvokedDelegateParameter(DelegateScanState delegateState, (IMethodSymbol Method, int Ordinal) paramKey, bool recordReadFields, bool registerVTables)
         {
-            delegateState.InvokedTypes.Add(delegateType);
+            bool added = delegateState.InvokedParameters.Add(paramKey);
+            DelegateScanState shared = recordReadFields ? readFieldDelegates : registerVTables ? vtableDelegates : reachableDelegates;
+            shared.InvokedParameters.Add(paramKey);
+            return added;
+        }
+
+        bool RecordInvokedDelegateType(DelegateScanState delegateState, INamedTypeSymbol delegateType, bool recordReadFields, bool registerVTables)
+        {
+            bool added = delegateState.InvokedTypes.Add(delegateType);
             DelegateScanState shared = recordReadFields ? readFieldDelegates : registerVTables ? vtableDelegates : reachableDelegates;
             shared.InvokedTypes.Add(delegateType);
+            return added;
         }
 
-        bool IsDeferredDelegateInvoked(DeferredDelegate deferred, DelegateScanState delegateState)
+        void RecordInvokedDelegateValue(DelegateScanState delegateState, DelegateValueSet? value, INamedTypeSymbol fallbackType, bool recordReadFields, bool registerVTables)
         {
-            if (deferred.LocalOwner is { } owner)
+            if (value is null)
             {
-                if (delegateState.InvokedLocals.ContainsKey(owner))
-                    return true;
-                if (!escapedDelegateLocals.Contains(owner))
-                    return false;
+                RecordInvokedDelegateType(delegateState, fallbackType, recordReadFields, registerVTables);
+                return;
             }
+
+            foreach (int id in value.DeferredIds)
+                RecordInvokedDeferredId(delegateState, id, recordReadFields, registerVTables);
+            foreach (var paramKey in value.Parameters)
+                RecordInvokedDelegateParameter(delegateState, paramKey, recordReadFields, registerVTables);
+            foreach (INamedTypeSymbol unknownType in value.UnknownTypes)
+                RecordInvokedDelegateType(delegateState, unknownType, recordReadFields, registerVTables);
+        }
+
+        bool IsDeferredDelegateInvoked(int index, DeferredDelegate deferred, DelegateScanState delegateState)
+        {
+            if (delegateState.InvokedDeferredIds.Contains(index))
+                return true;
+
+            if (!escapedDeferredIds.Contains(index))
+                return false;
 
             foreach (INamedTypeSymbol invokedType in delegateState.InvokedTypes)
             {
@@ -1092,14 +1940,43 @@ internal partial class MethodConvert
             do
             {
                 scannedPass = false;
-                foreach (var (local, delegateType) in delegateState.InvokedLocals.ToArray())
+
+                bool escapedChanged;
+                do
                 {
-                    if (indirectDelegateLocals.Contains(local))
-                        RecordInvokedDelegateType(delegateState, delegateType, recordReadFields, registerVTables);
+                    escapedChanged = false;
+                    foreach (var paramKey in escapedParameters.ToArray())
+                    {
+                        if (!parameterIncomingValues.TryGetValue(paramKey, out DelegateValueSet? incoming))
+                            continue;
+                        foreach (int id in incoming.DeferredIds)
+                            escapedChanged |= escapedDeferredIds.Add(id);
+                        foreach (var srcParam in incoming.Parameters)
+                            escapedChanged |= escapedParameters.Add(srcParam);
+                    }
                 }
+                while (escapedChanged);
+
+                bool invokedChanged;
+                do
+                {
+                    invokedChanged = false;
+                    foreach (var paramKey in delegateState.InvokedParameters.ToArray())
+                    {
+                        if (!parameterIncomingValues.TryGetValue(paramKey, out DelegateValueSet? incoming))
+                            continue;
+                        foreach (int id in incoming.DeferredIds)
+                            invokedChanged |= RecordInvokedDeferredId(delegateState, id, recordReadFields, registerVTables);
+                        foreach (var srcParam in incoming.Parameters)
+                            invokedChanged |= RecordInvokedDelegateParameter(delegateState, srcParam, recordReadFields, registerVTables);
+                        foreach (INamedTypeSymbol unknownType in incoming.UnknownTypes)
+                            invokedChanged |= RecordInvokedDelegateType(delegateState, unknownType, recordReadFields, registerVTables);
+                    }
+                }
+                while (invokedChanged);
 
                 if (deferredDelegates.Count == 0 ||
-                    (delegateState.InvokedLocals.Count == 0 && delegateState.InvokedTypes.Count == 0))
+                    (delegateState.InvokedDeferredIds.Count == 0 && delegateState.InvokedTypes.Count == 0))
                     break;
 
                 for (int i = 0; i < deferredDelegates.Count; i++)
@@ -1107,7 +1984,7 @@ internal partial class MethodConvert
                     if (delegateState.ScannedDelegates.Contains(i))
                         continue;
                     DeferredDelegate deferred = deferredDelegates[i];
-                    if (!IsDeferredDelegateInvoked(deferred, delegateState))
+                    if (!IsDeferredDelegateInvoked(i, deferred, delegateState))
                         continue;
                     delegateState.ScannedDelegates.Add(i);
                     scannedPass = true;
@@ -1118,6 +1995,7 @@ internal partial class MethodConvert
                     }
                     else
                     {
+                        MarkMethodParametersUnknown(deferred.MethodGroup);
                         ScanMethodAndOverrides(deferred.MethodGroup, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, deferred.ReceiverType, deferred.AllowVirtual);
                     }
                 }
@@ -1267,6 +2145,7 @@ internal partial class MethodConvert
             {
                 if (namedType.FindImplementationForInterfaceMember(method) is IMethodSymbol impl)
                 {
+                    PropagateOverrideDelegateParameters(method, impl);
                     InitializeClass(impl.ContainingType);
                     ScanMember(impl, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
                 }
@@ -1287,6 +2166,7 @@ internal partial class MethodConvert
                     {
                         target = target.ConstructedFrom.Construct(method.TypeArguments.ToArray());
                     }
+                    PropagateOverrideDelegateParameters(method, target);
                     InitializeClass(target.ContainingType);
                     ScanMember(target, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
                 }
@@ -1339,13 +2219,13 @@ internal partial class MethodConvert
                     if (typeDeclaration.BaseList is { } baseList)
                     {
                         hasExplicitInitializer = baseList.Types.Any(p => p is PrimaryConstructorBaseTypeSyntax);
-                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, typeMap);
+                        ScanDependencies(baseList, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, typeMap, currentMethod: method);
                     }
                 }
                 else
                 {
                     hasExplicitInitializer |= declaration is ConstructorDeclarationSyntax { Initializer: not null };
-                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, typeMap);
+                    ScanDependencies(declaration, method.ContainingAssembly, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, typeMap, currentMethod: method);
                 }
             }
 
@@ -1466,64 +2346,53 @@ internal partial class MethodConvert
         static bool IsDelegateType(ITypeSymbol? type) =>
             type is INamedTypeSymbol { TypeKind: TypeKind.Delegate };
 
-        static bool IsDirectDelegateCreationExpression(SemanticModel semanticModel, ExpressionSyntax expr)
-        {
-            while (expr is ParenthesizedExpressionSyntax paren)
-                expr = paren.Expression;
-            if (expr is AnonymousFunctionExpressionSyntax)
-                return true;
-            return semanticModel.GetOperation(expr) is IMethodReferenceOperation
-                or IDelegateCreationOperation { Target: IMethodReferenceOperation or IAnonymousFunctionOperation };
-        }
+        static bool IsTrackableSourceMethod(IMethodSymbol method) =>
+            !method.IsExtern &&
+            !method.DeclaringSyntaxReferences.IsEmpty &&
+            method.MethodKind is MethodKind.Ordinary or MethodKind.Constructor or MethodKind.LocalFunction;
 
-        static ExpressionSyntax GetDelegateInvocationReceiver(InvocationExpressionSyntax invocation)
+        static ExpressionSyntax UnwrapDelegateReceiver(ExpressionSyntax expr)
         {
-            ExpressionSyntax receiver = invocation.Expression switch
-            {
-                MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Invoke" } ma => ma.Expression,
-                MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } mb
-                    when invocation.Parent is ConditionalAccessExpressionSyntax condAccess => condAccess.Expression,
-                _ => invocation.Expression
-            };
-
             while (true)
             {
-                if (receiver is ParenthesizedExpressionSyntax paren)
-                    receiver = paren.Expression;
-                else if (receiver is PostfixUnaryExpressionSyntax postfix &&
+                if (expr is ParenthesizedExpressionSyntax paren)
+                    expr = paren.Expression;
+                else if (expr is PostfixUnaryExpressionSyntax postfix &&
                     postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression))
-                    receiver = postfix.Operand;
+                    expr = postfix.Operand;
                 else
-                    return receiver;
+                    return expr;
             }
         }
 
-        static bool IsDirectDelegateInvocationTarget(SyntaxNode node)
+        static bool ContainsGotoOrLabel(SyntaxNode root) =>
+            root.DescendantNodes(descendIntoChildren: child =>
+                ReferenceEquals(child, root) ||
+                child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+            .Any(n => n is GotoStatementSyntax or LabeledStatementSyntax);
+
+        static HashSet<ISymbol> CollectCapturedDelegateSymbols(SyntaxNode root, SemanticModel semanticModel)
         {
-            SyntaxNode current = node;
-            while (current.Parent is ParenthesizedExpressionSyntax ||
-                (current.Parent is PostfixUnaryExpressionSyntax postfix &&
-                 postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression)))
+            HashSet<ISymbol> captured = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxNode nested in root.DescendantNodes(descendIntoChildren: child =>
+                ReferenceEquals(child, root) ||
+                child is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax))
             {
-                current = current.Parent;
-            }
+                if (nested is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                    continue;
+                if (ReferenceEquals(nested, root))
+                    continue;
 
-            if (current.Parent is InvocationExpressionSyntax inv && ReferenceEquals(inv.Expression, current))
-                return true;
-
-            if (current.Parent is MemberAccessExpressionSyntax ma &&
-                ReferenceEquals(ma.Expression, current) &&
-                ma.Name.Identifier.ValueText == "Invoke" &&
-                ma.Parent is InvocationExpressionSyntax memberInv &&
-                ReferenceEquals(memberInv.Expression, ma))
-                return true;
-
-            return current.Parent is ConditionalAccessExpressionSyntax ca &&
-                ReferenceEquals(ca.Expression, current) &&
-                ca.WhenNotNull is InvocationExpressionSyntax
+                foreach (IdentifierNameSyntax id in nested.DescendantNodes().OfType<IdentifierNameSyntax>())
                 {
-                    Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" }
-                };
+                    ISymbol? sym = semanticModel.GetSymbolInfo(id).Symbol;
+                    if (sym is ILocalSymbol local && IsDelegateType(local.Type))
+                        captured.Add(local);
+                    else if (sym is IParameterSymbol param && IsDelegateType(param.Type))
+                        captured.Add(param);
+                }
+            }
+            return captured;
         }
 
         static bool TypeMapsEqual(

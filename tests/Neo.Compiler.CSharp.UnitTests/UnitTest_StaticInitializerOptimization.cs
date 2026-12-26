@@ -2846,6 +2846,300 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(73), contract.Get());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DelegateReachingAssignmentsAndParameterTrackingWorkAccurately(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public static class ReachLog
+            {
+                public static int Mark(string key, int value)
+                {
+                    Storage.Put(Storage.CurrentContext, key, value);
+                    return value;
+                }
+            }
+
+            public static class DeadOverwritten { private static readonly int B = ReachLog.Mark("dr1", 1); public static int Ping() => 1; }
+            public static class DeadAfterCall { private static readonly int B = ReachLog.Mark("dr2", 1); public static int Ping() => 1; }
+            public static class DeadBothBranches { private static readonly int B = ReachLog.Mark("dr3", 1); public static int Ping() => 1; }
+            public static class DeadAfterLoop { private static readonly int B = ReachLog.Mark("dr4", 1); public static int Ping() => 1; }
+            public static class DeadSwitchOverwritten { private static readonly int B = ReachLog.Mark("dr5", 1); public static int Ping() => 1; }
+            public static class DeadParamPositional { private static readonly int B = ReachLog.Mark("dr6", 1); public static int Ping() => 1; }
+            public static class DeadParamNamed { private static readonly int B = ReachLog.Mark("dr7", 1); public static int Ping() => 1; }
+            public static class DeadParamLocal { private static readonly int B = ReachLog.Mark("dr8", 1); public static int Ping() => 1; }
+            public static class DeadParamForwarded { private static readonly int B = ReachLog.Mark("dr9", 1); public static int Ping() => 1; }
+            public static class DeadParamReturned { private static readonly int B = ReachLog.Mark("dr10", 1); public static int Ping() => 1; }
+            public static class DeadParamVirtual { private static readonly int B = ReachLog.Mark("dr11", 1); public static int Ping() => 1; }
+            public static class DeadParamCtor { private static readonly int B = ReachLog.Mark("dr12", 1); public static int Ping() => 1; }
+            public static class DeadParamOverwritten { private static readonly int B = ReachLog.Mark("dr13", 1); public static int Ping() => 1; }
+            public static class DeadDiscard { private static readonly int B = ReachLog.Mark("dr14", 1); public static int Ping() => 1; }
+            public static class DeadNullCheckOnly { private static readonly int B = ReachLog.Mark("dr15", 1); public static int Ping() => 1; }
+
+            public static class LiveOverwritten { private static readonly int B = ReachLog.Mark("lr1", 2); public static int Ping() => 1; }
+            public static class LiveBeforeDeadAssign { private static readonly int B = ReachLog.Mark("lr2", 3); public static int Ping() => 1; }
+            public static class LiveBranchKeep { private static readonly int B = ReachLog.Mark("lr3", 4); public static int Ping() => 1; }
+            public static class LiveBranchReplace { private static readonly int B = ReachLog.Mark("lr4", 5); public static int Ping() => 1; }
+            public static class LiveIfTrue { private static readonly int B = ReachLog.Mark("lr5", 6); public static int Ping() => 1; }
+            public static class LiveIfFalse { private static readonly int B = ReachLog.Mark("lr6", 7); public static int Ping() => 1; }
+            public static class LiveForFirst { private static readonly int B = ReachLog.Mark("lr7", 8); public static int Ping() => 1; }
+            public static class LiveForSecond { private static readonly int B = ReachLog.Mark("lr8", 9); public static int Ping() => 1; }
+            public static class LiveWhileFirst { private static readonly int B = ReachLog.Mark("lr9", 10); public static int Ping() => 1; }
+            public static class LiveWhileSecond { private static readonly int B = ReachLog.Mark("lr10", 11); public static int Ping() => 1; }
+            public static class LiveDoFirst { private static readonly int B = ReachLog.Mark("lr11", 12); public static int Ping() => 1; }
+            public static class LiveDoSecond { private static readonly int B = ReachLog.Mark("lr12", 13); public static int Ping() => 1; }
+            public static class LiveSwitch1 { private static readonly int B = ReachLog.Mark("lr13", 14); public static int Ping() => 1; }
+            public static class LiveSwitch2 { private static readonly int B = ReachLog.Mark("lr14", 15); public static int Ping() => 1; }
+            public static class LiveTryFirst { private static readonly int B = ReachLog.Mark("lr15", 16); public static int Ping() => 1; }
+            public static class LiveTrySecond { private static readonly int B = ReachLog.Mark("lr16", 17); public static int Ping() => 1; }
+            public static class LiveParamPositional { private static readonly int B = ReachLog.Mark("lr17", 18); public static int Ping() => 1; }
+            public static class LiveParamNamed { private static readonly int B = ReachLog.Mark("lr18", 19); public static int Ping() => 1; }
+            public static class LiveParamLocal { private static readonly int B = ReachLog.Mark("lr19", 20); public static int Ping() => 1; }
+            public static class LiveParamForwarded { private static readonly int B = ReachLog.Mark("lr20", 21); public static int Ping() => 1; }
+            public static class LiveParamReturned { private static readonly int B = ReachLog.Mark("lr21", 22); public static int Ping() => 1; }
+            public static class LiveParamVirtual { private static readonly int B = ReachLog.Mark("lr22", 23); public static int Ping() => 1; }
+            public static class LiveParamCtor { private static readonly int B = ReachLog.Mark("lr23", 24); public static int Ping() => 1; }
+            public static class LiveParamOverrideBody { private static readonly int B = ReachLog.Mark("lr24", 25); public static int Ping() => 1; }
+            public static class LiveHigherOrder { private static readonly int B = ReachLog.Mark("lr25", 26); public static int Ping() => 1; }
+            public static class LiveCapturedBefore { private static readonly int B = ReachLog.Mark("lr26", 27); public static int Ping() => 1; }
+            public static class LiveCapturedAfter { private static readonly int B = ReachLog.Mark("lr27", 28); public static int Ping() => 1; }
+            public static class LiveTernaryA { private static readonly int B = ReachLog.Mark("lr28", 29); public static int Ping() => 1; }
+            public static class LiveTernaryB { private static readonly int B = ReachLog.Mark("lr29", 30); public static int Ping() => 1; }
+            public static class LiveCoalesce { private static readonly int B = ReachLog.Mark("lr30", 31); public static int Ping() => 1; }
+
+            public class BaseRunner
+            {
+                public virtual int Run(Func<int> a, Func<int> b) => 0;
+            }
+
+            public class DerivedRunner : BaseRunner
+            {
+                public override int Run(Func<int> a, Func<int> b) => a();
+            }
+
+            public class DelegateBox
+            {
+                private readonly Func<int> _live;
+                public DelegateBox(Func<int> live, Func<int> dead)
+                {
+                    _live = live;
+                }
+                public int Call() => _live();
+            }
+
+            public class Sample : SmartContract
+            {
+                private static int Use(Func<int> a, Func<int> b) => a();
+                private static int Forward(Func<int> x, Func<int> y) => Use(y, x);
+                private static Func<int> PickFirst(Func<int> a, Func<int> b) => a;
+                private static int Apply(Func<int> cb) => cb();
+                private static int OverwriteParam(Func<int> a)
+                {
+                    a = () => LiveParamOverrideBody.Ping();
+                    return a();
+                }
+
+                public static BigInteger Get()
+                {
+                    bool runtimeFlag = Runtime.Time >= 0;
+                    int runtimeInt = runtimeFlag ? 1 : 2;
+                    int acc = 0;
+
+                    // 1. Overwritten delegate local: DeadOverwritten must not run.
+                    Func<int> f1 = () => DeadOverwritten.Ping();
+                    f1 = () => LiveOverwritten.Ping();
+                    acc += f1();
+
+                    // 2. Assignment after last call: DeadAfterCall must not run.
+                    Func<int> f2 = () => LiveBeforeDeadAssign.Ping();
+                    acc += f2();
+                    f2 = () => DeadAfterCall.Ping();
+
+                    // 3. Single-sided conditional branch: both LiveBranchKeep and LiveBranchReplace may reach call.
+                    Func<int> f3 = () => LiveBranchKeep.Ping();
+                    if (!runtimeFlag)
+                        f3 = () => LiveBranchReplace.Ping();
+                    acc += f3();
+
+                    // 4. Both branches overwrite: DeadBothBranches must not run; both branch targets must run.
+                    Func<int> f4 = () => DeadBothBranches.Ping();
+                    if (runtimeFlag)
+                        f4 = () => LiveIfTrue.Ping();
+                    else
+                        f4 = () => LiveIfFalse.Ping();
+                    acc += f4();
+
+                    // 5. Loop reassignment (for / while / do) + assignment after loop.
+                    Func<int> fFor = () => LiveForFirst.Ping();
+                    for (int i = 0; i < 2; i++)
+                    {
+                        acc += fFor();
+                        fFor = () => LiveForSecond.Ping();
+                    }
+                    fFor = () => DeadAfterLoop.Ping();
+
+                    Func<int> fWhile = () => LiveWhileFirst.Ping();
+                    int w = 0;
+                    while (w < 2)
+                    {
+                        acc += fWhile();
+                        fWhile = () => LiveWhileSecond.Ping();
+                        w++;
+                    }
+
+                    Func<int> fDo = () => LiveDoFirst.Ping();
+                    int d = 0;
+                    do
+                    {
+                        acc += fDo();
+                        fDo = () => LiveDoSecond.Ping();
+                        d++;
+                    }
+                    while (d < 2);
+
+                    // 6. Switch overwriting on all paths.
+                    Func<int> fSwitch = () => DeadSwitchOverwritten.Ping();
+                    switch (runtimeInt)
+                    {
+                        case 1:
+                            fSwitch = () => LiveSwitch1.Ping();
+                            break;
+                        default:
+                            fSwitch = () => LiveSwitch2.Ping();
+                            break;
+                    }
+                    acc += fSwitch();
+
+                    // 7. Try/catch conservative throw environment.
+                    Func<int> fTry = () => LiveTryFirst.Ping();
+                    try
+                    {
+                        if (!runtimeFlag)
+                            throw new Exception("boom");
+                        fTry = () => LiveTrySecond.Ping();
+                    }
+                    catch
+                    {
+                        acc += fTry();
+                    }
+                    finally
+                    {
+                        acc += fTry();
+                    }
+
+                    // 8. Parameter-index tracking: positional, named, locals, forwarding, escaped return, virtual, ctor, overwritten param.
+                    acc += Use(() => LiveParamPositional.Ping(), () => DeadParamPositional.Ping());
+                    acc += Use(b: () => DeadParamNamed.Ping(), a: () => LiveParamNamed.Ping());
+
+                    Func<int> localLive = () => LiveParamLocal.Ping();
+                    Func<int> localDead = () => DeadParamLocal.Ping();
+                    acc += Use(localLive, localDead);
+
+                    acc += Forward(() => DeadParamForwarded.Ping(), () => LiveParamForwarded.Ping());
+                    acc += PickFirst(() => LiveParamReturned.Ping(), () => DeadParamReturned.Ping())();
+
+                    BaseRunner runner = new DerivedRunner();
+                    acc += runner.Run(() => LiveParamVirtual.Ping(), () => DeadParamVirtual.Ping());
+
+                    DelegateBox box = new DelegateBox(() => LiveParamCtor.Ping(), () => DeadParamCtor.Ping());
+                    acc += box.Call();
+
+                    acc += OverwriteParam(() => DeadParamOverwritten.Ping());
+
+                    // 9. Method group passed as higher-order delegate still triggers its argument's initializer.
+                    Func<Func<int>, int> higher = Apply;
+                    acc += higher(() => LiveHigherOrder.Ping());
+
+                    // 10. Captured local in lambda preserves all assignments soundly.
+                    Func<int> captured = () => LiveCapturedBefore.Ping();
+                    Func<int> invokeCaptured = () => captured();
+                    captured = () => LiveCapturedAfter.Ping();
+                    acc += invokeCaptured();
+
+                    // 11. Ternary, coalesce, discard, and null-check without invocation.
+                    Func<int> ternary = runtimeFlag ? () => LiveTernaryA.Ping() : () => LiveTernaryB.Ping();
+                    acc += ternary();
+
+                    Func<int>? nullable = null;
+                    acc += (nullable ?? (() => LiveCoalesce.Ping()))();
+
+                    _ = (Func<int>)(() => DeadDiscard.Ping());
+                    Func<int>? onlyChecked = () => DeadNullCheckOnly.Ping();
+                    if (onlyChecked != null && onlyChecked is not null)
+                        acc += 0;
+
+                    BigInteger dead =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "dr1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr7")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr8")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr9")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr10")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr11")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr12")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr13")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr14")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "dr15");
+
+                    BigInteger live =
+                        (BigInteger)Storage.Get(Storage.CurrentContext, "lr1")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr2")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr3")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr4")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr5")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr6")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr7")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr8")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr9")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr10")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr11")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr12")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr13")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr14")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr15")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr16")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr17")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr18")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr19")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr20")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr21")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr22")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr23")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr24")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr25")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr26")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr27")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr28")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr29")
+                        + (BigInteger)Storage.Get(Storage.CurrentContext, "lr30");
+
+                    // dead == 0; acc = 24; live = sum(2..31) = 495 -> 519
+                    return dead * 10000 + acc + live;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(519), contract.Get());
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
