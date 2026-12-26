@@ -69,12 +69,12 @@ internal static partial class IrPeepholeOptimizer
         }
 
         // LT/LE/GT/GE return false on Null whereas JMPLT/JMPLE/JMPGT/JMPGE fault on Null,
-        // so fuse them only when Stack-SSA proves both inputs are non-null Integer/Boolean.
+        // so fuse them only when Stack-SSA proves both inputs are non-null numeric values.
         if (prevIsOriginal && prev.OpCode is OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE)
         {
             var consumed = flow.GetConsumedValues(prev);
-            if (consumed is [{ Kind: var lk }, { Kind: var rk }] &&
-                IrOptimizer.IsNonFaultingIntegerKind(lk) && IrOptimizer.IsNonFaultingIntegerKind(rk))
+            if (consumed is [var leftVal, var rightVal] &&
+                IrOptimizer.IsNonFaultingNumeric(leftVal) && IrOptimizer.IsNonFaultingNumeric(rightVal))
             {
                 fused = (prev.OpCode, jumpIfTrue, isLong) switch
                 {
@@ -100,5 +100,55 @@ internal static partial class IrPeepholeOptimizer
 
     internal static bool IsReorderablePurePush(OpCode opCode)
         => opCode != OpCode.DEPTH && IrOpStackEffect.IsPureSinglePushProducer(opCode);
+
+    private static bool AreTrailingReorderablePurePushes(List<IrInstruction> dst, int endExclusive, int count)
+    {
+        if (endExclusive < count)
+            return false;
+        for (int idx = endExclusive - count; idx < endExclusive; idx++)
+        {
+            if (!IsReorderablePurePush(dst[idx].OpCode))
+                return false;
+        }
+        return true;
+    }
+
+    internal static bool HasProvenStackDepth(
+        int blockId,
+        List<IrInstruction> dst,
+        int prefixLength,
+        IrFunctionDataFlow flow,
+        int minDepth)
+    {
+        if (flow.GetBlockEntryStackDepth(blockId) is not int depth)
+            return false;
+
+        for (int idx = 0; idx < prefixLength; idx++)
+        {
+            IrInstruction cur = dst[idx];
+            if (cur.OpCode is OpCode.INITSLOT or OpCode.CLEAR)
+            {
+                depth = 0;
+                continue;
+            }
+            if (cur.OpCode is OpCode.CALL or OpCode.CALL_L or OpCode.CALLT or OpCode.SYSCALL or OpCode.CALLA)
+            {
+                if (cur.CallSignature is not { } sig)
+                    return false;
+                int pops = cur.OpCode == OpCode.CALLA ? 1 + sig.ArgumentCount : sig.ArgumentCount;
+                depth = depth - pops + (sig.ReturnsValue ? 1 : 0);
+                if (depth < 0)
+                    return false;
+                continue;
+            }
+            if (!IrOpStackEffect.TryGetStaticEffect(cur.OpCode, out IrStackEffect eff) || eff.IsDynamic || eff.ClearsStack)
+                return false;
+            depth += eff.NetDelta;
+            if (depth < 0)
+                return false;
+        }
+
+        return depth >= minDepth;
+    }
 
 }
