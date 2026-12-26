@@ -1024,7 +1024,10 @@ namespace Neo.Compiler
                             }
 
                             if (filteredAliases.Count == 0)
+                            {
+                                alias.ReplaceByRefAliasCall(callInstruction, callee);
                                 continue;
+                            }
                             callSignature = GetOrAddByRefAliasSignature(filteredAliases);
                         }
 
@@ -1162,6 +1165,9 @@ namespace Neo.Compiler
         {
             if (symbol is not IParameterSymbol parameter)
                 return symbol;
+
+            if (parameter.ContainingSymbol is IMethodSymbol { ReducedFrom: { } reducedFrom })
+                parameter = reducedFrom.Parameters[parameter.Ordinal + 1];
 
             // Lambdas reference parameters from the source definition, even when
             // their enclosing method is converted for a constructed generic type.

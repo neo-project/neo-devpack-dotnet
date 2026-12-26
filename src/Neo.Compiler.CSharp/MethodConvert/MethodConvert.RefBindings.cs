@@ -140,32 +140,26 @@ internal partial class MethodConvert
         ArrayElement
     }
 
-    private Instruction LoadLocalSlotRoot(ILocalSymbol? local, byte fallbackSlot)
+    private Instruction LoadLocalSlotRoot(ILocalSymbol local, byte fallbackSlot)
     {
-        if (local is not null)
-        {
-            if (_byRefCapturedSymbols.Contains(local) && !_lambdaCapturedSymbols.Contains(local) &&
-                _localVariables.TryGetValue(local, out byte frameSlot))
-                return AccessSlot(OpCode.LDLOC, frameSlot);
+        if (_byRefCapturedSymbols.Contains(local) && !_lambdaCapturedSymbols.Contains(local) &&
+            _localVariables.TryGetValue(local, out byte frameSlot))
+            return AccessSlot(OpCode.LDLOC, frameSlot);
 
-            if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
-                return AccessSlot(OpCode.LDSFLD, staticFieldIndex);
-        }
+        if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
+            return AccessSlot(OpCode.LDSFLD, staticFieldIndex);
 
         return AccessSlot(OpCode.LDLOC, fallbackSlot);
     }
 
-    private Instruction StoreLocalSlotRoot(ILocalSymbol? local, byte fallbackSlot)
+    private Instruction StoreLocalSlotRoot(ILocalSymbol local, byte fallbackSlot)
     {
-        if (local is not null)
-        {
-            if (_byRefCapturedSymbols.Contains(local) && !_lambdaCapturedSymbols.Contains(local) &&
-                _localVariables.TryGetValue(local, out byte frameSlot))
-                return AccessSlot(OpCode.STLOC, frameSlot);
+        if (_byRefCapturedSymbols.Contains(local) && !_lambdaCapturedSymbols.Contains(local) &&
+            _localVariables.TryGetValue(local, out byte frameSlot))
+            return AccessSlot(OpCode.STLOC, frameSlot);
 
-            if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
-                return AccessSlot(OpCode.STSFLD, staticFieldIndex);
-        }
+        if (_context.TryGetCapturedStaticField(local, out byte staticFieldIndex))
+            return AccessSlot(OpCode.STSFLD, staticFieldIndex);
 
         return AccessSlot(OpCode.STLOC, fallbackSlot);
     }
@@ -174,7 +168,7 @@ internal partial class MethodConvert
     {
         return binding.Kind switch
         {
-            RefBindingKind.LocalSlot => LoadLocalSlotRoot(binding.LocalSymbol, binding.LocalSlot),
+            RefBindingKind.LocalSlot => LoadLocalSlotRoot(binding.LocalSymbol!, binding.LocalSlot),
             RefBindingKind.Parameter => LdArgSlot(binding.ParameterSymbol!),
             RefBindingKind.StaticField => AccessSlot(OpCode.LDSFLD, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => LoadInstanceFieldBinding(binding),
@@ -214,7 +208,7 @@ internal partial class MethodConvert
 
         return binding.Kind switch
         {
-            RefBindingKind.LocalSlot => StoreLocalSlotRoot(binding.LocalSymbol, binding.LocalSlot),
+            RefBindingKind.LocalSlot => StoreLocalSlotRoot(binding.LocalSymbol!, binding.LocalSlot),
             RefBindingKind.Parameter => StArgSlot(binding.ParameterSymbol!),
             RefBindingKind.StaticField => AccessSlot(OpCode.STSFLD, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => StoreInstanceFieldBinding(binding),

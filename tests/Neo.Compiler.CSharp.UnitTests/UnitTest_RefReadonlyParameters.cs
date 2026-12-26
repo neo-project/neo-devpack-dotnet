@@ -1824,6 +1824,319 @@ public class UnitTest_RefReadonlyParameters
         }
         """;
 
+    private const string EdgeCasesSource = """
+        using Neo.SmartContract.Framework;
+        using System;
+
+        public static class RefReadonlyEdgeExtensions
+        {
+            public static int ExtReadIn(this RefReadonlyEdgeCasesContract.S self, in int delta) => self.V + delta;
+            public static int ExtNestedCall(this RefReadonlyEdgeCasesContract.S self, in int delta) => RefReadonlyEdgeCasesContract.ReadIn(in delta) + self.V;
+        }
+
+        public class RefReadonlyEdgeCasesContract : SmartContract
+        {
+            public struct S
+            {
+                public int V;
+                public int W;
+
+                public static explicit operator int(in S s) => s.V * 10 + s.W;
+
+                private int MutateThisV()
+                {
+                    V = 14;
+                    return 1;
+                }
+
+                public int SelfRefAndCalls()
+                {
+                    V = 5;
+                    ref int rv = ref this.V;
+                    rv = 11;
+                    int a = ReadIn(in this.V);
+                    int b = ReadTwoIn(in this.V, MutateThisV());
+                    WriteOut(out this.V);
+                    int c = this.V;
+                    WriteOutWithArg(out this.V, 23);
+                    int d = this.V;
+                    int e = ReadStructIn(in this);
+                    return (a == 11 ? 1 : 0)
+                        + (b == 141 ? 2 : 0)
+                        + (c == 19 ? 4 : 0)
+                        + (d == 23 ? 8 : 0)
+                        + (e == 23 ? 16 : 0);
+                }
+            }
+
+            public struct Outer
+            {
+                public S Inner;
+
+                private int MutateInnerV()
+                {
+                    Inner.V = 24;
+                    return 2;
+                }
+
+                public int SelfNestedRefAndCalls()
+                {
+                    Inner = new S { V = 1 };
+                    ref int rv = ref this.Inner.V;
+                    rv = 21;
+                    int a = ReadIn(in this.Inner.V);
+                    int b = ReadTwoIn(in this.Inner.V, MutateInnerV());
+                    WriteOut(out this.Inner.V);
+                    int c = this.Inner.V;
+                    WriteOutWithArg(out this.Inner.V, 27);
+                    int d = this.Inner.V;
+                    return (a == 21 ? 1 : 0)
+                        + (b == 242 ? 2 : 0)
+                        + (c == 19 ? 4 : 0)
+                        + (d == 27 ? 8 : 0);
+                }
+            }
+
+            public class IntBox
+            {
+                public int Value;
+            }
+
+            public class StructBox
+            {
+                public S Value;
+                public Outer Outer;
+            }
+
+            public class IndexerBox
+            {
+                private readonly int[] _items = new int[] { 101, 202 };
+                public int this[int i] => _items[i];
+            }
+
+            public static int s_qualifiedStatic;
+            public static S s_qualifiedStaticS;
+            private S _instS;
+
+            public static int ReadIn(in int v) => v;
+            public static int ReadTwoIn(in int v, int second) => v * 10 + second;
+            public static int ReadFreshLambdaIn(in int v) => v + 5;
+            public static int ReadStructIn(in S s) => s.V;
+            public static int ReadCharIn(in char c) => c;
+            public static int ReadByteArraySumIn(in byte[] arr) => arr[0] + arr[1];
+            public static void WriteOut(out int v) { v = 19; }
+            public static void WriteOutWithArg(out int v, int value) { v = value; }
+            public static int WriteRefReadIn(ref int target, in int alias) { target = 49; return alias; }
+            public static int ReplaceStructReadIn(ref S target, in int field) { target = new S { V = 42, W = 7 }; return field; }
+            public static int ReplaceOuterReadIn(ref Outer target, in int field) { target = new Outer { Inner = new S { V = 55 } }; return field; }
+
+            private static int ForwardRefLocalToParam(ref int p)
+            {
+                ref int a = ref p;
+                ref int b = ref a;
+                int r1 = ReadIn(in b);
+                int r2 = WriteRefReadIn(ref a, in b);
+                return r1 * 100 + r2;
+            }
+
+            private static int ValueStructParamField(S s) => ReplaceStructReadIn(ref s, in s.V);
+
+            private static int ForwardOuterRef(ref Outer o) => ReplaceOuterReadIn(ref o, in o.Inner.V);
+
+            private static int SumWithDefaultInAndParams(int first, in int opt = 7, params int[] rest)
+            {
+                int total = first + opt;
+                for (int i = 0; i < rest.Length; i++)
+                    total += rest[i];
+                return total;
+            }
+
+            private static int SideEffectValue(ref int counter)
+            {
+                counter += 10;
+                return counter;
+            }
+
+            private static int GenericCrossTypeRec<T>(int depth, in T value)
+            {
+                if (depth == 0)
+                    return value is int iv ? iv : 5;
+                return GenericCrossTypeRec<int>(0, 99) + (value is string ? 1 : 0);
+            }
+
+            public static int TestStructThisAndRefBindingPaths()
+            {
+                S s = new S();
+                int r1 = s.SelfRefAndCalls();
+
+                Outer o = new Outer();
+                int r2 = o.SelfNestedRefAndCalls();
+
+                Outer o2 = new Outer { Inner = new S { V = 5 } };
+                ref S rInner = ref o2.Inner;
+                ref int rV = ref rInner.V;
+                rV = 33;
+                int r3 = o2.Inner.V;
+                int r4 = ReplaceOuterReadIn(ref o2, in rInner.V);
+
+                int local = 1;
+                ref int vl = ref local;
+                int r5 = WriteRefReadIn(ref local, in vl);
+                vl = 77;
+
+                int pVal = 3;
+                int r6 = ForwardRefLocalToParam(ref pVal);
+
+                S vp = new S { V = 9 };
+                int r7 = ValueStructParamField(vp);
+
+                Outer fLocal = new Outer { Inner = new S { V = 1 } };
+                int r8 = ForwardOuterRef(ref fLocal);
+
+                StructBox fBox = new StructBox { Outer = new Outer { Inner = new S { V = 1 } } };
+                int r9 = ForwardOuterRef(ref fBox.Outer);
+
+                int cap = 10;
+                Func<int> fn = () =>
+                {
+                    ref int rc = ref cap;
+                    rc = 25;
+                    return rc;
+                };
+                int r10 = fn();
+                int r11 = ReadFreshLambdaIn(in cap);
+
+                return (r1 == 31 && s.V == 23 ? 1 : 0)
+                    + (r2 == 15 && o.Inner.V == 27 ? 2 : 0)
+                    + (r3 == 33 && r4 == 55 && o2.Inner.V == 55 ? 4 : 0)
+                    + (r5 == 49 && local == 77 ? 8 : 0)
+                    + (r6 == 349 && pVal == 49 ? 16 : 0)
+                    + (r7 == 42 && vp.V == 9 ? 32 : 0)
+                    + (r8 == 55 && fLocal.Inner.V == 55 ? 64 : 0)
+                    + (r9 == 55 && fBox.Outer.Inner.V == 55 ? 128 : 0)
+                    + (r10 == 25 && cap == 25 && r11 == 30 ? 256 : 0);
+            }
+
+            public int TestMemberAccessAndNonAddressableAndOperators()
+            {
+                RefReadonlyEdgeCasesContract.s_qualifiedStatic = 13;
+                int r1 = ReadIn(in RefReadonlyEdgeCasesContract.s_qualifiedStatic);
+
+                RefReadonlyEdgeCasesContract.s_qualifiedStaticS = new S { V = 17 };
+                int r2 = ReadIn(in RefReadonlyEdgeCasesContract.s_qualifiedStaticS.V);
+
+                StructBox sb = new StructBox { Value = new S { V = 29 } };
+                int r3 = ReadIn(in sb.Value.V);
+                WriteOut(out sb.Value.V);
+                int r4 = sb.Value.V;
+
+                _instS = new S { V = 31 };
+                int r5 = ReadIn(in _instS.V);
+                WriteOut(out _instS.V);
+                int r6 = _instS.V;
+
+                IntBox ib = new IntBox { Value = 1 };
+                ref int rib = ref ib.Value;
+                WriteOut(out rib);
+
+                int[] arr = new int[] { 1 };
+                ref int rarr = ref arr[0];
+                WriteOut(out rarr);
+
+                IndexerBox idxBox = new IndexerBox();
+                int r7 = ReadIn(idxBox[1]);
+
+                string str = "AB";
+                int r8 = ReadCharIn(str[1]);
+
+                byte[] sliceArr = new byte[] { 10, 20, 30, 40 };
+                int r9 = ReadByteArraySumIn(sliceArr[1..3]);
+                int r10 = ReadByteArraySumIn(sliceArr[..2]);
+
+                S opA = new S { V = 4, W = 5 };
+                int opVal = (int)opA;
+
+                int extDelta = 8;
+                int r11 = opA.ExtReadIn(in extDelta) + opA.ExtNestedCall(in extDelta);
+
+                int side = 0;
+                int r12 = SumWithDefaultInAndParams(SideEffectValue(ref side), rest: new int[] { 10, 20 });
+
+                int r13 = GenericCrossTypeRec<string>(1, "hi");
+
+                return (r1 == 13 && r2 == 17 ? 1 : 0)
+                    + (r3 == 29 && r4 == 19 ? 2 : 0)
+                    + (r5 == 31 && r6 == 19 ? 4 : 0)
+                    + (ib.Value == 19 && arr[0] == 19 ? 8 : 0)
+                    + (r7 == 202 && r8 == 66 ? 16 : 0)
+                    + (r9 == 50 && r10 == 30 ? 32 : 0)
+                    + (opVal == 45 ? 64 : 0)
+                    + (r11 == 24 && r12 == 47 && r13 == 100 ? 128 : 0);
+            }
+        }
+        """;
+
+    private const string SmallRecursiveShadowSource = """
+        using Neo.SmartContract.Framework;
+
+        public class SmallRecursiveShadowContract : SmartContract
+        {
+            private static int s_x;
+            private static int s_y;
+
+            private static int HelperAdd(int x) => x + 1;
+
+            private static int ShiftRecurse(int depth, ref int a, ref int b, in int c)
+            {
+                int h = HelperAdd(depth);
+                if (depth == 0)
+                {
+                    a += 10;
+                    b += 100;
+                    return a + b + c + h;
+                }
+                int next = a + 1;
+                return ShiftRecurse(depth - 1, ref next, ref a, c + 1) + next + h;
+            }
+
+            public static int TestSwappedRecursiveByRef()
+            {
+                s_x = 1;
+                s_y = 2;
+                int r1 = ShiftRecurse(1, ref s_x, ref s_y, in s_x);
+                int sx1 = s_x;
+                int sy1 = s_y;
+
+                int localA = 5;
+                s_x = 2;
+                int r2 = ShiftRecurse(1, ref localA, ref s_x, in s_x);
+
+                return (r1 == 130 && sx1 == 101 && sy1 == 2 ? 1 : 0)
+                    + (r2 == 143 && localA == 105 && s_x == 2 ? 2 : 0);
+            }
+        }
+        """;
+
+    private const string RefIndexerUnsupportedSource = """
+        using Neo.SmartContract.Framework;
+
+        public class RefIndexerUnsupportedContract : SmartContract
+        {
+            private sealed class RefIndexerBox
+            {
+                private readonly int[] _items = new int[] { 1 };
+                public ref int this[int i] => ref _items[i];
+            }
+
+            public static int Run()
+            {
+                RefIndexerBox box = new RefIndexerBox();
+                ref int r = ref box[0];
+                return r;
+            }
+        }
+        """;
+
     [TestMethod]
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
@@ -1928,6 +2241,44 @@ public class UnitTest_RefReadonlyParameters
         Assert.AreEqual(new BigInteger(8191), contract.TestRefLocalToStructFieldAndForwarding());
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void RefReadonlyEdgeCases_ExecuteCorrectly(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+
+        var context = TestHelper.CompileSingleContract(EdgeCasesSource, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics.Select(d => d.ToString()))}");
+
+        var engine = new TestEngine(true);
+        engine.Fee = 200_00000000;
+        var contract = engine.Deploy<RefReadonlyEdgeCasesContractProxy>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(511), contract.TestStructThisAndRefBindingPaths());
+        Assert.AreEqual(new BigInteger(255), contract.TestMemberAccessAndNonAddressableAndOperators());
+
+        var shadowContext = TestHelper.CompileSingleContract(SmallRecursiveShadowSource, options);
+        Assert.IsTrue(shadowContext.Success, $"{optimization}: {string.Join(Environment.NewLine, shadowContext.Diagnostics.Select(d => d.ToString()))}");
+
+        var shadowEngine = new TestEngine(true);
+        shadowEngine.Fee = 200_00000000;
+        var shadowContract = shadowEngine.Deploy<SmallRecursiveShadowContractProxy>(shadowContext.CreateExecutable(), shadowContext.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(3), shadowContract.TestSwappedRecursiveByRef());
+    }
+
+    [TestMethod]
+    public void RefIndexerBinding_ReportsUnsupportedSyntax()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        var context = TestHelper.CompileSingleContract(RefIndexerUnsupportedSource, options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.SyntaxNotSupported));
+    }
+
     public abstract class RefReadonlyContractProxy(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {
@@ -1971,5 +2322,18 @@ public class UnitTest_RefReadonlyParameters
         [DisplayName("testRefLocalForwarding")] public abstract BigInteger? TestRefLocalForwarding();
         [DisplayName("testStructFieldReplacement")] public abstract BigInteger? TestStructFieldReplacement();
         [DisplayName("testRefLocalToStructFieldAndForwarding")] public abstract BigInteger? TestRefLocalToStructFieldAndForwarding();
+    }
+
+    public abstract class RefReadonlyEdgeCasesContractProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("testStructThisAndRefBindingPaths")] public abstract BigInteger? TestStructThisAndRefBindingPaths();
+        [DisplayName("testMemberAccessAndNonAddressableAndOperators")] public abstract BigInteger? TestMemberAccessAndNonAddressableAndOperators();
+    }
+
+    public abstract class SmallRecursiveShadowContractProxy(SmartContractInitialize initialize)
+        : Neo.SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("testSwappedRecursiveByRef")] public abstract BigInteger? TestSwappedRecursiveByRef();
     }
 }

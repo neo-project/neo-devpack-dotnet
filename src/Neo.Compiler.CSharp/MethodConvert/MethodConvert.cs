@@ -483,17 +483,18 @@ namespace Neo.Compiler
             };
         }
 
+        private static void SetStaticFieldSlot(Instruction instruction, bool load, byte newIndex)
+        {
+            OpCode baseOpCode = load ? OpCode.LDSFLD : OpCode.STSFLD;
+            instruction.OpCode = newIndex >= 7 ? baseOpCode : baseOpCode - 7 + newIndex;
+            instruction.Operand = newIndex >= 7 ? new[] { newIndex } : null;
+        }
+
         private static void RebindStaticFieldTo(Instruction instruction, byte newIndex)
         {
             OpCode opCode = instruction.OpCode;
             bool load = opCode == OpCode.LDSFLD || opCode is >= OpCode.LDSFLD0 and <= OpCode.LDSFLD6;
-            bool store = opCode == OpCode.STSFLD || opCode is >= OpCode.STSFLD0 and <= OpCode.STSFLD6;
-            if (!load && !store)
-                return;
-
-            OpCode baseOpCode = load ? OpCode.LDSFLD : OpCode.STSFLD;
-            instruction.OpCode = newIndex >= 7 ? baseOpCode : baseOpCode - 7 + newIndex;
-            instruction.Operand = newIndex >= 7 ? new[] { newIndex } : null;
+            SetStaticFieldSlot(instruction, load, newIndex);
         }
 
         private static void RebindCapturedStaticField(Instruction instruction, IReadOnlyDictionary<byte, byte> aliases)
@@ -510,9 +511,7 @@ namespace Neo.Compiler
             if (!aliases.TryGetValue(oldIndex, out byte newIndex))
                 return;
 
-            OpCode baseOpCode = load ? OpCode.LDSFLD : OpCode.STSFLD;
-            instruction.OpCode = newIndex >= 7 ? baseOpCode : baseOpCode - 7 + newIndex;
-            instruction.Operand = newIndex >= 7 ? new[] { newIndex } : null;
+            SetStaticFieldSlot(instruction, load, newIndex);
         }
 
         public void ConvertForward(SemanticModel model, MethodConvert target)
