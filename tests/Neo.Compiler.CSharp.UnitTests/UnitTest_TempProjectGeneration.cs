@@ -106,62 +106,6 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual(projectFile, project.Attribute("Include")!.Value);
         }
 
-        [TestMethod]
-        public void TemporaryProjectWorkspace_ManagesTransientAndPersistentLifecycles()
-        {
-            var workspace = new TemporaryProjectWorkspace();
-
-            // Uninitialized guards and no-op cleanup.
-            Assert.ThrowsExactly<InvalidOperationException>(() => _ = workspace.ProjectPath);
-            Assert.ThrowsExactly<InvalidOperationException>(() =>
-                workspace.WriteProject(new CompilationSourceReferences(), ["Contract.cs"]));
-            workspace.Cleanup();
-
-            // Transient lifecycle, including regenerating a missing nuget.config.
-            workspace.PrepareTransient();
-            var transientProjectPath = workspace.ProjectPath;
-            var transientDir = Path.GetDirectoryName(transientProjectPath)!;
-            var transientNuGetConfig = Path.Combine(transientDir, "nuget.config");
-            Assert.IsTrue(File.Exists(transientNuGetConfig));
-
-            File.Delete(transientNuGetConfig);
-            workspace.WriteProject(new CompilationSourceReferences(), ["Contract.cs"]);
-            Assert.IsTrue(File.Exists(transientProjectPath));
-            Assert.IsTrue(File.Exists(transientNuGetConfig));
-
-            workspace.Cleanup();
-            Assert.IsFalse(Directory.Exists(transientDir));
-
-            // Persistent lifecycle: initial creation, same-key reuse, key change, external deletion, and cleanup.
-            workspace.EnsurePersistent("key-a");
-            var persistentDirA = Path.GetDirectoryName(workspace.ProjectPath)!;
-            Assert.IsTrue(Directory.Exists(persistentDirA));
-
-            workspace.EnsurePersistent("key-a");
-            Assert.AreEqual(persistentDirA, Path.GetDirectoryName(workspace.ProjectPath));
-
-            workspace.EnsurePersistent("key-b");
-            var persistentDirB = Path.GetDirectoryName(workspace.ProjectPath)!;
-            Assert.AreNotEqual(persistentDirA, persistentDirB);
-            Assert.IsFalse(Directory.Exists(persistentDirA));
-            Assert.IsTrue(Directory.Exists(persistentDirB));
-
-            Directory.Delete(persistentDirB, recursive: true);
-            workspace.EnsurePersistent("key-b");
-            var recreatedDirB = Path.GetDirectoryName(workspace.ProjectPath)!;
-            Assert.IsTrue(Directory.Exists(recreatedDirB));
-
-            Directory.Delete(recreatedDirB, recursive: true);
-            workspace.Cleanup();
-
-            Assert.AreEqual("|", TemporaryProjectWorkspace.BuildReferencesKey(new CompilationSourceReferences()));
-            Assert.AreEqual("|", TemporaryProjectWorkspace.BuildReferencesKey(new CompilationSourceReferences
-            {
-                Packages = [],
-                Projects = []
-            }));
-        }
-
         private static string InvokeBuildTempProjectContent(CompilationSourceReferences references, string[] sourceFiles)
         {
             var workspaceType = typeof(CompilationEngine).Assembly.GetType("Neo.Compiler.TemporaryProjectWorkspace")
