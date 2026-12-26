@@ -18,6 +18,7 @@ using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Neo.VM.Types;
 using OpCode = Neo.VM.OpCode;
 
 namespace Neo.Compiler;
@@ -146,8 +147,15 @@ internal partial class MethodConvert
         if (TryGetInlineParameterSlot(parameter, out byte inlineSlot))
             return AccessSlot(OpCode.LDLOC, inlineSlot);
 
-        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out byte bindingSlot))
-            return LoadByRefParameter(parameter, bindingSlot);
+        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out var binding))
+            return LoadByRefParameter(binding.Parameter, binding.Slot);
+
+        if (!IsByRef(parameter.RefKind) &&
+            IsByRefCaptured(parameter) &&
+            !IsLambdaCaptured(parameter) &&
+            (_parameters.TryGetValue(parameter, out byte frameSlot) ||
+             _parameters.TryGetValue(parameter.OriginalDefinition, out frameSlot)))
+            return AccessSlot(OpCode.LDARG, frameSlot);
 
         if (_context.TryGetCapturedStaticField(parameter, out var staticFieldIndex))
         {
@@ -184,8 +192,15 @@ internal partial class MethodConvert
         if (TryGetInlineParameterSlot(parameter, out byte inlineSlot))
             return AccessSlot(OpCode.STLOC, inlineSlot);
 
-        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out byte bindingSlot))
-            return StoreByRefParameter(parameter, bindingSlot);
+        if (_byRefInstanceBindingSlots.TryGetValue(parameter, out var binding))
+            return StoreByRefParameter(binding.Parameter, binding.Slot);
+
+        if (!IsByRef(parameter.RefKind) &&
+            IsByRefCaptured(parameter) &&
+            !IsLambdaCaptured(parameter) &&
+            (_parameters.TryGetValue(parameter, out byte frameSlot) ||
+             _parameters.TryGetValue(parameter.OriginalDefinition, out frameSlot)))
+            return AccessSlot(OpCode.STARG, frameSlot);
 
         if (_context.TryGetCapturedStaticField(parameter, out var staticFieldIndex))
         {
@@ -227,18 +242,43 @@ internal partial class MethodConvert
     {
         byte valueSlot = _context.GetOrAddCapturedStaticField(parameter);
         JumpTarget ordinary = new();
+        JumpTarget haveRoot = new();
+        JumpTarget loop = new();
+        JumpTarget done = new();
         JumpTarget end = new();
+
         Instruction start = AccessSlot(OpCode.LDLOC, bindingSlot);
         AddInstruction(OpCode.ISNULL);
-        JumpIfTrue(ordinary);
-        AccessSlot(OpCode.LDLOC, bindingSlot);
-        Push(1);
-        AddInstruction(OpCode.PICKITEM);
+        Jump(OpCode.JMPIF_L, ordinary);
+
         AccessSlot(OpCode.LDLOC, bindingSlot);
         Push(0);
         AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.DUP);
+        IsType(StackItemType.Boolean);
+        Jump(OpCode.JMPIFNOT_L, haveRoot);
+        AddInstruction(OpCode.DROP);
+        AccessSlot(OpCode.LDSFLD, valueSlot);
+
+        haveRoot.Instruction = Push(1);
+        loop.Instruction = AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.LT);
+        Jump(OpCode.JMPIFNOT_L, done);
+        AddInstruction(OpCode.SWAP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        Push(2);
+        AddInstruction(OpCode.PICK);
         AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.SWAP);
+        AddInstruction(OpCode.INC);
+        Jump(OpCode.JMP_L, loop);
+
+        done.Instruction = AddInstruction(OpCode.DROP);
         Jump(OpCode.JMP_L, end);
+
         ordinary.Instruction = AccessSlot(OpCode.LDSFLD, valueSlot);
         end.Instruction = AddInstruction(OpCode.NOP);
         return start;
@@ -248,19 +288,48 @@ internal partial class MethodConvert
     {
         byte valueSlot = _context.GetOrAddCapturedStaticField(parameter);
         JumpTarget ordinary = new();
+        JumpTarget haveRoot = new();
+        JumpTarget loop = new();
+        JumpTarget done = new();
         JumpTarget end = new();
+
         Instruction start = AccessSlot(OpCode.LDLOC, bindingSlot);
         AddInstruction(OpCode.ISNULL);
-        JumpIfTrue(ordinary);
-        AccessSlot(OpCode.LDLOC, bindingSlot);
-        Push(1);
-        AddInstruction(OpCode.PICKITEM);
+        Jump(OpCode.JMPIF_L, ordinary);
+
         AccessSlot(OpCode.LDLOC, bindingSlot);
         Push(0);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.DUP);
+        IsType(StackItemType.Boolean);
+        Jump(OpCode.JMPIFNOT_L, haveRoot);
+        AddInstruction(OpCode.DROP);
+        AccessSlot(OpCode.LDSFLD, valueSlot);
+
+        haveRoot.Instruction = Push(1);
+        loop.Instruction = AddInstruction(OpCode.DUP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        AddInstruction(OpCode.SIZE);
+        AddInstruction(OpCode.DEC);
+        AddInstruction(OpCode.LT);
+        Jump(OpCode.JMPIFNOT_L, done);
+        AddInstruction(OpCode.SWAP);
+        AccessSlot(OpCode.LDLOC, bindingSlot);
+        Push(2);
+        AddInstruction(OpCode.PICK);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.PICKITEM);
+        AddInstruction(OpCode.SWAP);
+        AddInstruction(OpCode.INC);
+        Jump(OpCode.JMP_L, loop);
+
+        done.Instruction = AccessSlot(OpCode.LDLOC, bindingSlot);
+        AddInstruction(OpCode.SWAP);
         AddInstruction(OpCode.PICKITEM);
         AddInstruction(OpCode.ROT);
         AddInstruction(OpCode.SETITEM);
         Jump(OpCode.JMP_L, end);
+
         ordinary.Instruction = AccessSlot(OpCode.STSFLD, valueSlot);
         end.Instruction = AddInstruction(OpCode.NOP);
         return start;
@@ -394,17 +463,31 @@ internal partial class MethodConvert
     /// and handles regular, params, and out arguments. It also takes into account system calls for
     /// special processing of out parameters.
     /// </remarks>
-    private void PrepareArgumentsForMethod(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention = CallingConvention.Cdecl)
+    private void ResetByRefInstanceBindings(IMethodSymbol symbol)
     {
         foreach (IParameterSymbol parameter in symbol.Parameters)
         {
             if (IsByRef(parameter.RefKind))
             {
                 AddInstruction(OpCode.PUSHNULL);
-                AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+                AccessCalleeByRefBindingSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
             }
         }
+    }
 
+    private static bool HasMultipleByRefParameters(IMethodSymbol symbol)
+    {
+        int count = 0;
+        foreach (IParameterSymbol parameter in symbol.Parameters)
+        {
+            if (IsByRef(parameter.RefKind) && ++count >= 2)
+                return true;
+        }
+        return false;
+    }
+
+    private void PrepareArgumentsForMethod(SemanticModel model, IMethodSymbol symbol, IReadOnlyList<SyntaxNode> arguments, CallingConvention callingConvention = CallingConvention.Cdecl)
+    {
         // 1. Process named arguments
         var namedArguments = ProcessNamedArguments(model, arguments);
         var argumentMap = MapArgumentsToParameters(model, symbol, arguments);
@@ -419,6 +502,8 @@ internal partial class MethodConvert
             return;
         }
 
+        ResetByRefInstanceBindings(symbol);
+
         // 2. Determine parameter order based on calling convention
         var parameters = DetermineParameterOrder(symbol, callingConvention);
 
@@ -427,12 +512,23 @@ internal partial class MethodConvert
         {
             if (IsByRef(parameter.RefKind))
             {
-                if (!argumentMap.TryGetValue(parameter, out var argument))
-                    throw new CompilationException(DiagnosticId.SyntaxNotSupported,
-                        $"Missing argument for by-ref parameter '{parameter.Name}'.");
+                if (argumentMap.TryGetValue(parameter, out var argument))
+                {
+                    ProcessByRefArgument(model, symbol, parameter, argument);
+                    continue;
+                }
 
-                ProcessByRefArgument(model, symbol, parameter, argument);
-                continue;
+                if (IsReadOnlyByRef(parameter.RefKind))
+                {
+                    if (argumentExpressions.TryGetValue(parameter, out var expression))
+                        ProcessByRefArgument(model, symbol, parameter, expression);
+                    else
+                        ProcessReadOnlyByRefDefaultValue(parameter);
+                    continue;
+                }
+
+                throw new CompilationException(DiagnosticId.SyntaxNotSupported,
+                    $"Missing argument for by-ref parameter '{parameter.Name}'.");
             }
 
             // a. Named Arguments
@@ -566,15 +662,31 @@ internal partial class MethodConvert
             slots[parameter] = slot;
         }
 
+        ResetByRefInstanceBindings(symbol);
+
+        bool stageByRefStores = NeedsDeferredByRefStaging(model, symbol, arguments, callingConvention);
+        if (stageByRefStores)
+            BeginDeferredByRefStores();
+
+        int emittedParameterCount = 0;
         foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
         {
+            if (stageByRefStores)
+                SetDeferredByRefParameterIndex(emittedParameterCount);
+            emittedParameterCount++;
+
             if (byRefArguments.TryGetValue(parameter, out var emitByRefArgument))
                 emitByRefArgument();
             else if (slots.TryGetValue(parameter, out byte slot))
                 AccessSlot(OpCode.LDLOC, slot);
+            else if (IsReadOnlyByRef(parameter.RefKind))
+                ProcessReadOnlyByRefDefaultValue(parameter);
             else
                 PushParameterDefaultValue(parameter);
         }
+
+        if (stageByRefStores)
+            FlushDeferredByRefStores(emittedParameterCount);
 
         foreach (byte slot in anonymousSlots)
             RemoveAnonymousVariable(slot);
@@ -648,14 +760,27 @@ internal partial class MethodConvert
                 regularSlots[parameter] = slot;
         }
 
+        ResetByRefInstanceBindings(symbol);
+
+        bool stageByRefStores = NeedsDeferredByRefStaging(model, symbol, arguments, callingConvention);
+        if (stageByRefStores)
+            BeginDeferredByRefStores();
+
+        int emittedParameterCount = 0;
         foreach (IParameterSymbol parameter in DetermineParameterOrder(symbol, callingConvention))
         {
+            if (stageByRefStores)
+                SetDeferredByRefParameterIndex(emittedParameterCount);
+            emittedParameterCount++;
+
             if (!parameter.IsParams)
             {
                 if (byRefArguments.TryGetValue(parameter, out var emitByRefArgument))
                     emitByRefArgument();
                 else if (regularSlots.TryGetValue(parameter, out byte slot))
                     AccessSlot(OpCode.LDLOC, slot);
+                else if (IsReadOnlyByRef(parameter.RefKind))
+                    ProcessReadOnlyByRefDefaultValue(parameter);
                 else
                     PushParameterDefaultValue(parameter);
                 continue;
@@ -680,6 +805,9 @@ internal partial class MethodConvert
                 AddInstruction(OpCode.PACK);
             }
         }
+
+        if (stageByRefStores)
+            FlushDeferredByRefStores(emittedParameterCount);
 
         foreach (byte slot in anonymousSlots)
             RemoveAnonymousVariable(slot);
@@ -898,7 +1026,8 @@ internal partial class MethodConvert
 
     private void PushParameterDefaultValue(IParameterSymbol parameter)
     {
-        if (parameter.ExplicitDefaultValue is null && parameter.Type.IsReadOnlySpanOfByte())
+        if (parameter.ExplicitDefaultValue is null &&
+            (parameter.Type.IsReadOnlySpanOfByte() || parameter.Type.IsStructArray()))
             PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);

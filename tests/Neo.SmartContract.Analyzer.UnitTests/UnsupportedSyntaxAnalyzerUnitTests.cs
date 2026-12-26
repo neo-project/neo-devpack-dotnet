@@ -519,17 +519,16 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task InParameter_IsFlagged()
+    public async Task InParameter_IsAllowed()
     {
         var test = """
                    class Test
                    {
-                       void Run({|#0:in|} int value) { }
+                       void Run(in int value) { }
                    }
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.RefReadonlyParameterRuleId).WithLocation(0);
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
     [TestMethod]
@@ -723,17 +722,16 @@ public class UnsupportedSyntaxAnalyzerUnitTests
     }
 
     [TestMethod]
-    public async Task RefReadonlyParameter_IsFlagged()
+    public async Task RefReadonlyParameter_IsAllowed()
     {
         var test = """
                    class Test
                    {
-                       void M({|#0:ref|} readonly int value) {}
+                       void M(ref readonly int value) {}
                    }
                    """;
 
-        var expected = VerifyCS.Diagnostic(UnsupportedSyntaxAnalyzer.RefReadonlyParameterRuleId).WithLocation(0);
-        await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        await VerifyCS.VerifyAnalyzerAsync(test);
     }
 
     [TestMethod]

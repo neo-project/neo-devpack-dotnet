@@ -14,6 +14,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Neo.SmartContract.Analyzer
 {
@@ -54,19 +55,18 @@ namespace Neo.SmartContract.Analyzer
                     argument.Expression is ElementAccessExpressionSyntax elementAccess &&
                     GetElementContainerKind(context, elementAccess.Expression) is { } containerKind)
                 {
+                    if (context.SemanticModel.GetOperation(argument, context.CancellationToken) is IArgumentOperation
+                        {
+                            Parameter.RefKind: RefKind.RefReadOnlyParameter or RefKind.In
+                        })
+                    {
+                        continue;
+                    }
+
                     context.ReportDiagnostic(Diagnostic.Create(
                         Rule,
                         argument.GetLocation(),
                         $"{containerKind} element argument; bind it to a ref local before forwarding"));
-                    continue;
-                }
-
-                // Report only on unsupported 'in' arguments (regular ref/out are supported)
-                if (argument.RefOrOutKeyword.IsKind(SyntaxKind.InKeyword) &&
-                    !IsDelegateInvocation(context, invocationExpression))
-                {
-                    var diagnostic = Diagnostic.Create(Rule, argument.GetLocation(), "method invocation ('in' argument)");
-                    context.ReportDiagnostic(diagnostic);
                 }
             }
         }
@@ -89,14 +89,6 @@ namespace Neo.SmartContract.Analyzer
             }
 
             return null;
-        }
-
-        private static bool IsDelegateInvocation(SyntaxNodeAnalysisContext context, InvocationExpressionSyntax invocationExpression)
-        {
-            return context.SemanticModel.GetSymbolInfo(invocationExpression, context.CancellationToken).Symbol is IMethodSymbol
-            {
-                MethodKind: MethodKind.DelegateInvoke
-            };
         }
     }
 }

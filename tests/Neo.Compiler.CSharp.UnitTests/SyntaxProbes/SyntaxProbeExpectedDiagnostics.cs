@@ -44,7 +44,6 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["file_local_types"] = ["NC4053"],
             ["numeric_intptr_and_uintptr"] = ["NC4046"],
             ["collection_expression_spread_elements"] = ["NC4062"],
-            ["ref_readonly_parameters"] = ["NC4054"],
             ["interceptors"] = ["CS0246"],
             ["new_lock_object"] = ["NC4015"],
             ["ref_and_unsafe_in_iterators_and_async_methods"] = ["NC4038"],

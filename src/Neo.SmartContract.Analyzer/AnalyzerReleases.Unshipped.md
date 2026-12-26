@@ -16,3 +16,4 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|--------------------------------------
 NC4049  | Syntax   | Error    | Global using directives are supported
 NC4051  | Syntax   | Error    | UTF-8 string literals are supported
+NC4054  | Syntax   | Error    | 'ref readonly' and 'in' parameters are supported

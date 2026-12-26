@@ -51,7 +51,7 @@ namespace Neo.Compiler
         private readonly Dictionary<ILocalSymbol, byte> _localVariables = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _byRefCapturedSymbols = new(SymbolEqualityComparer.Default);
         private readonly HashSet<ISymbol> _lambdaCapturedSymbols = new(SymbolEqualityComparer.Default);
-        private readonly Dictionary<IParameterSymbol, byte> _byRefInstanceBindingSlots = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IParameterSymbol, (byte Slot, IParameterSymbol Parameter)> _byRefInstanceBindingSlots = new(SymbolEqualityComparer.Default);
         private readonly List<byte> _anonymousVariables = new();
         private readonly HashSet<byte> _permanentAnonymousVariables = new();
         private int _localsCount;
@@ -60,7 +60,43 @@ namespace Neo.Compiler
         private readonly HashSet<MethodConvert> _callees = new();
         private readonly HashSet<MethodConvert> _delegateTargets = new();
         private readonly Dictionary<Instruction, MethodConvert> _pushaTargets = new();
+        internal readonly record struct ByRefParameterArgumentInfo(
+            byte CalleeSlot,
+            byte CalleeBindingSlot,
+            bool IsReadOnly,
+            byte? SourceSlot,
+            bool IsForwardedInPlace);
+
+        internal readonly record struct SavedByRefSlotPair(
+            byte CalleeSlot,
+            Instruction SaveLoad,
+            Instruction SaveStoreLoc,
+            Instruction RestoreLoadLoc,
+            Instruction RestoreStore);
+
+        internal sealed class ByRefCallSiteInfo
+        {
+            public IMethodSymbol? CalleeSymbol { get; set; }
+            public MethodConvert? OriginalCallee { get; set; }
+            public Instruction? DirectCallInstruction { get; set; }
+            public Dictionary<byte, ByRefParameterArgumentInfo> Parameters { get; } = new();
+            public Dictionary<byte, byte> CallSiteAliases { get; } = new();
+            public Dictionary<Instruction, byte> CalleeSlotInstructions { get; } = new();
+            public Dictionary<Instruction, byte> CalleeBindingInstructions { get; } = new();
+            public List<SavedByRefSlotPair> SavedSlots { get; } = new();
+            public HashSet<byte> OutSyncWriteTargetSlots { get; } = new();
+        }
+
+        internal sealed class ByRefCallSitePlan
+        {
+            public Dictionary<byte, byte> CalleeAliases { get; } = new();
+            public Dictionary<byte, byte> EffectiveCalleeSlots { get; } = new();
+            public Dictionary<byte, byte> EffectiveBindingSlots { get; } = new();
+            public HashSet<int> SuppressedSavedSlotIndices { get; } = new();
+        }
+
         private readonly Dictionary<Instruction, MethodConvert> _directCallTargets = new();
+        private readonly List<ByRefCallSiteInfo> _byRefCallSites = new();
         private readonly Dictionary<Instruction, (int ArgumentCount, bool ReturnsValue)> _delegateCallSignatures = new();
         private readonly Dictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> _virtualCallInstructions = new();
         private readonly HashSet<ITypeSymbol> _typesBeingCreated = new(SymbolEqualityComparer.Default);
@@ -112,6 +148,40 @@ namespace Neo.Compiler
         /// Maps direct <c>CALL</c>/<c>CALL_L</c> instructions to their target methods.
         /// </summary>
         internal IReadOnlyDictionary<Instruction, MethodConvert> DirectCallTargets => _directCallTargets;
+        internal IReadOnlyList<ByRefCallSiteInfo> ByRefCallSites => _byRefCallSites;
+
+        internal HashSet<byte> GetDirectStaticFieldSlots()
+        {
+            HashSet<byte> slots = new();
+            foreach (Instruction instruction in _instructions)
+            {
+                if (TryGetStaticFieldSlot(instruction, out byte slot))
+                    slots.Add(slot);
+            }
+            return slots;
+        }
+
+        private static bool TryGetStaticFieldSlot(Instruction instruction, out byte slot)
+        {
+            OpCode opCode = instruction.OpCode;
+            if (opCode is OpCode.LDSFLD or OpCode.STSFLD)
+            {
+                slot = instruction.Operand![0];
+                return true;
+            }
+            if (opCode is >= OpCode.LDSFLD0 and <= OpCode.LDSFLD6)
+            {
+                slot = (byte)(opCode - OpCode.LDSFLD0);
+                return true;
+            }
+            if (opCode is >= OpCode.STSFLD0 and <= OpCode.STSFLD6)
+            {
+                slot = (byte)(opCode - OpCode.STSFLD0);
+                return true;
+            }
+            slot = 0;
+            return false;
+        }
 
         /// <summary>
         /// Maps non-virtual delegate <c>CALLA</c> instructions to their argument count and return flag.
@@ -361,21 +431,84 @@ namespace Neo.Compiler
             _startTarget.Instruction = _instructions[0];
         }
 
-        internal MethodConvert CloneWithCapturedStaticFields(IReadOnlyDictionary<byte, byte> aliases)
+        internal MethodConvert CloneWithCapturedStaticFields(
+            IReadOnlyDictionary<byte, byte> aliases,
+            IReadOnlyDictionary<ByRefCallSiteInfo, ByRefCallSitePlan>? callSitePlans = null)
         {
             var clone = new MethodConvert(_context, Symbol);
             var instructions = new Dictionary<Instruction, Instruction>();
+            Dictionary<Instruction, byte>? instructionRebindOverrides = null;
+            HashSet<Instruction>? suppressedInstructions = null;
+
+            if (callSitePlans is { Count: > 0 })
+            {
+                instructionRebindOverrides = new Dictionary<Instruction, byte>();
+                foreach ((ByRefCallSiteInfo callInfo, ByRefCallSitePlan plan) in callSitePlans)
+                {
+                    foreach ((Instruction inst, byte canonicalSlot) in callInfo.CalleeSlotInstructions)
+                    {
+                        byte effectiveSlot = plan.EffectiveCalleeSlots.TryGetValue(canonicalSlot, out byte mapped)
+                            ? mapped
+                            : canonicalSlot;
+                        instructionRebindOverrides[inst] = effectiveSlot;
+                    }
+
+                    foreach ((Instruction inst, byte bindingSlot) in callInfo.CalleeBindingInstructions)
+                    {
+                        byte effectiveBinding = plan.EffectiveBindingSlots.TryGetValue(bindingSlot, out byte mapped)
+                            ? mapped
+                            : bindingSlot;
+                        instructionRebindOverrides[inst] = effectiveBinding;
+                    }
+
+                    for (int i = 0; i < callInfo.SavedSlots.Count; i++)
+                    {
+                        SavedByRefSlotPair pair = callInfo.SavedSlots[i];
+                        if (plan.SuppressedSavedSlotIndices.Contains(i))
+                        {
+                            suppressedInstructions ??= new HashSet<Instruction>();
+                            suppressedInstructions.Add(pair.SaveLoad);
+                            suppressedInstructions.Add(pair.SaveStoreLoc);
+                            suppressedInstructions.Add(pair.RestoreLoadLoc);
+                            suppressedInstructions.Add(pair.RestoreStore);
+                        }
+                        else
+                        {
+                            byte effectiveSlot = plan.EffectiveCalleeSlots.TryGetValue(pair.CalleeSlot, out byte mapped)
+                                ? mapped
+                                : pair.CalleeSlot;
+                            instructionRebindOverrides[pair.SaveLoad] = effectiveSlot;
+                            instructionRebindOverrides[pair.RestoreStore] = effectiveSlot;
+                        }
+                    }
+                }
+            }
 
             foreach (Instruction instruction in _instructions)
             {
-                var copy = new Instruction
+                var copy = suppressedInstructions is not null && suppressedInstructions.Contains(instruction)
+                    ? new Instruction
+                    {
+                        OpCode = OpCode.NOP,
+                        Location = instruction.Location
+                    }
+                    : new Instruction
+                    {
+                        OpCode = instruction.OpCode,
+                        Operand = instruction.Operand,
+                        Location = instruction.Location,
+                        IndirectCallSignature = instruction.IndirectCallSignature
+                    };
+
+                if (suppressedInstructions is null || !suppressedInstructions.Contains(instruction))
                 {
-                    OpCode = instruction.OpCode,
-                    Operand = instruction.Operand,
-                    Location = instruction.Location,
-                    IndirectCallSignature = instruction.IndirectCallSignature
-                };
-                RebindCapturedStaticField(copy, aliases);
+                    if (instructionRebindOverrides is not null &&
+                        instructionRebindOverrides.TryGetValue(instruction, out byte overrideSlot))
+                        RebindStaticFieldTo(copy, overrideSlot);
+                    else
+                        RebindCapturedStaticField(copy, aliases);
+                }
+
                 clone._instructions.Add(copy);
                 if (_virtualCallInstructions.TryGetValue(instruction, out var vcall))
                     clone._virtualCallInstructions[copy] = vcall;
@@ -388,10 +521,31 @@ namespace Neo.Compiler
                 instructions.Add(instruction, copy);
             }
 
+            foreach (ByRefCallSiteInfo callInfo in _byRefCallSites)
+            {
+                if (callInfo.DirectCallInstruction is not null &&
+                    instructions.TryGetValue(callInfo.DirectCallInstruction, out Instruction? clonedCall))
+                {
+                    ByRefCallSiteInfo clonedInfo = new()
+                    {
+                        CalleeSymbol = callInfo.CalleeSymbol,
+                        OriginalCallee = callInfo.OriginalCallee,
+                        DirectCallInstruction = clonedCall
+                    };
+                    clone._byRefCallSites.Add(clonedInfo);
+                }
+            }
+
             foreach ((Instruction source, Instruction target) in instructions)
             {
                 target.Target = CloneJumpTarget(source.Target, instructions);
                 target.Target2 = CloneJumpTarget(source.Target2, instructions);
+            }
+
+            if (suppressedInstructions is not null &&
+                _context.Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Basic))
+            {
+                BasicOptimizer.RemoveNops(clone._instructions);
             }
 
             foreach (MethodConvert callee in _callees)
@@ -419,6 +573,7 @@ namespace Neo.Compiler
                 if (source._delegateCallSignatures.TryGetValue(instruction, out var delegateSig))
                     _delegateCallSignatures[instruction] = delegateSig;
             }
+            _byRefCallSites.AddRange(source._byRefCallSites);
             foreach (MethodConvert callee in source._callees)
                 _callees.Add(callee);
             foreach (MethodConvert delegateTarget in source._delegateTargets)
@@ -427,6 +582,22 @@ namespace Neo.Compiler
             CapturedLocalSymbols.UnionWith(source.CapturedLocalSymbols);
             if (_instructions.Count > 0)
                 _startTarget.Instruction = _instructions[0];
+        }
+
+        internal void ReplaceByRefAliasCall(Instruction instruction, MethodConvert alias)
+        {
+            _callees.Add(alias);
+            instruction.Target = alias._startTarget;
+            _directCallTargets[instruction] = alias;
+        }
+
+        internal void PruneUnusedByRefAliasCallees(IEnumerable<MethodConvert> replacedTargets)
+        {
+            foreach (MethodConvert target in replacedTargets)
+            {
+                if (!_directCallTargets.Values.Contains(target))
+                    _callees.Remove(target);
+            }
         }
 
         internal void ReplaceByRefAliasCallee(MethodConvert original, MethodConvert alias)
@@ -458,6 +629,20 @@ namespace Neo.Compiler
             };
         }
 
+        private static void SetStaticFieldSlot(Instruction instruction, bool load, byte newIndex)
+        {
+            OpCode baseOpCode = load ? OpCode.LDSFLD : OpCode.STSFLD;
+            instruction.OpCode = newIndex >= 7 ? baseOpCode : baseOpCode - 7 + newIndex;
+            instruction.Operand = newIndex >= 7 ? new[] { newIndex } : null;
+        }
+
+        private static void RebindStaticFieldTo(Instruction instruction, byte newIndex)
+        {
+            OpCode opCode = instruction.OpCode;
+            bool load = opCode == OpCode.LDSFLD || opCode is >= OpCode.LDSFLD0 and <= OpCode.LDSFLD6;
+            SetStaticFieldSlot(instruction, load, newIndex);
+        }
+
         private static void RebindCapturedStaticField(Instruction instruction, IReadOnlyDictionary<byte, byte> aliases)
         {
             OpCode opCode = instruction.OpCode;
@@ -472,20 +657,49 @@ namespace Neo.Compiler
             if (!aliases.TryGetValue(oldIndex, out byte newIndex))
                 return;
 
-            OpCode baseOpCode = load ? OpCode.LDSFLD : OpCode.STSFLD;
-            instruction.OpCode = newIndex >= 7 ? baseOpCode : baseOpCode - 7 + newIndex;
-            instruction.Operand = newIndex >= 7 ? new[] { newIndex } : null;
+            SetStaticFieldSlot(instruction, load, newIndex);
         }
 
         public void ConvertForward(SemanticModel model, MethodConvert target)
         {
-            INamedTypeSymbol type = Symbol.ContainingType.TypeKind == TypeKind.Interface
-                ? _context.TargetContract
-                : Symbol.ContainingType;
-            CreateObject(model, type);
-            IMethodSymbol? constructor = type.InstanceConstructors.FirstOrDefault(p => p.Parameters.Length == 0)
-                ?? throw new CompilationException(type, DiagnosticId.NoParameterlessConstructor, "The contract class requires a parameterless constructor.");
-            CallInstanceMethod(model, constructor, true, Array.Empty<ArgumentSyntax>());
+            bool needInstance = NeedInstanceConstructor(Symbol);
+            if (needInstance)
+            {
+                INamedTypeSymbol type = Symbol.ContainingType.TypeKind == TypeKind.Interface
+                    ? _context.TargetContract
+                    : Symbol.ContainingType;
+                CreateObject(model, type);
+                IMethodSymbol? constructor = type.InstanceConstructors.FirstOrDefault(p => p.Parameters.Length == 0)
+                    ?? throw new CompilationException(type, DiagnosticId.NoParameterlessConstructor, "The contract class requires a parameterless constructor.");
+                CallInstanceMethod(model, constructor, true, Array.Empty<ArgumentSyntax>());
+            }
+
+            int stackOffset = needInstance ? 1 : 0;
+            for (int i = 0; i < Symbol.Parameters.Length; i++)
+            {
+                IParameterSymbol parameter = Symbol.Parameters[i];
+                if (!IsReadOnlyByRef(parameter.RefKind))
+                    continue;
+
+                int depth = i + stackOffset;
+                switch (depth)
+                {
+                    case 0:
+                        AddInstruction(OpCode.DUP);
+                        break;
+                    case 1:
+                        AddInstruction(OpCode.OVER);
+                        break;
+                    default:
+                        Push(depth);
+                        AddInstruction(OpCode.PICK);
+                        break;
+                }
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddCapturedStaticField(parameter));
+                AddInstruction(OpCode.PUSHNULL);
+                AccessSlot(OpCode.STSFLD, _context.GetOrAddByRefInstanceBinding(parameter));
+            }
+
             _returnTarget.Instruction = Jump(OpCode.JMP_L, target._startTarget);
             _startTarget.Instruction = _instructions[0];
         }

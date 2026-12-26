@@ -52,7 +52,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
 
 - **C# 12 Syntax Checklist**  
   - Collection expressions with spread elements (`collection_expression_spread_elements`)
-  - `ref readonly` parameters (`ref_readonly_parameters`)
   - Interceptors (`interceptors`)
 
 - **C# 13 Syntax Checklist**  
