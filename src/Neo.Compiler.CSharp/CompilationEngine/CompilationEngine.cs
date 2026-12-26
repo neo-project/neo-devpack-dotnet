@@ -82,6 +82,7 @@ namespace Neo.Compiler
         {
             "DirectoryBuildPropsPath",
             "DirectoryBuildTargetsPath",
+            "DirectoryPackagesPropsPath",
             "CustomBeforeMicrosoftCommonProps",
             "CustomAfterMicrosoftCommonProps",
             "CustomBeforeMicrosoftCommonTargets",
@@ -103,8 +104,11 @@ namespace Neo.Compiler
             "DefaultExcludesInProjectFolder",
             "ImportDirectoryBuildProps",
             "ImportDirectoryBuildTargets",
+            "ImportDirectoryPackagesProps",
             "DirectoryBuildPropsPath",
             "DirectoryBuildTargetsPath",
+            "DirectoryPackagesPropsPath",
+            "ManagePackageVersionsCentrally",
             "CustomBeforeMicrosoftCommonProps",
             "CustomAfterMicrosoftCommonProps",
             "CustomBeforeMicrosoftCommonTargets",
@@ -1523,6 +1527,11 @@ namespace Neo.Compiler
                 if (File.Exists(targets))
                 {
                     files.Add(targets);
+                }
+                string packagesProps = Path.Combine(current, "Directory.Packages.props");
+                if (File.Exists(packagesProps))
+                {
+                    files.Add(packagesProps);
                 }
 
                 string? parent = Path.GetDirectoryName(current);

@@ -703,6 +703,7 @@ public class Contract : SmartContract
                 """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../*/*.cs" /></ItemGroup></Project>""",
                 """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="../Shared/*.txt" /></ItemGroup></Project>""",
                 """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DirectoryBuildPropsPath>Custom.props</DirectoryBuildPropsPath></PropertyGroup></Project>""",
+                """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DirectoryPackagesPropsPath>Custom.props</DirectoryPackagesPropsPath></PropertyGroup></Project>""",
                 """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="Exists('enable.txt')">ENABLED</DefineConstants></PropertyGroup></Project>""",
                 """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="Exists ('enable.txt')">ENABLED</DefineConstants></PropertyGroup></Project>""",
                 """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><DefineConstants Condition="$([System.IO.File]::Exists('enable.txt'))">ENABLED</DefineConstants></PropertyGroup></Project>""",
@@ -752,6 +753,9 @@ public class Contract : SmartContract
             Assert.IsTrue(trackedFiles.Any(f => string.Equals(f.Path, propsFile, StringComparison.OrdinalIgnoreCase) && f.Exists && f.ContentHash is not null));
             Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "Configuration", StringComparison.OrdinalIgnoreCase)));
             Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "DefineConstants", StringComparison.OrdinalIgnoreCase)));
+            Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "ImportDirectoryPackagesProps", StringComparison.OrdinalIgnoreCase)));
+            Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "DirectoryPackagesPropsPath", StringComparison.OrdinalIgnoreCase)));
+            Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "ManagePackageVersionsCentrally", StringComparison.OrdinalIgnoreCase)));
         }
         finally
         {
@@ -1165,6 +1169,165 @@ public class Contract : SmartContract
             Environment.SetEnvironmentVariable("NeoBuildVariant", originalVariant);
             Environment.SetEnvironmentVariable("DefineConstants", originalDefineConstants);
             Environment.SetEnvironmentVariable("DirectoryBuildPropsPath", originalDirectoryBuildPropsPath);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenDirectoryPackagesPropsChanges()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var nestedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Nested")).FullName;
+        var libDir = Directory.CreateDirectory(Path.Combine(nestedDir, "Lib")).FullName;
+        var freshDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
+        string? originalVariant = Environment.GetEnvironmentVariable("NeoBuildVariant");
+        string? originalDirectoryPackagesPropsPath = Environment.GetEnvironmentVariable("DirectoryPackagesPropsPath");
+        try
+        {
+            Environment.SetEnvironmentVariable("NeoBuildVariant", null);
+            Environment.SetEnvironmentVariable("DirectoryPackagesPropsPath", null);
+
+            var rootPackagesProps = Path.Combine(tempDir, "Directory.Packages.props");
+            var nestedPackagesProps = Path.Combine(nestedDir, "Directory.Packages.props");
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+            var freshProject = Path.Combine(freshDir, "Fresh.csproj");
+
+            static string BuildPackagesProps(string variant) => $$"""
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <NeoBuildVariant>{{variant}}</NeoBuildVariant>
+  </PropertyGroup>
+</Project>
+""";
+
+            File.WriteAllText(rootPackagesProps, BuildPackagesProps("Classic"));
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <DefineConstants Condition="'$(NeoBuildVariant)' == 'Modern'">$(DefineConstants);MODERN</DefineConstants>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, """
+public static class Helper
+{
+#if MODERN
+    public const int Value = 1240;
+#else
+    public const int Value = 1140;
+#endif
+}
+""");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            File.WriteAllText(freshProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+    <ProjectReference Include="{{libProject}}" />
+    <Compile Include="{{contractSource}}" />
+  </ItemGroup>
+</Project>
+""");
+
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+            var options = new CompilationOptions { SkipRestoreIfAssetsPresent = false };
+
+            (byte[] Script, int Value, CompilationEngine.CachedReferencedProject FrameworkCache) CompileAndVerify()
+            {
+                var engine = new CompilationEngine(options);
+                var result = engine.CompileSources(references, contractSource).Single();
+                Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+                Assert.IsTrue(engine.TryGetCachedReferencedProject(frameworkProject, out var frameworkCache));
+                Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+                int value = (int)engine.Compilation!.GetTypeByMetadataName("Helper")!
+                    .GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue!;
+                return (((ReadOnlyMemory<byte>)result.CreateExecutable().Script).ToArray(), value, frameworkCache);
+            }
+
+            byte[] CompileFresh()
+            {
+                var fresh = new CompilationEngine(options).CompileProject(freshProject).Single();
+                Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
+                return ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray();
+            }
+
+            // 1. Initial compilation with Classic in root Directory.Packages.props -> 1140.
+            var (classicScript, classicValue, frameworkCacheBefore) = CompileAndVerify();
+            Assert.AreEqual(1140, classicValue);
+            CollectionAssert.AreEqual(CompileFresh(), classicScript);
+
+            // 2. Editing root Directory.Packages.props (Classic -> Modern) invalidates cache -> 1240.
+            File.WriteAllText(rootPackagesProps, BuildPackagesProps("Modern"));
+            var (modernScript, modernValue, frameworkCacheAfterEdit) = CompileAndVerify();
+            Assert.AreEqual(1240, modernValue);
+            CollectionAssert.AreNotEqual(classicScript, modernScript);
+            CollectionAssert.AreEqual(CompileFresh(), modernScript);
+            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterEdit);
+
+            // 3. Adding a closer Directory.Packages.props in the intermediate directory invalidates cache -> 1140.
+            File.WriteAllText(nestedPackagesProps, BuildPackagesProps("Classic"));
+            var (shadowedScript, shadowedValue, frameworkCacheAfterAdd) = CompileAndVerify();
+            Assert.AreEqual(1140, shadowedValue);
+            CollectionAssert.AreEqual(classicScript, shadowedScript);
+            CollectionAssert.AreEqual(CompileFresh(), shadowedScript);
+            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterAdd);
+
+            // 4. Deleting the closer Directory.Packages.props invalidates cache -> 1240.
+            File.Delete(nestedPackagesProps);
+            var (restoredModernScript, restoredModernValue, frameworkCacheAfterDeleteNested) = CompileAndVerify();
+            Assert.AreEqual(1240, restoredModernValue);
+            CollectionAssert.AreEqual(modernScript, restoredModernScript);
+            CollectionAssert.AreEqual(CompileFresh(), restoredModernScript);
+            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterDeleteNested);
+
+            // 5. Deleting root Directory.Packages.props invalidates cache -> 1140.
+            File.Delete(rootPackagesProps);
+            var (deletedScript, deletedValue, frameworkCacheAfterDeleteRoot) = CompileAndVerify();
+            Assert.AreEqual(1140, deletedValue);
+            CollectionAssert.AreEqual(classicScript, deletedScript);
+            CollectionAssert.AreEqual(CompileFresh(), deletedScript);
+            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterDeleteRoot);
+
+            // 6. Setting DirectoryPackagesPropsPath via environment skips caching.
+            Environment.SetEnvironmentVariable("DirectoryPackagesPropsPath", Path.Combine(tempDir, "Custom.Packages.props"));
+            Assert.IsFalse(CompilationEngine.TryCollectReferencedProjectInputs(
+                libProject,
+                [],
+                out _,
+                out _,
+                out _,
+                out _,
+                out _));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NeoBuildVariant", originalVariant);
+            Environment.SetEnvironmentVariable("DirectoryPackagesPropsPath", originalDirectoryPackagesPropsPath);
             if (Directory.Exists(tempDir))
             {
                 Directory.Delete(tempDir, recursive: true);
