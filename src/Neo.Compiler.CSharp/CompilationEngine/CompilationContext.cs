@@ -47,6 +47,7 @@ namespace Neo.Compiler
         private readonly Dictionary<string, INamedTypeSymbol> _frameworkManifestAttributes = new(StringComparer.Ordinal);
         private readonly System.Collections.Generic.List<INamedTypeSymbol>? _nonDependencies;
         internal CompilationOptions Options => _engine.Options;
+        internal Compilation Compilation => _engine.Compilation!;
         private string? _displayName, _className;
         private readonly System.Collections.Generic.List<Diagnostic> _diagnostics = new();
         private readonly HashSet<string> _supportedStandards = new();

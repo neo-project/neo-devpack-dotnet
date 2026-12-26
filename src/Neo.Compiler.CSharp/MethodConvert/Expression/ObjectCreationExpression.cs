@@ -43,6 +43,8 @@ internal partial class MethodConvert
         IReadOnlyList<ArgumentSyntax> arguments = expression.ArgumentList?.Arguments ?? (IReadOnlyList<ArgumentSyntax>)Array.Empty<ArgumentSyntax>();
         if (type.TypeKind == TypeKind.TypeParameter)
             throw CompilationException.UnsupportedSyntax(expression, "Construction of a generic type parameter is not supported.");
+        type = ResolveTypeParameters(model, type);
+        constructor = ResolveMethodTypeArguments(model, constructor);
         if (TryProcessSystemConstructors(model, constructor, arguments))
             return;
         var bigIntegerType = model.Compilation.GetTypeByMetadataName("System.Numerics.BigInteger");

@@ -44,7 +44,7 @@ internal partial class MethodConvert
         if (_context.Options.NoInline)
             return false;
 
-        IMethodSymbol inlineSymbol = symbol.ReducedFrom ?? symbol;
+        IMethodSymbol inlineSymbol = ResolveMethodTypeArguments(model, symbol.ReducedFrom ?? symbol);
         // Inlining skips the standalone method conversion that emits modifier Enter/Exit hooks.
         if (inlineSymbol.GetAttributesWithInherited().Any(attribute => attribute.AttributeClass?.IsSubclassOf(nameof(ModifierAttribute)) == true))
             return false;
@@ -159,7 +159,7 @@ internal partial class MethodConvert
         ExpressionSyntax? instanceExpression,
         IReadOnlyList<SyntaxNode>? arguments)
     {
-        if (SymbolEqualityComparer.Default.Equals(symbol, inlineSymbol))
+        if (symbol.ReducedFrom is null)
             return arguments;
 
         if (instanceExpression is null || arguments is null)
@@ -384,6 +384,7 @@ internal partial class MethodConvert
 
     private void CreateObject(SemanticModel model, ITypeSymbol type)
     {
+        type = ResolveTypeParameters(model, type);
         if (!_typesBeingCreated.Add(type))
             throw new CompilationException(type, DiagnosticId.SyntaxNotSupported,
                 $"Recursive instance field initializers for '{type}' are not supported.");

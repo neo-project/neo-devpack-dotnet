@@ -65,7 +65,7 @@ internal partial class MethodConvert
                         return;
                     }
 
-                    byte index = _context.AddStaticField(field);
+                    byte index = AddStaticField(field, model.Compilation);
                     AccessSlot(OpCode.LDSFLD, index);
                 }
                 else
@@ -100,7 +100,7 @@ internal partial class MethodConvert
 
         if (fieldSymbol.IsStatic)
         {
-            byte index = _context.AddStaticField(fieldSymbol);
+            byte index = AddStaticField(fieldSymbol, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             return;
         }

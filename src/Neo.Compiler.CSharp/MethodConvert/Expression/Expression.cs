@@ -20,6 +20,7 @@ using Neo.SmartContract.Native;
 using Neo.VM;
 using Neo.VM.Types;
 using Neo.Wallets;
+using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 
@@ -86,7 +87,7 @@ internal partial class MethodConvert
             var valueType = GetNonNullableValueType(parameterType);
             if (valueType.IsStructArray())
                 EmitLiftedUnaryOperation(parameterType, () => CopyStructValue(valueType));
-            EmitCall(_context.ConvertMethod(model, method));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, method)));
         }
 
         var sourceType = model.GetTypeInfo(syntax).Type;
@@ -357,16 +358,133 @@ internal partial class MethodConvert
             : resolved.Name);
     }
 
+    internal const int MaxGenericTypeDepth = 8;
+
+    private static int GetGenericTypeDepth(ITypeSymbol type) => type switch
+    {
+        IArrayTypeSymbol array => 1 + GetGenericTypeDepth(array.ElementType),
+        INamedTypeSymbol named =>
+            Math.Max(
+                named.ContainingType is { } containing ? GetGenericTypeDepth(containing) : 0,
+                named.IsGenericType && named.TypeArguments.Length > 0
+                    ? 1 + named.TypeArguments.Max(GetGenericTypeDepth)
+                    : 0),
+        _ => 0
+    };
+
+    private static int GetGenericDepth(IMethodSymbol method)
+    {
+        int depth = GetGenericTypeDepth(method.ContainingType);
+        if (method.IsGenericMethod && method.TypeArguments.Length > 0)
+            depth = Math.Max(depth, 1 + method.TypeArguments.Max(GetGenericTypeDepth));
+        return depth;
+    }
+
+    private static bool ContainsTypeParameters(ITypeSymbol type) => type switch
+    {
+        ITypeParameterSymbol => true,
+        IArrayTypeSymbol array => ContainsTypeParameters(array.ElementType),
+        INamedTypeSymbol { IsGenericType: true } named =>
+            (named.ContainingType is { } containing && ContainsTypeParameters(containing)) ||
+            named.TypeArguments.Any(ContainsTypeParameters),
+        _ => false
+    };
+
     /// <summary>
     /// Replaces the type parameters in <paramref name="type"/> with the type arguments of the method
     /// being converted, or of the constructed type whose field initializer is being emitted.
     /// </summary>
     private ITypeSymbol ResolveTypeParameters(SemanticModel model, ITypeSymbol type)
+        => ResolveTypeParameters(type, model.Compilation);
+
+    private ITypeSymbol ResolveTypeParameters(ITypeSymbol type, Compilation? compilation = null)
+        => ResolveTypeParameters(type, compilation, null);
+
+    private ITypeSymbol ResolveTypeParameters(
+        ITypeSymbol type,
+        Compilation? compilation,
+        HashSet<ITypeParameterSymbol>? expanding)
     {
         if (type is ITypeParameterSymbol parameter)
         {
-            for (ISymbol? scope = _fieldInitializerContext ?? (_inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol);
-                 scope is not null; scope = scope.ContainingSymbol)
+            ITypeParameterSymbol key = parameter.OriginalDefinition;
+            if (expanding is not null && expanding.Contains(key))
+                return parameter;
+
+            ITypeSymbol? resolved = null;
+            if (!TryResolveTypeParameterFromScope(_fieldInitializerContext, parameter, out resolved))
+            {
+                foreach (IMethodSymbol inlineSymbol in _inlineMethodSymbols)
+                {
+                    if (TryResolveTypeParameterFromScope(inlineSymbol, parameter, out resolved))
+                        break;
+                }
+
+                if (resolved is null)
+                    TryResolveTypeParameterFromScope(_typeOfContext ?? Symbol, parameter, out resolved);
+            }
+
+            if (resolved is null)
+                return parameter;
+
+            expanding ??= new HashSet<ITypeParameterSymbol>(SymbolEqualityComparer.Default);
+            expanding.Add(key);
+            try
+            {
+                return ResolveTypeParameters(resolved, compilation, expanding);
+            }
+            finally
+            {
+                expanding.Remove(key);
+            }
+        }
+
+        if (type is IArrayTypeSymbol array)
+        {
+            ITypeSymbol elementType = ResolveTypeParameters(array.ElementType, compilation, expanding);
+            if (!SymbolEqualityComparer.Default.Equals(elementType, array.ElementType))
+                return (compilation ?? _context.Compilation).CreateArrayTypeSymbol(elementType, array.Rank);
+            return array;
+        }
+
+        if (type is INamedTypeSymbol named && !named.IsUnboundGenericType)
+        {
+            INamedTypeSymbol? template = null;
+            if (named.ContainingType is { } containingType)
+            {
+                ITypeSymbol substitutedContaining = ResolveTypeParameters(containingType, compilation, expanding);
+                if (substitutedContaining is INamedTypeSymbol namedContaining &&
+                    !SymbolEqualityComparer.Default.Equals(namedContaining, containingType))
+                {
+                    template = namedContaining.GetTypeMembers(named.Name, named.Arity)
+                        .FirstOrDefault(t => SymbolEqualityComparer.Default.Equals(t.OriginalDefinition, named.OriginalDefinition));
+                }
+            }
+
+            if (named.IsGenericType && named.TypeArguments.Length > 0)
+            {
+                bool changed = template is not null;
+                ITypeSymbol[] arguments = new ITypeSymbol[named.TypeArguments.Length];
+                for (int i = 0; i < named.TypeArguments.Length; i++)
+                {
+                    ITypeSymbol arg = named.TypeArguments[i];
+                    ITypeSymbol substituted = ResolveTypeParameters(arg, compilation, expanding);
+                    arguments[i] = substituted;
+                    if (!SymbolEqualityComparer.Default.Equals(substituted, arg))
+                        changed = true;
+                }
+                if (changed)
+                    return (template ?? named.OriginalDefinition).Construct(arguments);
+            }
+
+            return template ?? named;
+        }
+
+        return type;
+
+        static bool TryResolveTypeParameterFromScope(ISymbol? startScope, ITypeParameterSymbol parameter, out ITypeSymbol? resolved)
+        {
+            for (ISymbol? scope = startScope; scope is not null; scope = scope.ContainingSymbol)
             {
                 if (scope is IMethodSymbol method)
                 {
@@ -374,7 +492,10 @@ internal partial class MethodConvert
                     {
                         if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, method.TypeParameters[i].OriginalDefinition) &&
                             !SymbolEqualityComparer.Default.Equals(parameter, method.TypeArguments[i]))
-                            return ResolveTypeParameters(model, method.TypeArguments[i]);
+                        {
+                            resolved = method.TypeArguments[i];
+                            return true;
+                        }
                     }
                 }
 
@@ -384,35 +505,80 @@ internal partial class MethodConvert
                     {
                         if (SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, containingType.TypeParameters[i].OriginalDefinition) &&
                             !SymbolEqualityComparer.Default.Equals(parameter, containingType.TypeArguments[i]))
-                            return ResolveTypeParameters(model, containingType.TypeArguments[i]);
+                        {
+                            resolved = containingType.TypeArguments[i];
+                            return true;
+                        }
                     }
                 }
             }
 
-            return parameter;
+            resolved = null;
+            return false;
         }
-
-        if (type is IArrayTypeSymbol array)
-            return model.Compilation.CreateArrayTypeSymbol(ResolveTypeParameters(model, array.ElementType), array.Rank);
-
-        if (type is INamedTypeSymbol named && named.IsGenericType)
-        {
-            ITypeSymbol[] arguments = named.TypeArguments.Select(t => ResolveTypeParameters(model, t)).ToArray();
-            return named.OriginalDefinition.Construct(arguments);
-        }
-
-        return type;
     }
+
+    private IFieldSymbol ResolveFieldSymbol(IFieldSymbol field, Compilation? compilation = null)
+    {
+        if (ResolveTypeParameters(field.ContainingType, compilation) is not INamedTypeSymbol containingType ||
+            SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType) ||
+            GetGenericTypeDepth(containingType) > MaxGenericTypeDepth)
+            return field;
+
+        return containingType.GetMembers(field.Name)
+            .OfType<IFieldSymbol>()
+            .FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, field.OriginalDefinition))
+            ?? field;
+    }
+
+    private byte AddStaticField(IFieldSymbol field, Compilation? compilation = null)
+        => _context.AddStaticField(ResolveFieldSymbol(field, compilation));
 
     private IMethodSymbol ResolveMethodTypeArguments(SemanticModel model, IMethodSymbol method)
     {
-        if (!method.IsGenericMethod) return method;
+        IMethodSymbol target = method;
+        bool containingChanged = false;
+        if (method.ReducedFrom is null &&
+            method.MethodKind is not (MethodKind.LocalFunction or MethodKind.AnonymousFunction) &&
+            method.ContainingType is not null)
+        {
+            if (ResolveTypeParameters(model, method.ContainingType) is INamedTypeSymbol containingType &&
+                !SymbolEqualityComparer.Default.Equals(containingType, method.ContainingType) &&
+                GetGenericTypeDepth(containingType) <= MaxGenericTypeDepth)
+            {
+                IMethodSymbol? rebound = (method.MethodKind == MethodKind.Constructor
+                        ? containingType.Constructors
+                        : containingType.GetMembers(method.Name).OfType<IMethodSymbol>())
+                    .FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition));
+                if (rebound is not null)
+                {
+                    target = rebound;
+                    containingChanged = true;
+                }
+            }
+        }
 
-        ITypeSymbol[] arguments = method.TypeArguments.Select(t => ResolveTypeParameters(model, t)).ToArray();
-        for (int i = 0; i < arguments.Length; i++)
-            if (!SymbolEqualityComparer.Default.Equals(arguments[i], method.TypeArguments[i]))
-                return method.ConstructedFrom.Construct(arguments);
-        return method;
+        if (method.IsGenericMethod && method.TypeArguments.Length > 0 && target.IsGenericMethod &&
+            target.TypeParameters.Length == method.TypeArguments.Length)
+        {
+            bool argsChanged = containingChanged;
+            ITypeSymbol[] arguments = new ITypeSymbol[method.TypeArguments.Length];
+            for (int i = 0; i < method.TypeArguments.Length; i++)
+            {
+                ITypeSymbol arg = method.TypeArguments[i];
+                ITypeSymbol substituted = ResolveTypeParameters(model, arg);
+                arguments[i] = substituted;
+                if (!SymbolEqualityComparer.Default.Equals(substituted, arg))
+                    argsChanged = true;
+            }
+            if (argsChanged)
+            {
+                IMethodSymbol constructed = target.ConstructedFrom.Construct(arguments);
+                return GetGenericDepth(constructed) <= MaxGenericTypeDepth ? constructed : method;
+            }
+        }
+
+        return containingChanged ? target : method;
     }
 
     private static ITypeSymbol? GetTypeSymbol(SyntaxNode? syntaxNode, SemanticModel model)

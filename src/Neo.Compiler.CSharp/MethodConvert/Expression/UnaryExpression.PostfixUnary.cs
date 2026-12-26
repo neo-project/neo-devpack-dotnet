@@ -165,7 +165,7 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            byte index = _context.AddStaticField(symbol);
+            byte index = AddStaticField(symbol, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
@@ -243,7 +243,7 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            byte index = _context.AddStaticField(symbol);
+            byte index = AddStaticField(symbol, model.Compilation);
             AccessSlot(OpCode.LDSFLD, index);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
