@@ -360,6 +360,7 @@ internal partial class MethodConvert
                 // Conditional access has already evaluated the receiver below the arguments.
                 HandleInstanceOnStack(symbol, true, CallingConvention.Cdecl);
             Instruction callInstruction = CallA();
+            callInstruction.IndirectCallSignature = new IR.IrCallSignature(symbol.Parameters.Length, !symbol.ReturnsVoid);
             _delegateCallSignatures[callInstruction] = (symbol.Parameters.Length, !symbol.ReturnsVoid);
             if (savedByRefParameters.Count > 0)
             {

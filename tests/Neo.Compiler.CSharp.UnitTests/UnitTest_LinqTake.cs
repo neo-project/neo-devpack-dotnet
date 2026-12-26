@@ -49,12 +49,14 @@ public class UnitTest_LinqTake
         """;
 
     [TestMethod]
-    [DataRow(CompilationOptions.OptimizationType.None)]
-    [DataRow(CompilationOptions.OptimizationType.All)]
-    public void TakePreservesResultsAndReducesGas(CompilationOptions.OptimizationType optimization)
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void TakePreservesResultsAndReducesGas(CompilationOptions.OptimizationType optimization, bool useNeoIr)
     {
-        var baselineContext = Compile(true, optimization);
-        var optimizedContext = Compile(false, optimization);
+        var baselineContext = Compile(true, optimization, useNeoIr);
+        var optimizedContext = Compile(false, optimization, useNeoIr);
         var baselineEngine = new TestEngine(true);
         var optimizedEngine = new TestEngine(true);
         var baseline = baselineEngine.Deploy<TakeContract>(baselineContext.CreateExecutable(), baselineContext.CreateManifest());
@@ -63,13 +65,26 @@ public class UnitTest_LinqTake
         var baselineOpCodes = GetTakeOpCodes(baselineContext);
         var optimizedOpCodes = GetTakeOpCodes(optimizedContext);
         Assert.IsFalse(baselineOpCodes.SequenceEqual(optimizedOpCodes), "The compiler must not erase the source-level difference.");
+        CollectionAssert.Contains(baselineOpCodes, OpCode.PICKITEM);
+        CollectionAssert.Contains(optimizedOpCodes, OpCode.LE);
         Assert.IsTrue(System.Array.IndexOf(baselineOpCodes, OpCode.LE) > System.Array.IndexOf(baselineOpCodes, OpCode.PICKITEM));
         Assert.IsTrue(System.Array.IndexOf(optimizedOpCodes, OpCode.LE) < System.Array.IndexOf(optimizedOpCodes, OpCode.SIZE));
         Assert.IsTrue(optimizedOpCodes.Contains(OpCode.JMPIF) || optimizedOpCodes.Contains(OpCode.JMPIFNOT));
-        Console.WriteLine($"Optimization={optimization}");
+        Console.WriteLine($"Optimization={optimization}, NeoIR={useNeoIr}");
         Console.WriteLine($"Original Take ({baselineOpCodes.Length} instructions): {string.Join(' ', baselineOpCodes)}");
         Console.WriteLine($"Optimized Take ({optimizedOpCodes.Length} instructions): {string.Join(' ', optimizedOpCodes)}");
         Console.WriteLine($"NEF script bytes: {baselineContext.CreateExecutable().Script.Length} -> {optimizedContext.CreateExecutable().Script.Length}");
+
+        // Compare both implementations within the same pipeline. With All, NeoIR
+        // inlines the baseline Take, which also changes the empty-loop overhead.
+        (long[] Original, long[] Optimized, long EmptyOverhead) expectedGas = (optimization, useNeoIr) switch
+        {
+            (CompilationOptions.OptimizationType.None, false) => ([273106, 274294, 275481], [272294, 273654, 274760], 215),
+            (CompilationOptions.OptimizationType.All, false) => ([272926, 274024, 275121], [272174, 273444, 274460], 185),
+            (CompilationOptions.OptimizationType.None, true) => ([272668, 273683, 274697], [271914, 273093, 274017], 183),
+            (CompilationOptions.OptimizationType.All, true) => ([272521, 273536, 274551], [271914, 273093, 274017], 330),
+            _ => throw new ArgumentOutOfRangeException(nameof(optimization)),
+        };
 
         var values = new object[] { 7, -1, 7, 0, -100, 5 };
         BigInteger[] counts = [-(BigInteger.One << 200), -1, 0, 1, 2, 5, 6, 10, BigInteger.One << 200];
@@ -95,18 +110,13 @@ public class UnitTest_LinqTake
                 if (source.Length > 2 && count >= 0 && count <= 2)
                 {
                     Assert.IsTrue(optimizedGas < originalGas, $"Take({count}) must improve GAS with {optimization} optimization.");
-                    long[] originalExpected = optimization == CompilationOptions.OptimizationType.All
-                        ? [272926, 274024, 275121] : [273106, 274294, 275481];
-                    long[] optimizedExpected = optimization == CompilationOptions.OptimizationType.All
-                        ? [272174, 273444, 274460] : [272294, 273654, 274760];
-                    Assert.AreEqual(originalExpected[(int)count], originalGas);
-                    Assert.AreEqual(optimizedExpected[(int)count], optimizedGas);
+                    Assert.AreEqual(expectedGas.Original[(int)count], originalGas);
+                    Assert.AreEqual(expectedGas.Optimized[(int)count], optimizedGas);
                 }
                 else if (source.Length == 0 && count > 0)
                 {
                     // The early count guard adds a bounded cost when the loop would be empty.
-                    long expectedOverhead = optimization == CompilationOptions.OptimizationType.All ? 185 : 215;
-                    Assert.AreEqual(expectedOverhead, optimizedGas - originalGas);
+                    Assert.AreEqual(expectedGas.EmptyOverhead, optimizedGas - originalGas);
                 }
                 else
                 {
@@ -124,7 +134,7 @@ public class UnitTest_LinqTake
         }
     }
 
-    private static CompilationContext Compile(bool baseline, CompilationOptions.OptimizationType optimization)
+    private static CompilationContext Compile(bool baseline, CompilationOptions.OptimizationType optimization, bool useNeoIr)
     {
         var context = TestHelper.CompileSingleContract($$"""
             using Neo.SmartContract.Framework;
@@ -145,6 +155,7 @@ public class UnitTest_LinqTake
             """, new CompilationOptions
         {
             Optimize = optimization,
+            UseNeoIr = useNeoIr,
             Debug = CompilationOptions.DebugType.Extended,
             CompilerVersion = "TestingEngine"
         });
@@ -155,8 +166,14 @@ public class UnitTest_LinqTake
     private static OpCode[] GetTakeOpCodes(CompilationContext context)
     {
         var methods = (JArray)context.CreateDebugInformation()["methods"]!;
-        var method = methods.OfType<JObject>().Single(m =>
+        var method = methods.OfType<JObject>().SingleOrDefault(m =>
             m["id"]!.GetString().Contains("Extensions.Take", StringComparison.Ordinal));
+        if (method is null)
+        {
+            Assert.IsTrue(context.LastIrOptimizationReport is { CallsInlined: > 0 });
+            method = methods.OfType<JObject>().Single(m =>
+                m["id"]!.GetString().StartsWith("Contract.Take(", StringComparison.Ordinal));
+        }
         var range = method["range"]!.GetString().Split('-');
         int start = int.Parse(range[0]);
         int end = int.Parse(range[1]);

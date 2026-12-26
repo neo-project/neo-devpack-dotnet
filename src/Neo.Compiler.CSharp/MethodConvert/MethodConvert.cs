@@ -194,6 +194,7 @@ namespace Neo.Compiler
         internal IReadOnlyDictionary<Instruction, (INamedTypeSymbol ReceiverType, int SlotIndex, IMethodSymbol TargetSymbol)> VirtualCallInstructions => _virtualCallInstructions;
 
         public IReadOnlyList<(ILocalSymbol Symbol, byte SlotIndex)> Variables => _variableSymbols;
+        internal JumpTarget StartTarget => _startTarget;
         public bool IsEmpty => _instructions.Count == 0
             || _instructions is [{ OpCode: OpCode.RET }]
             || _instructions is [{ OpCode: OpCode.INITSLOT }, { OpCode: OpCode.RET }];
@@ -202,6 +203,86 @@ namespace Neo.Compiler
         /// captured local variable/parameter symbols when converting current method
         /// </summary>
         public HashSet<ISymbol> CapturedLocalSymbols { get; } = new(SymbolEqualityComparer.Default);
+
+        internal void ApplyLoweredIr(
+            List<Instruction> loweredInstructions,
+            IReadOnlyList<IR.IrSlotDescriptor> updatedLocals,
+            IReadOnlyDictionary<byte, byte>? localSlotRemap = null)
+        {
+            _instructions.Clear();
+            _instructions.AddRange(loweredInstructions);
+            _startTarget.Instruction = _instructions[0];
+
+            if (_variableSymbols.Count > 0)
+            {
+                List<(ILocalSymbol Symbol, byte SlotIndex)> remapped = new(updatedLocals.Count);
+                if (localSlotRemap is not null)
+                {
+                    foreach (var (localSym, oldSlot) in _variableSymbols)
+                    {
+                        if (localSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                            remapped.Add((localSym, newSlot));
+                    }
+                }
+                else
+                {
+                    bool[] usedDescriptors = new bool[updatedLocals.Count];
+                    foreach (var (localSym, oldSlot) in _variableSymbols)
+                    {
+                        ContractParameterType paramType = localSym.Type.GetContractParameterType();
+                        int matchedIndex = -1;
+                        for (int i = 0; i < updatedLocals.Count; i++)
+                        {
+                            if (!usedDescriptors[i] &&
+                                updatedLocals[i].Index == oldSlot &&
+                                updatedLocals[i].Name == localSym.Name &&
+                                updatedLocals[i].ParameterType == paramType)
+                            {
+                                matchedIndex = i;
+                                break;
+                            }
+                        }
+
+                        if (matchedIndex < 0)
+                        {
+                            for (int i = 0; i < updatedLocals.Count; i++)
+                            {
+                                if (!usedDescriptors[i] &&
+                                    updatedLocals[i].Name == localSym.Name &&
+                                    updatedLocals[i].ParameterType == paramType)
+                                {
+                                    matchedIndex = i;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (matchedIndex >= 0)
+                        {
+                            usedDescriptors[matchedIndex] = true;
+                            remapped.Add((localSym, updatedLocals[matchedIndex].Index));
+                        }
+                    }
+                }
+                _variableSymbols.Clear();
+                _variableSymbols.AddRange(remapped);
+            }
+        }
+
+        internal void RebuildCallees(IReadOnlyDictionary<Instruction, MethodConvert> methodsByStartInstruction)
+        {
+            _callees.Clear();
+            foreach (Instruction instruction in _instructions)
+            {
+                if (instruction.OpCode is OpCode.CALL or OpCode.CALL_L or OpCode.JMP or OpCode.JMP_L or OpCode.PUSHA &&
+                    instruction.Target?.Instruction is { } targetIns &&
+                    methodsByStartInstruction.TryGetValue(targetIns, out MethodConvert? targetMethod) &&
+                    !ReferenceEquals(targetMethod, this))
+                {
+                    _callees.Add(targetMethod);
+                }
+            }
+        }
 
         #endregion
 
@@ -415,7 +496,8 @@ namespace Neo.Compiler
                     {
                         OpCode = instruction.OpCode,
                         Operand = instruction.Operand,
-                        Location = instruction.Location
+                        Location = instruction.Location,
+                        IndirectCallSignature = instruction.IndirectCallSignature
                     };
 
                 if (suppressedInstructions is null || !suppressedInstructions.Contains(instruction))
