@@ -720,6 +720,7 @@ public class Contract : SmartContract
                     out _,
                     out _,
                     out _,
+                    out _,
                     out _);
                 Assert.IsFalse(cacheable, $"Expected uncacheable for: {xml}");
             }
@@ -746,8 +747,11 @@ public class Contract : SmartContract
                 out var trackedFiles,
                 out _,
                 out _,
-                out _));
+                out _,
+                out var environmentVariables));
             Assert.IsTrue(trackedFiles.Any(f => string.Equals(f.Path, propsFile, StringComparison.OrdinalIgnoreCase) && f.Exists && f.ContentHash is not null));
+            Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "Configuration", StringComparison.OrdinalIgnoreCase)));
+            Assert.IsTrue(environmentVariables.Any(e => string.Equals(e.Name, "DefineConstants", StringComparison.OrdinalIgnoreCase)));
         }
         finally
         {
@@ -1029,6 +1033,146 @@ public static class Helper
     }
 
     [TestMethod]
+    [DoNotParallelize]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenEnvironmentPropertyChanges()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var freshDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
+        string? originalVariant = Environment.GetEnvironmentVariable("NeoBuildVariant");
+        string? originalDefineConstants = Environment.GetEnvironmentVariable("DefineConstants");
+        string? originalDirectoryBuildPropsPath = Environment.GetEnvironmentVariable("DirectoryBuildPropsPath");
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "Helper.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+            var freshProject = Path.Combine(freshDir, "Fresh.csproj");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <DefineConstants Condition="'$(NeoBuildVariant)' == 'Modern'">$(DefineConstants);MODERN</DefineConstants>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, """
+public static class Helper
+{
+#if MODERN
+    public const int Value = 2;
+#elif EXTRA_ENV
+    public const int Value = 3;
+#else
+    public const int Value = 1;
+#endif
+}
+""");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => Helper.Value;
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            File.WriteAllText(freshProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+    <ProjectReference Include="{{libProject}}" />
+    <Compile Include="{{contractSource}}" />
+  </ItemGroup>
+</Project>
+""");
+
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+            var options = new CompilationOptions { SkipRestoreIfAssetsPresent = false };
+
+            byte[] CompileWithNewEngine()
+            {
+                var engine = new CompilationEngine(options);
+                var result = engine.CompileSources(references, contractSource).Single();
+                Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
+                Assert.IsTrue(engine.TryGetCachedReferencedProject(frameworkProject, out _));
+                Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
+                return ((ReadOnlyMemory<byte>)result.CreateExecutable().Script).ToArray();
+            }
+
+            byte[] CompileFreshProject()
+            {
+                var fresh = new CompilationEngine(options).CompileProject(freshProject).Single();
+                Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
+                return ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray();
+            }
+
+            Environment.SetEnvironmentVariable("DefineConstants", null);
+            Environment.SetEnvironmentVariable("NeoBuildVariant", "Classic");
+            byte[] classicScript = CompileWithNewEngine();
+
+            // Switching to Modern must invalidate the cached leaf project and match a fresh build.
+            Environment.SetEnvironmentVariable("NeoBuildVariant", "Modern");
+            byte[] modernScript = CompileWithNewEngine();
+            byte[] freshModernScript = CompileFreshProject();
+            CollectionAssert.AreNotEqual(classicScript, modernScript);
+            CollectionAssert.AreEqual(freshModernScript, modernScript);
+
+            // Re-compiling with the same environment keeps the cache entry warm and produces identical output.
+            var checkEngine = new CompilationEngine(options);
+            Assert.IsTrue(checkEngine.TryGetCachedReferencedProject(libProject, out var modernCached));
+            byte[] modernCachedScript = CompileWithNewEngine();
+            CollectionAssert.AreEqual(modernScript, modernCachedScript);
+            Assert.IsTrue(checkEngine.TryGetCachedReferencedProject(libProject, out var modernCachedAfter));
+            Assert.AreSame(modernCached, modernCachedAfter);
+
+            // Unsetting NeoBuildVariant must invalidate the cached entry and revert to Classic output.
+            Environment.SetEnvironmentVariable("NeoBuildVariant", null);
+            byte[] unsetScript = CompileWithNewEngine();
+            CollectionAssert.AreEqual(classicScript, unsetScript);
+
+            // Changing an implicit MSBuild environment property (DefineConstants) also invalidates the cache.
+            Environment.SetEnvironmentVariable("DefineConstants", "EXTRA_ENV");
+            byte[] extraScript = CompileWithNewEngine();
+            byte[] freshExtraScript = CompileFreshProject();
+            CollectionAssert.AreNotEqual(classicScript, extraScript);
+            CollectionAssert.AreNotEqual(modernScript, extraScript);
+            CollectionAssert.AreEqual(freshExtraScript, extraScript);
+
+            // Setting an uncacheable import override via environment skips caching.
+            Environment.SetEnvironmentVariable("DirectoryBuildPropsPath", Path.Combine(tempDir, "Custom.props"));
+            Assert.IsFalse(CompilationEngine.TryCollectReferencedProjectInputs(
+                libProject,
+                [],
+                out _,
+                out _,
+                out _,
+                out _,
+                out _));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NeoBuildVariant", originalVariant);
+            Environment.SetEnvironmentVariable("DefineConstants", originalDefineConstants);
+            Environment.SetEnvironmentVariable("DirectoryBuildPropsPath", originalDirectoryBuildPropsPath);
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
     public void BoundedReferencedProjectCache_EvictsDeletedProjectsAndEnforcesCapacity()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -1052,7 +1196,8 @@ public static class Helper
                     out var trackedFiles,
                     out var buildFiles,
                     out var dirSources,
-                    out var watchedDirs));
+                    out var watchedDirs,
+                    out var environmentVariables));
                 var entry = new CompilationEngine.CachedReferencedProject(
                     csproj,
                     name,
@@ -1064,6 +1209,7 @@ public static class Helper
                     buildFiles,
                     dirSources,
                     watchedDirs,
+                    environmentVariables,
                     restoreVerified);
                 return ($"{csproj}\00\0False", csproj, entry);
             }

@@ -18,6 +18,7 @@ using Microsoft.CodeAnalysis.Diagnostics;
 using Neo.Json;
 using Neo.SmartContract.Analyzer;
 using System;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
@@ -88,6 +89,30 @@ namespace Neo.Compiler
             "MSBuildProjectExtensionsPath",
             "BaseIntermediateOutputPath",
         };
+        private static readonly string[] ImplicitMsBuildEnvironmentProperties =
+        [
+            "Configuration",
+            "TargetFramework",
+            "TargetFrameworks",
+            "DefineConstants",
+            "Nullable",
+            "LangVersion",
+            "EnableDefaultItems",
+            "EnableDefaultCompileItems",
+            "DefaultItemExcludes",
+            "DefaultExcludesInProjectFolder",
+            "ImportDirectoryBuildProps",
+            "ImportDirectoryBuildTargets",
+            "DirectoryBuildPropsPath",
+            "DirectoryBuildTargetsPath",
+            "CustomBeforeMicrosoftCommonProps",
+            "CustomAfterMicrosoftCommonProps",
+            "CustomBeforeMicrosoftCommonTargets",
+            "CustomAfterMicrosoftCommonTargets",
+            "MSBuildProjectExtensionsPath",
+            "BaseIntermediateOutputPath",
+            "IntermediateOutputPath",
+        ];
 
         internal ImmutableArray<Diagnostic> GetSemanticDiagnostics(SyntaxTree tree)
         {
@@ -1033,7 +1058,8 @@ namespace Neo.Compiler
                 out var trackedFiles,
                 out var directoryBuildFiles,
                 out var projectDirectorySources,
-                out var watchedSourceDirectories))
+                out var watchedSourceDirectories,
+                out var environmentVariables))
             {
                 return false;
             }
@@ -1049,6 +1075,7 @@ namespace Neo.Compiler
                 directoryBuildFiles,
                 projectDirectorySources,
                 watchedSourceDirectories,
+                environmentVariables,
                 restoreVerified);
 
             ReferencedProjectCache.Set(CreateReferencedProjectCacheKey(fullProjectPath), entry);
@@ -1066,12 +1093,25 @@ namespace Neo.Compiler
             out FileFingerprint[] trackedFiles,
             out string[] directoryBuildFiles,
             out FileFingerprint[] projectDirectorySources,
-            out WatchedSourceDirectory[] watchedSourceDirectories)
+            out WatchedSourceDirectory[] watchedSourceDirectories,
+            out EnvironmentVariableSnapshot[] environmentVariables)
         {
             trackedFiles = [];
             directoryBuildFiles = [];
             projectDirectorySources = [];
             watchedSourceDirectories = [];
+            environmentVariables = [];
+
+            Dictionary<string, string?> currentEnvironment = ReadEnvironmentVariablesCaseInsensitive();
+            foreach (string uncacheableProperty in UncacheableImportProperties)
+            {
+                if (currentEnvironment.TryGetValue(uncacheableProperty, out string? value) && !string.IsNullOrEmpty(value))
+                {
+                    return false;
+                }
+            }
+
+            HashSet<string> referencedProperties = new(ImplicitMsBuildEnvironmentProperties, StringComparer.OrdinalIgnoreCase);
 
             string folder = Path.GetDirectoryName(csproj)!;
             string projectFileName = Path.GetFileName(csproj);
@@ -1136,6 +1176,26 @@ namespace Neo.Compiler
                 string xmlDir = Path.GetDirectoryName(xmlPath)!;
                 foreach (XElement element in root.DescendantsAndSelf())
                 {
+                    foreach (XAttribute attribute in element.Attributes())
+                    {
+                        if (attribute.Value.Contains("$([", StringComparison.Ordinal))
+                        {
+                            return false;
+                        }
+
+                        CollectReferencedPropertyNames(attribute.Value, referencedProperties);
+                    }
+
+                    foreach (XText textNode in element.Nodes().OfType<XText>())
+                    {
+                        if (textNode.Value.Contains("$([", StringComparison.Ordinal))
+                        {
+                            return false;
+                        }
+
+                        CollectReferencedPropertyNames(textNode.Value, referencedProperties);
+                    }
+
                     string? condition = GetAttributeValueIgnoreCase(element, "Condition");
                     if (!string.IsNullOrWhiteSpace(condition) && IsUncacheableCondition(condition))
                     {
@@ -1187,11 +1247,12 @@ namespace Neo.Compiler
                     {
                         foreach (XElement prop in element.Elements())
                         {
-                            if (UncacheableImportProperties.Contains(prop.Name.LocalName) ||
-                                prop.Value.Contains("$([", StringComparison.Ordinal))
+                            if (UncacheableImportProperties.Contains(prop.Name.LocalName))
                             {
                                 return false;
                             }
+
+                            referencedProperties.Add(prop.Name.LocalName);
                         }
                     }
                 }
@@ -1225,16 +1286,59 @@ namespace Neo.Compiler
                 return false;
             }
 
+            environmentVariables = referencedProperties
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .Select(name => new EnvironmentVariableSnapshot(
+                    name,
+                    currentEnvironment.TryGetValue(name, out string? value) ? value : null))
+                .ToArray();
+
             return true;
         }
 
-        private static bool IsUncacheableCondition(string condition)
+        private static Dictionary<string, string?> ReadEnvironmentVariablesCaseInsensitive()
         {
-            if (condition.Contains("$([", StringComparison.Ordinal))
+            var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
             {
-                return true;
+                values[(string)entry.Key] = (string?)entry.Value;
             }
 
+            return values;
+        }
+
+        private static void CollectReferencedPropertyNames(string text, HashSet<string> propertyNames)
+        {
+            int index = 0;
+            while (index < text.Length)
+            {
+                int start = text.IndexOf("$(", index, StringComparison.Ordinal);
+                if (start < 0)
+                {
+                    break;
+                }
+
+                int nameStart = start + 2;
+                int cursor = nameStart;
+                while (cursor < text.Length && IsMsBuildPropertyNameChar(text[cursor]))
+                {
+                    cursor++;
+                }
+
+                if (cursor > nameStart)
+                {
+                    propertyNames.Add(text[nameStart..cursor]);
+                }
+
+                index = cursor;
+            }
+        }
+
+        private static bool IsMsBuildPropertyNameChar(char c) =>
+            char.IsLetterOrDigit(c) || c == '_' || c == '-';
+
+        private static bool IsUncacheableCondition(string condition)
+        {
             for (int i = 0; i < condition.Length; i++)
             {
                 if (condition[i] != '(')
@@ -1351,6 +1455,16 @@ namespace Neo.Compiler
             if (!Directory.Exists(folder))
             {
                 return false;
+            }
+
+            Dictionary<string, string?> currentEnvironment = ReadEnvironmentVariablesCaseInsensitive();
+            foreach (EnvironmentVariableSnapshot expected in cached.EnvironmentVariables)
+            {
+                currentEnvironment.TryGetValue(expected.Name, out string? actual);
+                if (!string.Equals(actual, expected.Value, StringComparison.Ordinal))
+                {
+                    return false;
+                }
             }
 
             try
@@ -1500,6 +1614,10 @@ namespace Neo.Compiler
             bool Recursive,
             FileFingerprint[] Sources);
 
+        internal readonly record struct EnvironmentVariableSnapshot(
+            string Name,
+            string? Value);
+
         internal sealed record CachedReferencedProject(
             string ProjectPath,
             string AssemblyName,
@@ -1511,6 +1629,7 @@ namespace Neo.Compiler
             string[] DirectoryBuildFiles,
             FileFingerprint[] ProjectDirectorySources,
             WatchedSourceDirectory[] WatchedSourceDirectories,
+            EnvironmentVariableSnapshot[] EnvironmentVariables,
             bool RestoreVerified = true);
 
         internal sealed class BoundedReferencedProjectCache
