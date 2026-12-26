@@ -136,7 +136,9 @@ public readonly record struct IrOptimizationReport(
                     ", {0:+#;-#;0} datoshi",
                     -OpcodeGasSaved)
                 : string.Empty;
-            string details = HasChanges ? $" | {FormatSummary()}" : string.Empty;
+            string details = HasChanges || RolledBackOnVerificationFailure
+                ? $" | {FormatSummary()}"
+                : string.Empty;
             return string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
                 "{0} -> {1} bytes ({2:+#;-#;0} B, {3:+0.0;-0.0;0.0}%){4}{5}{6}{7}",
@@ -149,6 +151,9 @@ public readonly record struct IrOptimizationReport(
                 verifyTag,
                 details);
         }
+
+        if (RolledBackOnVerificationFailure)
+            return $"{FormatSummary()}{verifyTag}";
 
         return HasChanges
             ? $"{FormatSummary()}{verifyTag}"

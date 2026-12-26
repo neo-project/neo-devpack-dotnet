@@ -395,13 +395,31 @@ public partial class UnitTest_NeoIr
         IrFunction brokenUnderflow = MakeSingleBlockFn([new(0, 0, OpCode.NOP), new(1, 2, OpCode.ADD), new(2, 4, OpCode.RET)], returnsVal: true);
         (IrFunction rolledFn, IrOptimizationReport fnRep) = IrOptimizer.OptimizeFunction(brokenUnderflow);
         Assert.IsTrue(fnRep.RolledBackOnVerificationFailure);
+        Assert.IsFalse(fnRep.HasChanges);
         Assert.AreEqual(3, rolledFn.BasicBlocks[0].Instructions.Count);
         StringAssert.Contains(fnRep.FormatSummary(), "rolled back");
+        Assert.AreEqual("rolled back on verification failure", fnRep.FormatMetricsSummary());
+        Assert.AreEqual("rolled back on verification failure, verified (0 NC5002)", fnRep.FormatMetricsSummary(verified: true));
 
         IrModule brokenMod = new("BrokenMod", 0, [brokenUnderflow]);
         (IrModule rolledMod, IrOptimizationReport modRep) = brokenMod.Optimize();
         Assert.IsTrue(modRep.RolledBackOnVerificationFailure);
         Assert.AreEqual(1, rolledMod.Functions.Count);
+        Assert.AreEqual("rolled back on verification failure", modRep.FormatMetricsSummary());
+
+        IrOptimizationReport measuredRolledBack = modRep with
+        {
+            ScriptBytesBefore = 100,
+            ScriptBytesAfter = 100,
+            InstructionsBefore = 12,
+            InstructionsAfter = 12,
+        };
+        Assert.AreEqual(
+            "100 -> 100 bytes (0 B, 0.0%), 12 -> 12 instrs (0) | rolled back on verification failure",
+            measuredRolledBack.FormatMetricsSummary());
+        Assert.AreEqual(
+            "100 -> 100 bytes (0 B, 0.0%), 12 -> 12 instrs (0), verified (0 NC5002) | rolled back on verification failure",
+            measuredRolledBack.FormatMetricsSummary(verified: true));
 
         IrOptimizationReport emptyRep = default;
         Assert.AreEqual("no changes", emptyRep.FormatSummary());
