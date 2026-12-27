@@ -252,6 +252,7 @@ internal partial class MethodConvert
         HashSet<int> escapedDeferredIds = new();
         HashSet<(IMethodSymbol Method, int Ordinal)> escapedParameters = new(MethodParameterKeyComparer.Instance);
         Dictionary<(IMethodSymbol Method, int Ordinal), DelegateValueSet> parameterIncomingValues = new(MethodParameterKeyComparer.Instance);
+        Dictionary<IMethodSymbol, DelegateValueSet> delegateReturns = new(SymbolEqualityComparer.Default);
         DelegateScanState readFieldDelegates = new();
         DelegateScanState vtableDelegates = new();
         DelegateScanState reachableDelegates = new();
@@ -481,6 +482,7 @@ internal partial class MethodConvert
             HashSet<ISymbol> capturedDelegateSymbols = CollectCapturedDelegateSymbols(syntax, semanticModel);
             HashSet<ISymbol> trackedDelegateParameters = new(SymbolEqualityComparer.Default);
             DelegateEnv rootEnv = new();
+            DelegateValueSet? returnValues = null;
             Dictionary<ILabelSymbol, DelegateEnv> labelEnvs = new(SymbolEqualityComparer.Default);
             bool labelEnvsChanged = false;
             Stack<JumpExitTarget> breakTargetStack = new();
@@ -548,6 +550,24 @@ internal partial class MethodConvert
                     WidenReferencedSymbols(syntax, labelEnvs.Values, lastPassEnv);
                     WalkNode(syntax, rootEnv.Clone(), valueConsumed: false);
                 }
+            }
+
+            // Publish only after the complete body has been scanned. Recursive calls
+            // without a completed result keep the conservative type fallback.
+            if (currentMethod is not null && returnValues is not null)
+                delegateReturns[currentMethod] = returnValues;
+
+            void WalkReturnExpression(ExpressionSyntax expression, DelegateEnv env)
+            {
+                DelegateValueSet? value = WalkNode(expression, env, valueConsumed: false);
+                if (currentMethod?.ReturnType is not INamedTypeSymbol { TypeKind: TypeKind.Delegate } returnType)
+                    return;
+
+                returnValues ??= new DelegateValueSet();
+                if (value is not null)
+                    returnValues.UnionWith(value);
+                else if (!UnwrapDelegateReceiver(expression).IsKind(SyntaxKind.NullLiteralExpression))
+                    returnValues.UnknownTypes.Add(returnType);
             }
 
             static DelegateValueSet CreateDeferredValue(int id)
@@ -751,12 +771,13 @@ internal partial class MethodConvert
                             }
 
                             WalkNode(assignment.Left, env, valueConsumed: false);
-                            WalkNode(assignment.Right, env, valueConsumed: false);
+                            var assignedValue = WalkNode(assignment.Right, env, valueConsumed: false);
                             if (assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
                             {
                                 ScanDeconstructionInfo(semanticModel.GetDeconstructionInfo(assignment));
                                 if (assignment.Left is TupleExpressionSyntax or DeclarationExpressionSyntax)
                                     MarkAssignmentTargetsUnknown(assignment.Left, env);
+                                return assignedValue;
                             }
                             return null;
                         }
@@ -814,16 +835,40 @@ internal partial class MethodConvert
 
                             if (invSymbol is IMethodSymbol method)
                             {
+                                DelegateValueSet? receiver = null;
                                 if (invocation.Expression is MemberAccessExpressionSyntax ma)
-                                    WalkNode(ma.Expression, env, valueConsumed: false);
+                                    receiver = WalkNode(ma.Expression, env, valueConsumed: false);
                                 else if (invocation.Expression is not SimpleNameSyntax and not MemberBindingExpressionSyntax)
                                     WalkNode(invocation.Expression, env, valueConsumed: false);
 
                                 IMethodSymbol substitutedMethod = SubstituteMethod(method, typeMap, compilation)!;
-                                WalkCallArguments(invocation.ArgumentList, substitutedMethod, env);
+                                var arguments = WalkCallArguments(invocation.ArgumentList, substitutedMethod, env);
                                 var (receiverType, allowVirtual) = GetReceiverConstraint(invocation, substitutedMethod.ContainingType, substitutedMethod.IsStatic);
                                 ScanMethodAndOverrides(substitutedMethod, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, receiverType, allowVirtual);
-                                return GetExpressionDelegateFallback(invocation, valueConsumed);
+                                if (!IsDelegateType(substitutedMethod.ReturnType) ||
+                                    (allowVirtual && IsVirtualOrInterfaceDispatch(substitutedMethod)) ||
+                                    !delegateReturns.TryGetValue(substitutedMethod, out var targets))
+                                    return GetExpressionDelegateFallback(invocation, valueConsumed);
+
+                                // Bind forwarded parameters to this call, not all calls to the factory.
+                                var result = targets.Clone();
+                                foreach (var parameter in targets.Parameters)
+                                {
+                                    if (!SymbolEqualityComparer.Default.Equals(parameter.Method, substitutedMethod))
+                                        continue;
+
+                                    var argument = parameter.Ordinal == 0 && method.ReducedFrom is not null
+                                        ? receiver
+                                        : arguments?[parameter.Ordinal];
+                                    if (argument is null)
+                                        return GetExpressionDelegateFallback(invocation, valueConsumed);
+
+                                    result.Parameters.Remove(parameter);
+                                    result.UnionWith(argument);
+                                }
+                                if (!valueConsumed)
+                                    EscapeDelegateValue(result);
+                                return result;
                             }
 
                             foreach (SyntaxNode child in invocation.ChildNodes())
@@ -1299,9 +1344,14 @@ internal partial class MethodConvert
                             return null;
                         }
 
+                    case ArrowExpressionClauseSyntax arrow when ReferenceEquals(arrow.Parent, syntax) &&
+                        IsDelegateType(currentMethod?.ReturnType):
+                        WalkReturnExpression(arrow.Expression, env);
+                        return null;
+
                     case ReturnStatementSyntax returnStmt:
                         if (returnStmt.Expression is not null)
-                            WalkNode(returnStmt.Expression, env, valueConsumed: false);
+                            WalkReturnExpression(returnStmt.Expression, env);
                         env.SetUnreachable();
                         return null;
 
@@ -1664,8 +1714,9 @@ internal partial class MethodConvert
                 env.ReplaceWith(exitEnv);
             }
 
-            void WalkCallArguments(ArgumentListSyntax argumentList, IMethodSymbol substitutedCallee, DelegateEnv env)
+            DelegateValueSet?[]? WalkCallArguments(ArgumentListSyntax argumentList, IMethodSymbol substitutedCallee, DelegateEnv env)
             {
+                DelegateValueSet?[]? arguments = null;
                 bool trackable = IsTrackableSourceMethod(substitutedCallee);
                 foreach (ArgumentSyntax arg in argumentList.Arguments)
                 {
@@ -1710,11 +1761,17 @@ internal partial class MethodConvert
                     {
                         DelegateValueSet? argVal = WalkNode(arg.Expression, env, valueConsumed: true);
                         RecordParameterIncomingValue((substitutedCallee, paramOrdinal), argVal);
+                        if (IsDelegateType(substitutedCallee.ReturnType))
+                        {
+                            arguments ??= new DelegateValueSet?[substitutedCallee.Parameters.Length];
+                            arguments[paramOrdinal] = argVal;
+                        }
                         continue;
                     }
 
                     WalkNode(arg.Expression, env, valueConsumed: false);
                 }
+                return arguments;
             }
 
             bool TryGetTrackableDelegateParameterOrdinal(ArgumentSyntax arg, IMethodSymbol substitutedCallee, out int ordinal)

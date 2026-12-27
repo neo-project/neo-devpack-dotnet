@@ -2410,6 +2410,67 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.None)]
     [DataRow(CompilationOptions.OptimizationType.Basic)]
     [DataRow(CompilationOptions.OptimizationType.All)]
+    public void OnlyInvokedFactoryResultsTriggerStaticInitializers(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        foreach (var (unused, invoked, writesFlag) in new[]
+        {
+            ("Dead()", "Live()", false),
+            ("Live()", "Dead()", true),
+            ("Forward(Dead())", "Forward(Live())", false),
+            ("Forward(Live())", "Forward(Dead())", true),
+            ("Dead().Pass()", "Live().Pass()", false),
+            ("Live().Pass()", "Dead().Pass()", true),
+            ("Dead()", "Forward(saved = Live())", false),
+            ("Live()", "Forward(saved = Dead())", true)
+        })
+        {
+            var context = TestHelper.CompileSingleContract($$"""
+                using Neo.SmartContract.Framework;
+                using Neo.SmartContract.Framework.Services;
+                using System;
+
+                public static class Helper
+                {
+                    private static readonly int Boot = Mark();
+                    private static int Mark() { Storage.Put(Storage.CurrentContext, "flag", 99); return 99; }
+                    public static int Ping() => 42;
+                }
+
+                public static class Extensions
+                {
+                    public static Func<int> Pass(this Func<int> f) => f;
+                }
+
+                public class Contract : SmartContract
+                {
+                    private static Func<int> saved;
+                    private static Func<int> Dead() { return () => Helper.Ping(); }
+                    private static Func<int> Live() => () => 1;
+                    private static Func<int> Forward(Func<int> f) => f;
+
+                    public static int Get()
+                    {
+                        var unused = {{unused}};
+                        return {{invoked}}();
+                    }
+                }
+                """, options);
+            Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+            var (nef, manifest, _) = context.CreateResults();
+            var contract = new TestEngine(true).Deploy<StaticInitializerContract>(nef, manifest);
+            Assert.AreEqual<BigInteger?>(writesFlag ? 42 : 1, contract.Get(), invoked);
+            Assert.AreEqual(writesFlag, contract.Storage.Contains("flag"), invoked);
+            if (writesFlag)
+                Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span), invoked);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
     public void InvokedDelegatesTriggerStaticInitializersWhileUnusedDelegatesDoNot(
         CompilationOptions.OptimizationType optimization)
     {
