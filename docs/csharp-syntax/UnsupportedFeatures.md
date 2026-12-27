@@ -44,7 +44,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Function pointers (`function_pointer`)
 
 - **C# 11 Syntax Checklist**  
-  - File-local types (`file_local_types`)
   - Numeric `nint` and `nuint` (`numeric_intptr_and_uintptr`)
   - Pattern matching on spans (`pattern_match_spanchar_or_readonlyspanchar_on_a_constant_string`)
 

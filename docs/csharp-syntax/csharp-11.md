@@ -139,12 +139,20 @@ public class NameofScope
 
 ### file_local_types - File-local types
 
-Status: unsupported
+Status: supported
 Scope: file
-Notes: File-local helper types are rejected by the contract syntax analyzer and are not accepted as Neo contract source.
+Notes: File-local types (`file class`, `file struct`, `file enum`, `file interface`, and `file record`) are scoped to their declaring source file by Roslyn and compile cleanly in Neo contracts.
 ```csharp
+using Neo.SmartContract.Framework;
+
 file class FileScopedHelper
 {
+    public static int Increment(int value) => value + 1;
+}
+
+public class Sample : SmartContract
+{
+    public static int Next(int value) => FileScopedHelper.Increment(value);
 }
 ```
 

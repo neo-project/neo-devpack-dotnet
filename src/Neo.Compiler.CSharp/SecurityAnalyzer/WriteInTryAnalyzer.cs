@@ -28,6 +28,7 @@ namespace Neo.Compiler.SecurityAnalyzer
             // key block writes storage; value blocks in try
             public Dictionary<BasicBlock, HashSet<int>> Vulnerabilities { get; init; } = vulnerabilities;
             public JToken? DebugInfo { get; init; } = debugInfo;
+            internal SecurityAnalysisContext? AnalysisContext { get; init; }
 
             public string GetWarningInfo(bool print = false)
             {
@@ -35,19 +36,9 @@ namespace Neo.Compiler.SecurityAnalyzer
                 if (Vulnerabilities.Count <= 0) return result.ToString();
 
                 // Parse debug info if available
-                NeoDebugInfo? debugInfo = null;
-                if (DebugInfo != null)
-                {
-                    try
-                    {
-                        if (DebugInfo is JObject jObj)
-                            debugInfo = NeoDebugInfo.FromDebugInfoJson(jObj);
-                    }
-                    catch
-                    {
-                        // Fallback to address-only warnings if debug info parsing fails
-                    }
-                }
+                NeoDebugInfo? debugInfo = AnalysisContext is not null
+                    ? AnalysisContext.ParsedDebugInfo
+                    : SecurityAnalysisContext.TryParseDebugInfo(DebugInfo);
 
                 foreach ((BasicBlock b, HashSet<int> tryAddr) in Vulnerabilities)
                 {
@@ -120,11 +111,14 @@ namespace Neo.Compiler.SecurityAnalyzer
         /// <returns>list of addresses that write in try</returns>
         public static WriteInTryVulnerability AnalyzeWriteInTry
             (NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+            => AnalyzeWriteInTry(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
+
+        internal static WriteInTryVulnerability AnalyzeWriteInTry(SecurityAnalysisContext context)
         {
             HashSet<BasicBlock> allBasicBlocksWritingStorage = [];
             Dictionary<BasicBlock, HashSet<int>> result = [];
-            ContractInBasicBlocks contractInBasicBlocks = new(nef, manifest, debugInfo);
-            TryCatchFinallyCoverage tryCatchFinallyCoverage = new(contractInBasicBlocks);
+            ContractInBasicBlocks contractInBasicBlocks = context.BasicBlocks;
+            TryCatchFinallyCoverage tryCatchFinallyCoverage = context.TryCatchFinallyCoverage;
             foreach (BasicBlock block in contractInBasicBlocks.sortedBasicBlocks)
                 foreach (VM.Instruction i in block.instructions)
                     if (i.OpCode == VM.OpCode.SYSCALL
@@ -168,7 +162,10 @@ namespace Neo.Compiler.SecurityAnalyzer
                         tryAddrs.Add(c.tryAddr);
                     }
             }
-            return new(result, debugInfo);
+            return new WriteInTryVulnerability(result, context.DebugInfo)
+            {
+                AnalysisContext = context
+            };
         }
 
         public static HashSet<BasicBlock> FindAllBasicBlocksWritingStorageInTryCatchFinally
