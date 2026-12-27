@@ -121,12 +121,17 @@ namespace Neo.Compiler
             };
             var checkedOption = new Option<bool>("--checked") { Description = "Indicates whether to check for overflow and underflow." };
             var assemblyOption = new Option<bool>("--assembly") { Description = "Indicates whether to generate assembly." };
+            var neoIrOption = new Option<bool>("--neoir") { Description = "One-click switch to the NeoIR pipeline (enables multi-pass IR optimization and NC5002 stack verification)." };
+            var irOption = new Option<bool>("--ir") { Description = "Emit a Stack-SSA annotated NeoIR dump (.ir.txt)." };
+            var verifyIrOption = new Option<bool>("--verify-ir") { Description = "Run compile-time NeoIR stack and slot verification." };
+            var optimizeIrOption = new Option<bool>("--optimize-ir") { Description = "Run multi-pass NeoIR optimizations and lower back to NEF." };
+            var compareIrOption = new Option<bool>("--compare-ir") { Description = "Print a side-by-side comparison report of Basic, Basic+NeoIR, All, and All+NeoIR." };
             var generateArtifactsOption = new Option<Options.GenerateArtifactsKind>("--generate-artifacts") { Description = "Instruct the compiler how to generate artifacts." };
             var securityAnalysisOption = new Option<bool>("--security-analysis") { Description = "Whether to perform security analysis on the compiled contract" };
             var generateInterfaceOption = new Option<bool>("--generate-interface") { Description = "Generate interface file for contracts with the Contract attribute" };
             var optimizeOption = new Option<CompilationOptions.OptimizationType>("--optimize")
             {
-                Description = $"Optimization level. e.g. --optimize={CompilationOptions.OptimizationType.All}",
+                Description = $"Optimization level (None, Basic, Experimental, All, NeoIr; combinable flags, e.g. --optimize=All,NeoIr).",
                 DefaultValueFactory = _ => CompilationOptions.OptimizationType.Basic
             };
             var noInlineOption = new Option<bool>("--no-inline") { Description = "Instruct the compiler not to insert inline code." };
@@ -143,6 +148,11 @@ namespace Neo.Compiler
             rootCommand.Options.Add(nullableOption);
             rootCommand.Options.Add(checkedOption);
             rootCommand.Options.Add(assemblyOption);
+            rootCommand.Options.Add(neoIrOption);
+            rootCommand.Options.Add(irOption);
+            rootCommand.Options.Add(verifyIrOption);
+            rootCommand.Options.Add(optimizeIrOption);
+            rootCommand.Options.Add(compareIrOption);
             rootCommand.Options.Add(generateArtifactsOption);
             rootCommand.Options.Add(securityAnalysisOption);
             rootCommand.Options.Add(generateInterfaceOption);
@@ -171,6 +181,8 @@ namespace Neo.Compiler
                     Nullable = parseResult.GetValue(nullableOption),
                     Checked = parseResult.GetValue(checkedOption),
                     Assembly = parseResult.GetValue(assemblyOption),
+                    EmitIr = parseResult.GetValue(irOption),
+                    CompareIr = parseResult.GetValue(compareIrOption),
                     GenerateArtifacts = parseResult.GetValue(generateArtifactsOption),
                     SecurityAnalysis = parseResult.GetValue(securityAnalysisOption),
                     GenerateContractInterface = parseResult.GetValue(generateInterfaceOption),
@@ -183,6 +195,12 @@ namespace Neo.Compiler
                     Debug = parseResult.GetValue(debugOption),
                     RunAnalyzers = true
                 };
+                if (parseResult.GetResult(neoIrOption) is { Implicit: false })
+                    options.UseNeoIr = parseResult.GetValue(neoIrOption);
+                if (parseResult.GetResult(verifyIrOption) is { Implicit: false })
+                    options.VerifyIr = parseResult.GetValue(verifyIrOption);
+                if (parseResult.GetResult(optimizeIrOption) is { Implicit: false })
+                    options.OptimizeIr = parseResult.GetValue(optimizeIrOption);
                 int result;
                 try
                 {
@@ -358,6 +376,12 @@ namespace Neo.Compiler
                 string extension = Path.GetExtension(path).ToLowerInvariant();
                 if (extension == ".nef")
                 {
+                    if (options.UseNeoIr || options.EmitIr || options.VerifyIr || options.OptimizeIr || options.CompareIr ||
+                        options.Optimize.HasFlag(CompilationOptions.OptimizationType.NeoIr))
+                    {
+                        Console.Error.WriteLine("NeoIR options (--neoir, --ir, --verify-ir, --optimize-ir, --compare-ir, --optimize=NeoIr) require C# source or project input and cannot be used with a precompiled .nef file.");
+                        return 1;
+                    }
                     if (options.Optimize != CompilationOptions.OptimizationType.Experimental)
                     {
                         Console.Error.WriteLine($"Required {nameof(options.Optimize).ToLower()}={options.Optimize}, " +
@@ -596,6 +620,19 @@ namespace Neo.Compiler
                     Console.Error.WriteLine(exception.InnerException);
                 }
             }
+            if (options.CompareIr && options.DiagnosticOnly is null && contexts.Any(static c => c.Success))
+            {
+                try
+                {
+                    IR.IrComparisonSummary summary = IR.IrComparisonReporter.Compare(contexts);
+                    IR.IrComparisonReporter.Print(summary, Console.Out);
+                }
+                catch (Exception ex)
+                {
+                    result = 1;
+                    Console.Error.WriteLine($"NeoIR comparison error: {ex.Message}");
+                }
+            }
             return result;
         }
 
@@ -784,6 +821,23 @@ namespace Neo.Compiler
                     {
                         Console.Error.WriteLine($"Failed to dumpnef: {ex}");
                     }
+                }
+                if (options.EmitIr)
+                {
+                    var irPath = Path.Combine(outputFolder, $"{baseName}.ir.txt");
+                    if (!TryFileOperation("write", irPath, () => File.WriteAllText(irPath, context.CreateIrModule().Dump(includeDataFlow: true))))
+                    {
+                        return 1;
+                    }
+                    WriteInfo(options, $"Created {irPath}");
+                }
+                if (options.IsNeoIrOptimizationEnabled && context.LastIrOptimizationReport is { } irReport)
+                {
+                    WriteInfo(options, $"NeoIR [{baseName}]: {irReport.FormatMetricsSummary(verified: options.IsNeoIrVerificationEnabled)}");
+                }
+                else if (options.IsNeoIrVerificationEnabled)
+                {
+                    WriteInfo(options, $"NeoIR [{baseName}]: verified (0 NC5002)");
                 }
                 WriteInfo(options, "Compilation completed successfully.");
 

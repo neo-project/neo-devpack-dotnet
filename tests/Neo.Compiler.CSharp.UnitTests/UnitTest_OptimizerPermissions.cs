@@ -34,10 +34,13 @@ namespace Neo.Compiler.CSharp.UnitTests
             """;
 
         [TestMethod]
-        public void Test_OptimizedPermissionsKeepDeclarationsAndLiveTokens()
+        [DataRow(CompilationOptions.OptimizationType.All, false)]
+        [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+        [DataRow(CompilationOptions.OptimizationType.All, true)]
+        public void Test_OptimizedPermissionsKeepDeclarationsAndLiveTokens(CompilationOptions.OptimizationType mode, bool useNeoIr)
         {
-            var basic = Compile(Source, CompilationOptions.OptimizationType.Basic);
-            var optimized = Compile(Source, CompilationOptions.OptimizationType.All);
+            var basic = Compile(Source, CompilationOptions.OptimizationType.Basic, false);
+            var optimized = Compile(Source, mode, useNeoIr);
 
             Assert.IsTrue(basic.nef.Tokens.Any(token => token.Method == "dead"));
             StringAssert.Contains(basic.manifest.ToJson()["permissions"]!.ToString(false), "dead");
@@ -47,20 +50,23 @@ namespace Neo.Compiler.CSharp.UnitTests
             string permissions = optimized.manifest.ToJson()["permissions"]!.ToString(false);
             StringAssert.Contains(permissions, "live");
             StringAssert.Contains(permissions, "declared");
-            Assert.IsFalse(permissions.Contains("dead"));
+            // Basic preserves the original contract-wide permissions after token compaction.
+            // All rebuilds them from declarations and the surviving calls in this contract.
+            Assert.AreEqual(mode == CompilationOptions.OptimizationType.Basic, permissions.Contains("dead"));
 
             string declaredSource = Source.Replace("public class PermissionContract",
                 "[ContractPermission(\"0xb6ae1662a8228ed73e372b0d0ea11716445a4281\", \"dead\")] public class PermissionContract");
-            var withDeclaration = Compile(declaredSource, CompilationOptions.OptimizationType.All);
+            var withDeclaration = Compile(declaredSource, mode, useNeoIr);
             Assert.IsFalse(withDeclaration.nef.Tokens.Any(token => token.Method == "dead"));
             StringAssert.Contains(withDeclaration.manifest.ToJson()["permissions"]!.ToString(false), "dead");
         }
 
         private static (Neo.SmartContract.NefFile nef, Neo.SmartContract.Manifest.ContractManifest manifest) Compile(
-            string source, CompilationOptions.OptimizationType optimization)
+            string source, CompilationOptions.OptimizationType optimization, bool useNeoIr)
         {
             var options = TestHelper.CreateDefaultOptions();
             options.Optimize = optimization;
+            options.UseNeoIr = useNeoIr;
             var context = TestHelper.CompileSingleContract(source, options);
             Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
             var (nef, manifest, _) = context.CreateResults();

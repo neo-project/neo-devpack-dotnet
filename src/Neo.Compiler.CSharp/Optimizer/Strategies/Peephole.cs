@@ -84,6 +84,20 @@ namespace Neo.Optimizer
                     opcodes[targetIndex] = opcode;
                 }
 
+                // CONVERT ByteString, CAT -> NOP, NOP, CAT
+                // CAT reads the top operand through GetSpan() and copies into a new Buffer,
+                // accepting Buffer, ByteString, Integer, and Boolean identically and faulting
+                // on the same non-span stack items as CONVERT ByteString followed by CAT.
+                if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.RemoveRedundantConvertBeforeCat)
+                    && opcodes[index] == OpCode.CONVERT
+                    && current.Operand.Span is [(byte)VM.Types.StackItemType.ByteString]
+                    && opcodes[index + 1] == OpCode.CAT)
+                {
+                    SetOpcode(index, OpCode.NOP);
+                    NopRemainder(output, addresses[index], current.Size - 1);
+                    continue;
+                }
+
                 // <push>, DROP -> NOP, NOP
                 if (index + 1 < block.Count && rules.HasFlag(PeepholeRule.RemovePushDrop)
                     && push.Contains(current.OpCode) && opcodes[index + 1] == OpCode.DROP)

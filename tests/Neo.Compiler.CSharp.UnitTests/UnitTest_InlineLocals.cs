@@ -12,7 +12,9 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Json;
 using Neo.SmartContract.Testing;
+using Neo.VM;
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -88,17 +90,20 @@ namespace Neo.Compiler.CSharp.UnitTests
             foreach (object? a in Objects)
                 Assert.AreEqual(Length(a) * 10 + Length("ab"), (int)contract.Pattern(a, "ab")!);
 
-            if (optimization != CompilationOptions.OptimizationType.None)
-                return;
-
-            // Without optimization every local keeps its own slot, including each inlined copy.
+            // Optimizers may reuse slots, but each debug variable must still fit the method frame.
+            var script = (Script)context.CreateExecutable().Script;
             var methods = (JArray)context.CreateDebugInformation()["methods"]!;
             foreach (string name in new[] { "Plain", "Loop", "Pattern", "Counter" })
             {
                 var method = methods.OfType<JObject>().Single(m => m["name"]!.GetString().EndsWith("," + name, StringComparison.Ordinal));
                 string[] variables = ((JArray)method["variables"]!).Select(v => v!.GetString()).ToArray();
                 int[] slots = variables.Select(v => int.Parse(v.Split(',')[2])).ToArray();
-                Assert.AreEqual(slots.Length, slots.Distinct().Count(), $"{name}: {string.Join(';', variables)}");
+                int start = int.Parse(method["range"]!.GetString().Split('-')[0], CultureInfo.InvariantCulture);
+                var init = script.GetInstruction(start);
+                int count = init.OpCode == OpCode.INITSLOT ? init.Operand.Span[0] : 0;
+                Assert.IsTrue(slots.All(index => index >= 0 && index < count), $"{name}: {string.Join(';', variables)}");
+                if (optimization == CompilationOptions.OptimizationType.None && context.LastIrOptimizationReport is null)
+                    Assert.AreEqual(slots.Length, slots.Distinct().Count(), $"{name}: {string.Join(';', variables)}");
             }
         }
     }

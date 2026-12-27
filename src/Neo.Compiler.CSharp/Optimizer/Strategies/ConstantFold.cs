@@ -70,7 +70,7 @@ namespace Neo.Optimizer
         public static (NefFile, ContractManifest, JObject?) FoldConstants(NefFile nef, ContractManifest manifest, JObject? debugInfo = null)
             => FoldConstants(nef, manifest, debugInfo, allowExpandingFolds: true);
 
-        private static (NefFile, ContractManifest, JObject?) FoldConstants(
+        internal static (NefFile, ContractManifest, JObject?) FoldConstants(
             NefFile nef, ContractManifest manifest, JObject? debugInfo, bool allowExpandingFolds)
         {
             ContractInBasicBlocks contractInBasicBlocks = new(nef, manifest, debugInfo);

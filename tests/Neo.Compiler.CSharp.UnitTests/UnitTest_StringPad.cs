@@ -24,7 +24,9 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_StringPad
 {
     [TestMethod]
-    public void PadLeftAndPadRight_MatchDotNet()
+    [DataRow(false, 271_279L)]
+    [DataRow(true, 271_277L)]
+    public void PadLeftAndPadRight_MatchDotNet(bool useNeoIr, long expectedGas)
     {
         const string source = @"using Neo.SmartContract.Framework;
 using System.ComponentModel;
@@ -59,7 +61,9 @@ public class Contract : SmartContract
     public static string PadLeftWide(string s, int width) => s.PadLeft(width, '*');
 }";
 
-        var context = TestHelper.CompileSingleContract(source);
+        var options = TestHelper.CreateDefaultOptions();
+        options.UseNeoIr = useNeoIr;
+        var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
 
         var engine = new TestEngine(true);
@@ -95,7 +99,7 @@ public class Contract : SmartContract
         using (var watcher = engine.CreateFeeWatcher())
         {
             Assert.AreEqual("abc", contract.PadLeft("abc", 3));
-            Assert.AreEqual(271279, watcher.Value);
+            Assert.AreEqual(expectedGas, watcher.Value);
         }
     }
 

@@ -357,6 +357,7 @@ internal partial class MethodConvert
                 // Conditional access has already evaluated the receiver below the arguments.
                 HandleInstanceOnStack(symbol, true, CallingConvention.Cdecl);
             Instruction callInstruction = CallA();
+            callInstruction.IndirectCallSignature = new IR.IrCallSignature(symbol.Parameters.Length, !symbol.ReturnsVoid);
             _delegateCallSignatures[callInstruction] = (symbol.Parameters.Length, !symbol.ReturnsVoid);
             return true;
         }
@@ -422,7 +423,7 @@ internal partial class MethodConvert
             return true;
         }
 
-        if (TryProcessReadOnlySpanByteMember(model, symbol, instanceExpression, arguments))
+        if (TryProcessSpanMember(model, symbol, instanceExpression, arguments))
             return true;
 
         var key = symbol.ToString()!.Replace("out ", "");
@@ -470,13 +471,13 @@ internal partial class MethodConvert
         return false;
     }
 
-    private bool TryProcessReadOnlySpanByteMember(
+    private bool TryProcessSpanMember(
         SemanticModel model,
         IMethodSymbol symbol,
         ExpressionSyntax? instanceExpression,
         IReadOnlyList<SyntaxNode>? arguments)
     {
-        if (!symbol.ContainingType.IsReadOnlySpanOfByte())
+        if (!symbol.ContainingType.IsSpanType())
             return false;
 
         if (symbol.IsStatic)
@@ -484,7 +485,7 @@ internal partial class MethodConvert
             if (symbol.Name != "get_Empty" || symbol.Parameters.Length != 0)
                 return false;
 
-            Push(System.Array.Empty<byte>());
+            PushDefault(symbol.ContainingType);
             return true;
         }
 
@@ -503,11 +504,15 @@ internal partial class MethodConvert
                 Push(0);
                 AddInstruction(OpCode.NUMEQUAL);
                 return true;
-            case "ToArray" when symbol.Parameters.Length == 0:
-                ConvertExpression(model, instanceExpression);
-                ChangeType(VM.Types.StackItemType.Buffer);
-                return true;
-            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg]:
+            case "ToArray" when symbol.Parameters.Length == 0 && (symbol.ContainingType.IsReadOnlySpanOfByte() || symbol.ContainingType.IsSpanOfByte()):
+                {
+                    ConvertExpression(model, instanceExpression);
+                    byte sourceSlot = AddAnonymousVariable();
+                    EmitByteBufferCopy(sourceSlot);
+                    RemoveAnonymousVariable(sourceSlot);
+                    return true;
+                }
+            case "get_Item" when symbol.Parameters.Length == 1 && arguments is [var indexArg] && symbol.ContainingType.IsReadOnlySpanOfByte():
                 ConvertExpression(model, instanceExpression);
                 ConvertExpression(model, ExtractExpression(indexArg));
                 PickItem();

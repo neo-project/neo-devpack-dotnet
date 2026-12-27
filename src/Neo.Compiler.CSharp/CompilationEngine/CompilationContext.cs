@@ -57,13 +57,43 @@ namespace Neo.Compiler
         private readonly HashSet<string> _trusts = new();
         private readonly JObject _manifestExtra = new();
         // We can not reuse these converted methods as the offsets are determined while converting
+        internal sealed class SynthesizedIrMethod
+        {
+            public SynthesizedIrMethod(
+                string name,
+                int entryStackDepth,
+                bool returnsValue,
+                ContractParameterType returnType,
+                IR.IrValueKind returnValueKind,
+                System.Collections.Generic.List<Instruction> instructions)
+            {
+                Name = name;
+                EntryStackDepth = entryStackDepth;
+                ReturnsValue = returnsValue;
+                ReturnType = returnType;
+                ReturnValueKind = returnValueKind;
+                Instructions = instructions;
+                StartTarget = new JumpTarget { Instruction = instructions[0] };
+            }
+
+            public string Name { get; }
+            public int EntryStackDepth { get; }
+            public bool ReturnsValue { get; }
+            public ContractParameterType ReturnType { get; }
+            public IR.IrValueKind ReturnValueKind { get; }
+            public JumpTarget StartTarget { get; }
+            public System.Collections.Generic.List<Instruction> Instructions { get; }
+        }
+
         private readonly MethodConvertCollection _methodsConverted = new();
         private readonly MethodConvertCollection _methodsForward = new();
         private readonly System.Collections.Generic.List<MethodConvert> _methodsByRefAliases = new();
         private readonly System.Collections.Generic.List<MethodConvert> _contextualLambdas = new();
+        private readonly System.Collections.Generic.List<SynthesizedIrMethod> _synthesizedIrMethods = new();
         private readonly Dictionary<(MethodConvert Method, int Signature), MethodConvert> _byRefAliasMethods = new();
         private readonly System.Collections.Generic.List<IReadOnlyDictionary<byte, byte>> _byRefAliasSignatures = new();
         private readonly System.Collections.Generic.List<MethodToken> _methodTokens = new();
+        private MethodToken[]? _classicDynamicCallTokens;
         private readonly Dictionary<IFieldSymbol, byte> _staticFields = new(SymbolEqualityComparer.Default);
         private readonly System.Collections.Generic.List<byte> _anonymousStaticFields = new();
         private readonly Dictionary<ITypeSymbol, byte> _vtables = new(SymbolEqualityComparer.Default);
@@ -94,11 +124,108 @@ namespace Neo.Compiler
         public string? ContractName => _displayName ?? (_allowBaseName ? Options.BaseName : null) ?? _className;
         private string? Source { get; set; }
 
+        internal IEnumerable<MethodConvert> ConvertedMethods => _methodsConverted;
+        internal IEnumerable<MethodConvert> ContextualLambdas => _contextualLambdas;
+        internal IEnumerable<MethodConvert> ByRefAliasMethods => _methodsByRefAliases;
+        internal IEnumerable<MethodConvert> ForwardMethods => _methodsForward;
+        internal IReadOnlyList<SynthesizedIrMethod> SynthesizedIrMethods => _synthesizedIrMethods;
+        internal IReadOnlyList<AbiMethod> ExportedMethods => _methodsExported;
+        internal IReadOnlyDictionary<IFieldSymbol, byte> StaticFieldSlots => _staticFields;
+        internal IReadOnlyList<MethodToken> MethodTokens => _methodTokens;
         internal IEnumerable<IFieldSymbol> StaticFieldSymbols => _staticFields.OrderBy(p => p.Value).Select(p => p.Key);
         internal IEnumerable<(byte, ITypeSymbol)> VTables => _vtables.OrderBy(p => p.Value).Select(p => (p.Value, p.Key));
         internal IReadOnlyList<IReadOnlyDictionary<byte, byte>> ByRefAliasSignatures => _byRefAliasSignatures;
         internal int StaticFieldCount => _staticFields.Count + _anonymousStaticFields.Count + _vtables.Count;
         private byte[] Script => _script ??= GetInstructions().Select(p => p.ToArray()).SelectMany(p => p).ToArray();
+
+        /// <summary>
+        /// Constructs a typed NeoIR module (<see cref="IR.IrModule"/>) directly from this compiled contract context.
+        /// </summary>
+        public IR.IrModule CreateIrModule() => IR.IrBuilder.Build(this);
+
+        /// <summary>
+        /// Gets the summary report from the most recent <see cref="OptimizeIr"/> execution on this context, if any.
+        /// </summary>
+        public IR.IrOptimizationReport? LastIrOptimizationReport { get; private set; }
+
+        /// <summary>
+        /// Runs multi-pass NeoIR optimizations and lowers the resulting verified IR back into this compilation context.
+        /// </summary>
+        public IR.IrOptimizationReport OptimizeIr(int maxIterations = 4)
+        {
+            int bytesBefore = Script.Length;
+            int instrsBefore = GetInstructions().Count();
+            int tokensBefore = _methodTokens.Count;
+
+            IR.IrModule irModule = CreateIrModule();
+            int funcsBefore = irModule.Functions.Count;
+            (IR.IrModule optimized, IR.IrOptimizationReport report) = irModule.Optimize(maxIterations, enableInlining: !Options.NoInline);
+            if (report.HasChanges)
+            {
+                // Preserve only the permissions that the same post-NEF pipeline would
+                // have inferred before NeoIR removed tokens used by dynamic calls.
+                if (tokensBefore > 0 && Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Experimental)
+                    && GetInstructions().Any(IsSystemContractCall))
+                {
+                    _classicDynamicCallTokens ??= Neo.Optimizer.Optimizer.Optimize(
+                        CreateExecutable(), CreateManifest(),
+                        optimizationType: Options.Optimize & ~CompilationOptions.OptimizationType.NeoIr).Item1.Tokens;
+                }
+                IR.IrLowerer.ApplyToContext(this, optimized);
+            }
+
+            IR.IrOptimizationReport measuredReport = report with
+            {
+                ScriptBytesBefore = bytesBefore,
+                ScriptBytesAfter = Script.Length,
+                InstructionsBefore = instrsBefore,
+                InstructionsAfter = GetInstructions().Count(),
+                FunctionsBefore = funcsBefore,
+                FunctionsAfter = optimized.Functions.Count,
+                MethodTokensBefore = tokensBefore,
+                MethodTokensAfter = _methodTokens.Count,
+            };
+
+            LastIrOptimizationReport = measuredReport;
+            return measuredReport;
+        }
+
+        /// <summary>
+        /// Compares this compiled contract across classic <c>Basic</c>, <c>Basic + NeoIR</c>,
+        /// classic <c>All</c>, and <c>All + NeoIR</c> without mutating this context.
+        /// </summary>
+        public IR.IrComparisonEntry CompareWithNeoIr()
+        {
+            if (!Success)
+                throw new InvalidOperationException("Cannot compare NeoIR pipelines on a failed compilation context.");
+
+            CompilationOptions baselineOptions = new()
+            {
+                Nullable = Options.Nullable,
+                Debug = Options.Debug,
+                Optimize = CompilationOptions.OptimizationType.Basic,
+                Checked = Options.Checked,
+                NoInline = Options.NoInline,
+                AddressVersion = Options.AddressVersion,
+                BaseName = Options.BaseName,
+                CompilerVersion = Options.CompilerVersion,
+                SkipRestoreIfAssetsPresent = true,
+                RunAnalyzers = false,
+                UseNeoIr = false,
+                OptimizeIr = false,
+                VerifyIr = false,
+            };
+
+            CompilationEngine siblingEngine = _engine.CreateSiblingEngine(baselineOptions);
+            CompilationContext freshBasic = new(siblingEngine, _targetContract, _nonDependencies, _allowBaseName);
+            freshBasic.Compile();
+            if (!freshBasic.Success)
+                throw new InvalidOperationException($"Failed to build comparison baseline for contract '{ContractName ?? _targetContract.Name}'.");
+
+            return IR.IrComparisonReporter.MeasureFreshBaselineContext(freshBasic);
+        }
+
+        internal void ApplyIrModule(IR.IrModule module) => IR.IrLowerer.ApplyToContext(this, module);
 
         /// <summary>
         /// Specify the contract to be compiled.
@@ -237,7 +364,118 @@ namespace Neo.Compiler
             return _methodsConverted.SelectMany(p => p.Instructions)
                 .Concat(_contextualLambdas.SelectMany(p => p.Instructions))
                 .Concat(_methodsByRefAliases.SelectMany(p => p.Instructions))
-                .Concat(_methodsForward.SelectMany(p => p.Instructions));
+                .Concat(_methodsForward.SelectMany(p => p.Instructions))
+                .Concat(_synthesizedIrMethods.SelectMany(p => p.Instructions));
+        }
+
+        internal void SetSynthesizedIrMethods(System.Collections.Generic.List<SynthesizedIrMethod> helpers)
+        {
+            _synthesizedIrMethods.Clear();
+            _synthesizedIrMethods.AddRange(helpers);
+        }
+
+        internal void PruneUnreachableMethods(ISet<MethodConvert> survivingMethods)
+        {
+            for (int i = _methodsConverted.Count - 1; i >= 0; i--)
+            {
+                if (!survivingMethods.Contains(_methodsConverted[i]))
+                    _methodsConverted.RemoveAt(i);
+            }
+            _contextualLambdas.RemoveAll(m => !survivingMethods.Contains(m));
+            _methodsByRefAliases.RemoveAll(m => !survivingMethods.Contains(m));
+            for (int i = _methodsForward.Count - 1; i >= 0; i--)
+            {
+                if (!survivingMethods.Contains(_methodsForward[i]))
+                    _methodsForward.RemoveAt(i);
+            }
+            _methodsExported.RemoveAll(e => !_methodsConverted.Contains(e.Symbol) && !_methodsForward.Contains(e.Symbol));
+        }
+
+        internal void ApplyStaticSlotRemap(IReadOnlyDictionary<byte, byte> staticSlotRemap)
+        {
+            Dictionary<IFieldSymbol, byte> remappedFields = new(SymbolEqualityComparer.Default);
+            foreach (var (field, oldSlot) in _staticFields)
+            {
+                if (staticSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                    remappedFields[field] = newSlot;
+            }
+            _staticFields.Clear();
+            foreach (var (field, newSlot) in remappedFields)
+                _staticFields[field] = newSlot;
+
+            System.Collections.Generic.List<byte> remappedAnon = new(_anonymousStaticFields.Count);
+            foreach (byte oldSlot in _anonymousStaticFields)
+            {
+                if (staticSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                    remappedAnon.Add(newSlot);
+            }
+            _anonymousStaticFields.Clear();
+            _anonymousStaticFields.AddRange(remappedAnon);
+
+            Dictionary<ITypeSymbol, byte> remappedVtables = new(SymbolEqualityComparer.Default);
+            foreach (var (type, oldSlot) in _vtables)
+            {
+                if (staticSlotRemap.TryGetValue(oldSlot, out byte newSlot))
+                    remappedVtables[type] = newSlot;
+            }
+            _vtables.Clear();
+            foreach (var (type, newSlot) in remappedVtables)
+                _vtables[type] = newSlot;
+        }
+
+        internal void CompactMethodTokens()
+        {
+            if (_methodTokens.Count == 0)
+                return;
+
+            HashSet<ushort> usedTokenIndices = new();
+            foreach (Instruction instruction in GetInstructions())
+            {
+                if (instruction.OpCode == VM.OpCode.CALLT && instruction.Operand is { Length: 2 })
+                {
+                    ushort tokenIndex = BitConverter.ToUInt16(instruction.Operand, 0);
+                    if (tokenIndex < _methodTokens.Count)
+                        usedTokenIndices.Add(tokenIndex);
+                }
+            }
+
+            if (usedTokenIndices.Count == _methodTokens.Count)
+                return;
+
+            Dictionary<ushort, ushort> tokenRemap = new(usedTokenIndices.Count);
+            System.Collections.Generic.List<MethodToken> survivingTokens = new(usedTokenIndices.Count);
+            for (int i = 0; i < _methodTokens.Count; i++)
+            {
+                if (!usedTokenIndices.Contains((ushort)i))
+                    continue;
+
+                tokenRemap[(ushort)i] = (ushort)survivingTokens.Count;
+                survivingTokens.Add(_methodTokens[i]);
+            }
+
+            foreach (Instruction instruction in GetInstructions())
+            {
+                if (instruction.OpCode == VM.OpCode.CALLT && instruction.Operand is { Length: 2 })
+                {
+                    ushort oldIndex = BitConverter.ToUInt16(instruction.Operand, 0);
+                    if (tokenRemap.TryGetValue(oldIndex, out ushort newIndex))
+                        instruction.Operand = BitConverter.GetBytes(newIndex);
+                }
+            }
+
+            _methodTokens.Clear();
+            _methodTokens.AddRange(survivingTokens);
+        }
+
+        internal void RebuildScriptFromMethods()
+        {
+            _script = null;
+            Instruction[] instructions = GetInstructions().ToArray();
+            instructions.RebuildOffsets();
+            // Jump encoding is a size/canonicalization pass. Even when full optimizations are
+            // disabled, we still prefer short-form jumps when the target is within range.
+            BasicOptimizer.CompressJumps(instructions);
+            instructions.RebuildOperands();
         }
 
         private int GetAbiOffset(IMethodSymbol method)
@@ -299,20 +537,43 @@ namespace Neo.Compiler
             {
                 FinalizeByRefAliasMethods();
                 RemoveEmptyInitialize();
-                Instruction[] instructions = GetInstructions().ToArray();
-                instructions.RebuildOffsets();
-                // Jump encoding is a size/canonicalization pass. Even when full optimizations are
-                // disabled, we still prefer short-form jumps when the target is within range.
-                BasicOptimizer.CompressJumps(instructions);
-                instructions.RebuildOperands();
+                RebuildScriptFromMethods();
+                // A method advertised as [Safe] promises wallets and dApps it is read-only and can
+                // be invoked without a signature prompt. Verify that promise before IR optimization
+                // so [Safe] enforcement does not depend on whether --optimize-ir is enabled.
+                foreach (CompilationException violation in GetSafeMethodViolations())
+                    _diagnostics.Add(violation.Diagnostic);
             }
             if (Success)
             {
-                // A method advertised as [Safe] promises wallets and dApps it is read-only and can
-                // be invoked without a signature prompt. Verify that promise: fail the build when a
-                // Safe method mutates contract state, so the manifest cannot ship a false guarantee.
-                foreach (CompilationException violation in GetSafeMethodViolations())
-                    _diagnostics.Add(violation.Diagnostic);
+                if (Options.IsNeoIrOptimizationEnabled)
+                {
+                    if (Options.IsNeoIrVerificationEnabled)
+                    {
+                        var preIrDiags = CreateIrModule().VerifyStack();
+                        if (preIrDiags.Count > 0)
+                        {
+                            ReportIrVerificationDiagnostics(preIrDiags);
+                        }
+                        else
+                        {
+                            IR.IrOptimizationReport optReport = OptimizeIr();
+                            if (optReport.RolledBackOnVerificationFailure)
+                            {
+                                ReportIrVerificationMessage("NeoIR optimization rolled back due to post-optimization stack verification failure.");
+                            }
+                            ReportIrVerificationDiagnostics(CreateIrModule().VerifyStack());
+                        }
+                    }
+                    else
+                    {
+                        OptimizeIr();
+                    }
+                }
+                else if (Options.IsNeoIrVerificationEnabled)
+                {
+                    ReportIrVerificationDiagnostics(CreateIrModule().VerifyStack());
+                }
             }
             if (Success && _supportedStandards.Count > 0)
             {
@@ -360,20 +621,28 @@ namespace Neo.Compiler
             NefFile nef = CreateExecutable();
             ContractManifest manifest = CreateManifest();
             JObject debugInfo = CreateDebugInformation(folder);
+            CompilationOptions.OptimizationType effectiveOptimize = LastIrOptimizationReport is not null
+                ? (Options.Optimize | CompilationOptions.OptimizationType.NeoIr)
+                : Options.Optimize;
 
             if (Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Experimental))
             {
                 try
                 {
 #pragma warning disable CS8600 // Converting null literal or possible null value to non-nullable type.
-                    (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: Options.Optimize);
-                    // Only permissions inferred from CALLT tokens should follow the optimized script.
-                    // Permissions declared by the contract remain in effect independently of its calls.
+                    (nef, manifest, debugInfo) = Neo.Optimizer.Optimizer.Optimize(nef, manifest, debugInfo: debugInfo!.Clone() as JObject, optimizationType: effectiveOptimize);
                     PermissionBuilder permissions = new();
                     foreach (var (contract, methods) in _declaredPermissions)
                         permissions.Add(contract, methods);
                     foreach (MethodToken token in nef.Tokens)
                         permissions.Add(token.Hash.ToString(), token.Method);
+                    if (_classicDynamicCallTokens is not null && Neo.Optimizer.DumpNef.EnumerateInstructions(nef.Script)
+                        .Any(static item => item.instruction.OpCode == VM.OpCode.SYSCALL &&
+                            item.instruction.TokenU32 == ApplicationEngine.System_Contract_Call.Hash))
+                    {
+                        foreach (MethodToken token in _classicDynamicCallTokens)
+                            permissions.Add(token.Hash.ToString(), token.Method);
+                    }
                     JObject manifestJson = manifest.ToJson();
                     manifestJson["permissions"] = permissions.ToJson();
                     manifest.Permissions = ContractManifest.Parse(manifestJson.ToString(false)).Permissions;
@@ -389,16 +658,47 @@ namespace Neo.Compiler
             }
 
             // Define the optimization type inside the manifest
-
-            if (Options.Optimize != CompilationOptions.OptimizationType.None)
+            if (effectiveOptimize != CompilationOptions.OptimizationType.None)
             {
                 manifest.Extra ??= new JObject();
                 manifest.Extra["nef"] = new JObject();
-                manifest.Extra["nef"]!["optimization"] = Options.Optimize.ToString();
+                manifest.Extra["nef"]!["optimization"] = effectiveOptimize.ToString();
             }
 
             return (nef, manifest, debugInfo!);
         }
+
+        private void ReportIrVerificationDiagnostics(IReadOnlyList<IR.IrVerificationDiagnostic> irDiagnostics)
+        {
+            if (irDiagnostics.Count == 0)
+                return;
+
+            DiagnosticDescriptor irRule = CreateIrVerificationDescriptor();
+            Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
+            foreach (IR.IrVerificationDiagnostic irDiag in irDiagnostics)
+            {
+                Location diagLoc = irDiag.SourceLocation?.Source?.Location is { IsInSource: true } exactLoc
+                    ? exactLoc
+                    : fallbackLoc;
+                _diagnostics.Add(Diagnostic.Create(irRule, diagLoc, irDiag.ToString()));
+            }
+        }
+
+        private void ReportIrVerificationMessage(string message)
+        {
+            DiagnosticDescriptor irRule = CreateIrVerificationDescriptor();
+            Location fallbackLoc = _targetContract.Locations.FirstOrDefault() ?? Location.None;
+            _diagnostics.Add(Diagnostic.Create(irRule, fallbackLoc, message));
+        }
+
+        private static DiagnosticDescriptor CreateIrVerificationDescriptor() => new(
+            DiagnosticId.IrVerificationFailed,
+            "NeoIR verification failed",
+            "{0}",
+            DiagnosticCategory.Default,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true,
+            helpLinkUri: CompilationException.GetHelpLinkUri(DiagnosticId.IrVerificationFailed));
 
         public NefFile CreateExecutable()
         {
@@ -449,6 +749,14 @@ namespace Neo.Compiler
                 builder.AppendLine();
                 WriteMethod(builder, method);
             }
+            foreach (MethodConvert method in _methodsByRefAliases)
+            {
+                builder.Append("// ");
+                builder.Append(method.Symbol.ToString());
+                builder.AppendLine(" (ByRefAlias)");
+                builder.AppendLine();
+                WriteMethod(builder, method);
+            }
             foreach (MethodConvert method in _methodsForward)
             {
                 builder.Append("// ");
@@ -456,6 +764,21 @@ namespace Neo.Compiler
                 builder.AppendLine(" (Forward)");
                 builder.AppendLine();
                 WriteMethod(builder, method);
+            }
+            foreach (SynthesizedIrMethod synth in _synthesizedIrMethods)
+            {
+                builder.Append("// ");
+                builder.Append(synth.Name);
+                builder.AppendLine(" (Outlined)");
+                builder.AppendLine();
+                foreach (Instruction i in synth.Instructions)
+                {
+                    builder.Append($"{i.Offset:x8}: ");
+                    i.ToString(builder, stringInJson: true);
+                    builder.AppendLine();
+                }
+                builder.AppendLine();
+                builder.AppendLine();
             }
             return builder.ToString();
         }
@@ -583,6 +906,28 @@ namespace Neo.Compiler
                 }
 
                 methods.Add(jsonMethod);
+            }
+
+            foreach (SynthesizedIrMethod synth in _synthesizedIrMethods)
+            {
+                if (synth.Instructions.Count == 0)
+                    continue;
+
+                var synthJson = new JObject
+                {
+                    ["id"] = synth.Name,
+                    ["name"] = $"{ContractName ?? _targetContract.Name},{synth.Name}",
+                    ["range"] = $"{synth.Instructions[0].Offset}-{synth.Instructions[^1].Offset}",
+                    ["params"] = Array.Empty<JToken>(),
+                    ["return"] = synth.ReturnType.ToString(),
+                    ["variables"] = Array.Empty<JToken>(),
+                    ["sequence-points"] = Array.Empty<JToken>()
+                };
+
+                if (Options.Debug == CompilationOptions.DebugType.Extended)
+                    synthJson["sequence-points-v2"] = new JObject();
+
+                methods.Add(synthJson);
             }
 
             var ret = new JObject

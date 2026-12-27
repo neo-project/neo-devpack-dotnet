@@ -1336,7 +1336,9 @@ namespace Neo.Optimizer
         StackOpFusion = 1 << 8,
         FuseNumericComparisonJump = 1 << 9,
         RemoveDeadLocalStores = 1 << 10,
+        RemoveRedundantConvertBeforeCat = 1 << 11,
         All = FoldNotInEqual | RemoveDupDrop | StrengthReduceArithmetic | UseIsNull | UseNz | FoldNotInJmp |
-            UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump | RemoveDeadLocalStores,
+            UseEmptyCollectionOpcodes | RemovePushDrop | StackOpFusion | FuseNumericComparisonJump |
+            RemoveDeadLocalStores | RemoveRedundantConvertBeforeCat,
     }
 }
