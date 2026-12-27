@@ -134,8 +134,10 @@ internal static class IrControlFlowSimplifier
             {
                 flow ??= getFlow(function);
                 var consumed = flow.GetConsumedValues(term);
-                if (consumed is [{ Kind: var leftRelKind, EffectiveIntRange: { } leftRange }, { Kind: var rightRelKind, EffectiveIntRange: { } rightRange }] &&
-                    IrOptimizer.IsNonFaultingIntegerKind(leftRelKind) && IrOptimizer.IsNonFaultingIntegerKind(rightRelKind) &&
+                if (consumed is [var leftRel, var rightRel] &&
+                    leftRel.EffectiveIntRange is { } leftRange &&
+                    rightRel.EffectiveIntRange is { } rightRange &&
+                    IrOptimizer.IsNonFaultingNumeric(leftRel) && IrOptimizer.IsNonFaultingNumeric(rightRel) &&
                     IrDataFlow.TryEvalComparison(op, leftRange, rightRange) is bool taken)
                 {
                     int chosenTarget = taken ? relTaken : relFall;
@@ -149,8 +151,8 @@ internal static class IrControlFlowSimplifier
                 }
 
                 if (relTaken == relFall &&
-                    consumed is [{ Kind: var leftKind }, { Kind: var rightKind }] &&
-                    IrOptimizer.IsNonFaultingIntegerKind(leftKind) && IrOptimizer.IsNonFaultingIntegerKind(rightKind))
+                    consumed is [var leftSame, var rightSame] &&
+                    IrOptimizer.IsNonFaultingNumeric(leftSame) && IrOptimizer.IsNonFaultingNumeric(rightSame))
                 {
                     block.Instructions[^1] = new IrInstruction(0, term.Offset, OpCode.DROP) { SourceLocation = term.SourceLocation };
                     block.Instructions.Add(new IrInstruction(0, term.Offset, OpCode.DROP));

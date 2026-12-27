@@ -79,7 +79,7 @@ public static partial class IrDataFlow
                     {
                         if (inputs[0].IntConstant.HasValue)
                             return fresh(IrValueKind.Integer, inputs[0].IntConstant, null, null);
-                        if (inputs[0].Kind == IrValueKind.Integer && inputs[0].IntRange is { } convRange)
+                        if (inputs[0].EffectiveIntRange is { } convRange)
                             return fresh(IrValueKind.Integer, null, null, convRange);
                         if (inputs[0].Kind == IrValueKind.Boolean)
                         {
@@ -130,8 +130,24 @@ public static partial class IrDataFlow
                     return fresh(IrValueKind.Boolean, null, nzConst != BigInteger.Zero, null);
                 if (inputs is [{ BoolConstant: { } nzBool }])
                     return fresh(IrValueKind.Boolean, null, nzBool, null);
-                if (inputs is [{ IntRange: { } nzRange }] && (nzRange.Min > BigInteger.Zero || nzRange.Max < BigInteger.Zero))
-                    return fresh(IrValueKind.Boolean, null, true, null);
+                if (inputs is [{ EffectiveIntRange: { } nzRange }])
+                {
+                    if (nzRange.Min > BigInteger.Zero || nzRange.Max < BigInteger.Zero)
+                        return fresh(IrValueKind.Boolean, null, true, null);
+                    if (nzRange.Min.IsZero && nzRange.Max.IsZero)
+                        return fresh(IrValueKind.Boolean, null, false, null);
+                }
+                if (inputs.Length == 1)
+                {
+                    return fresh(IrValueKind.Boolean, null, null, null) with
+                    {
+                        Predicate = new IrBranchPredicate(
+                            IrBranchPredicateKind.IntNotEqual,
+                            inputs[0].SourceSlot,
+                            inputs[0].Id,
+                            IrIntRange.Exact(BigInteger.Zero)),
+                    };
+                }
                 return fresh(IrValueKind.Boolean, null, null, null);
 
             case OpCode.ISTYPE:
@@ -179,9 +195,9 @@ public static partial class IrDataFlow
                     {
                         return fresh(IrValueKind.Boolean, null, wx >= wa && wx < wb, null);
                     }
-                    if (inputs[0].Kind == IrValueKind.Integer &&
-                        inputs[1].Kind == IrValueKind.Integer &&
-                        inputs[2].Kind == IrValueKind.Integer &&
+                    if (IrOptimizer.IsNonFaultingNumeric(inputs[0]) &&
+                        IrOptimizer.IsNonFaultingNumeric(inputs[1]) &&
+                        IrOptimizer.IsNonFaultingNumeric(inputs[2]) &&
                         inputs[0].EffectiveIntRange is { } rx &&
                         inputs[1].EffectiveIntRange is { } ra &&
                         inputs[2].EffectiveIntRange is { } rb)
@@ -424,7 +440,15 @@ public static partial class IrDataFlow
                 return fresh(IrValueKind.Boolean, null, folded, null);
         }
 
-        if (inputs is [{ Kind: IrValueKind.Integer, EffectiveIntRange: { } lr }, { Kind: IrValueKind.Integer, EffectiveIntRange: { } rr }])
+        if (inputs is [var lRangeVal, var rRangeVal] &&
+            lRangeVal.EffectiveIntRange is { } lr &&
+            rRangeVal.EffectiveIntRange is { } rr &&
+            ((op is OpCode.EQUAL or OpCode.NOTEQUAL &&
+              lRangeVal.Kind == IrValueKind.Integer &&
+              rRangeVal.Kind == IrValueKind.Integer) ||
+             (op is OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL or OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE &&
+              IrOptimizer.IsNonFaultingNumeric(lRangeVal) &&
+              IrOptimizer.IsNonFaultingNumeric(rRangeVal))))
         {
             bool? rangeCmp = TryEvalComparison(op, lr, rr);
             if (rangeCmp.HasValue)
@@ -489,8 +513,8 @@ public static partial class IrDataFlow
         }
 
         if (inputs.Length == 2 &&
-            inputs[0].Kind == IrValueKind.Integer &&
-            inputs[1].Kind == IrValueKind.Integer &&
+            inputs[0].Kind is IrValueKind.Integer or IrValueKind.Unknown &&
+            inputs[1].Kind is IrValueKind.Integer or IrValueKind.Unknown &&
             op is OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE or OpCode.NUMEQUAL or OpCode.NUMNOTEQUAL)
         {
             IrBranchPredicateKind predKind = op switch
@@ -503,7 +527,12 @@ public static partial class IrDataFlow
                 _ => IrBranchPredicateKind.IntNotEqual,
             };
 
-            if (inputs[1].EffectiveIntRange is { } rhsRange)
+            // LT/LE/GT/GE return false on Null without calling GetInteger(), so the false outcome only
+            // proves GetInteger() succeeded when both operands were already proven non-null.
+            bool isNullSafeRel = op is OpCode.LT or OpCode.LE or OpCode.GT or OpCode.GE;
+            bool nonNullOnFalse = !isNullSafeRel || (inputs[0].IsKnownNonNull && inputs[1].IsKnownNonNull);
+
+            if (inputs[1].EffectiveIntRange is { } rhsRange && IrOptimizer.IsNonFaultingNumeric(inputs[1]))
             {
                 if (inputs[0].SizeOfValueId is not null || inputs[0].SizeOfSlot is not null)
                 {
@@ -514,10 +543,17 @@ public static partial class IrDataFlow
                 }
                 return fresh(IrValueKind.Boolean, null, null, null) with
                 {
-                    Predicate = new IrBranchPredicate(predKind, inputs[0].SourceSlot, inputs[0].Id, rhsRange, CompareToSize: false),
+                    Predicate = new IrBranchPredicate(
+                        predKind,
+                        inputs[0].SourceSlot,
+                        inputs[0].Id,
+                        rhsRange,
+                        CompareToSize: false,
+                        NonNullProven: true,
+                        NegatedNonNullProven: nonNullOnFalse),
                 };
             }
-            if (inputs[0].EffectiveIntRange is { } lhsRange)
+            if (inputs[0].EffectiveIntRange is { } lhsRange && IrOptimizer.IsNonFaultingNumeric(inputs[0]))
             {
                 IrBranchPredicateKind flipped = FlipRelationalKind(predKind);
                 if (inputs[1].SizeOfValueId is not null || inputs[1].SizeOfSlot is not null)
@@ -529,7 +565,14 @@ public static partial class IrDataFlow
                 }
                 return fresh(IrValueKind.Boolean, null, null, null) with
                 {
-                    Predicate = new IrBranchPredicate(flipped, inputs[1].SourceSlot, inputs[1].Id, lhsRange, CompareToSize: false),
+                    Predicate = new IrBranchPredicate(
+                        flipped,
+                        inputs[1].SourceSlot,
+                        inputs[1].Id,
+                        lhsRange,
+                        CompareToSize: false,
+                        NonNullProven: true,
+                        NegatedNonNullProven: nonNullOnFalse),
                 };
             }
         }

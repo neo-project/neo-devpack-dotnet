@@ -31,8 +31,11 @@ public static partial class IrDataFlow
         }
 
         if (IrOpStackEffect.IsRelationalBranch(branchOp) &&
-            consumed is [{ Kind: IrValueKind.Integer or IrValueKind.Boolean, EffectiveIntRange: { } lr },
-            { Kind: IrValueKind.Integer or IrValueKind.Boolean, EffectiveIntRange: { } rr }])
+            consumed is [var l, var r] &&
+            IrOptimizer.IsNonFaultingNumeric(l) &&
+            IrOptimizer.IsNonFaultingNumeric(r) &&
+            l.EffectiveIntRange is { } lr &&
+            r.EffectiveIntRange is { } rr)
         {
             return TryEvalComparison(branchOp, lr, rr);
         }
@@ -125,10 +128,30 @@ public static partial class IrDataFlow
 
                 case IrBranchPredicateKind.IsType when predicate.TargetKind != IrValueKind.Unknown:
                     IrValueKind narrowedKind = predicate.TargetKind;
-                    NarrowSlot(predicate.TargetSlot, s => s.Kind == IrValueKind.Unknown ? new IrSlotValue(narrowedKind) : s);
-                    NarrowStackValueId(predicate.TargetValueId, v => v.Kind == IrValueKind.Unknown
-                        ? v with { Kind = narrowedKind, KnownNonNull = false }
-                        : v);
+                    NarrowSlot(predicate.TargetSlot, s =>
+                    {
+                        if (s.Kind != IrValueKind.Unknown)
+                            return s;
+                        if (narrowedKind == IrValueKind.Integer && s.IntRange is { } existingRange)
+                        {
+                            return existingRange.IsConstant
+                                ? new IrSlotValue(IrValueKind.Integer, IntConstant: existingRange.Min)
+                                : new IrSlotValue(IrValueKind.Integer, IntRange: existingRange);
+                        }
+                        return new IrSlotValue(narrowedKind);
+                    });
+                    NarrowStackValueId(predicate.TargetValueId, v =>
+                    {
+                        if (v.Kind != IrValueKind.Unknown)
+                            return v;
+                        if (narrowedKind == IrValueKind.Integer && v.IntRange is { } existingRange)
+                        {
+                            return existingRange.IsConstant
+                                ? v with { Kind = IrValueKind.Integer, IntConstant = existingRange.Min, IntRange = null, KnownNonNull = false }
+                                : v with { Kind = IrValueKind.Integer, IntRange = existingRange, KnownNonNull = false };
+                        }
+                        return v with { Kind = narrowedKind, IntRange = null, KnownNonNull = false };
+                    });
                     break;
 
                 case IrBranchPredicateKind.IsNotType:
@@ -147,7 +170,7 @@ public static partial class IrDataFlow
                             NarrowStackValueId(predicate.TargetValueId, v => IntersectStackIntRange(v, sizeBound));
                         }
                     }
-                    else
+                    else if (predicate.NonNullProven)
                     {
                         NarrowSlot(predicate.TargetSlot, s => NarrowSlotRange(s, predicate.Kind, cmpRange));
                         NarrowStackValueId(predicate.TargetValueId, v => NarrowStackRange(v, predicate.Kind, cmpRange));
@@ -202,19 +225,31 @@ public static partial class IrDataFlow
             if (!isTakenEdge)
                 relKind = NegateRelationalKind(relKind);
 
-            if (right.EffectiveIntRange is { } rightRange)
+            if (right.EffectiveIntRange is { } rightRange && IrOptimizer.IsNonFaultingNumeric(right))
             {
                 if (left.SizeOfValueId is not null || left.SizeOfSlot is not null)
                     ApplyPredicate(new IrBranchPredicate(relKind, left.SizeOfSlot, left.SizeOfValueId, rightRange, CompareToSize: true));
                 ApplyPredicate(new IrBranchPredicate(relKind, left.SourceSlot, left.Id, rightRange, CompareToSize: false));
             }
+            else
+            {
+                // Direct relational branches unconditionally call GetInteger() on both operands,
+                // proving non-null numeric convertibility on both outgoing edges even without a bound.
+                NarrowSlot(left.SourceSlot, static s => EnsureSlotNumericProven(s));
+                NarrowStackValueId(left.Id, static v => EnsureStackNumericProven(v));
+            }
 
-            if (left.EffectiveIntRange is { } leftRange)
+            if (left.EffectiveIntRange is { } leftRange && IrOptimizer.IsNonFaultingNumeric(left))
             {
                 IrBranchPredicateKind flipped = FlipRelationalKind(relKind);
                 if (right.SizeOfValueId is not null || right.SizeOfSlot is not null)
                     ApplyPredicate(new IrBranchPredicate(flipped, right.SizeOfSlot, right.SizeOfValueId, leftRange, CompareToSize: true));
                 ApplyPredicate(new IrBranchPredicate(flipped, right.SourceSlot, right.Id, leftRange, CompareToSize: false));
+            }
+            else
+            {
+                NarrowSlot(right.SourceSlot, static s => EnsureSlotNumericProven(s));
+                NarrowStackValueId(right.Id, static v => EnsureStackNumericProven(v));
             }
         }
 
@@ -320,28 +355,48 @@ public static partial class IrDataFlow
             : value with { IntConstant = null, IntRange = narrowed };
     }
 
+    private static IrSlotValue EnsureSlotNumericProven(IrSlotValue slot)
+        => slot.Kind == IrValueKind.Unknown && !slot.IntRange.HasValue
+            ? slot with { IntRange = IrIntRange.Full, KnownNonNull = true }
+            : slot;
+
+    private static IrStackValue EnsureStackNumericProven(IrStackValue value)
+        => value.Kind == IrValueKind.Unknown && !value.IntRange.HasValue
+            ? value with { IntRange = IrIntRange.Full, KnownNonNull = true }
+            : value;
+
     private static IrSlotValue NarrowSlotRange(IrSlotValue slot, IrBranchPredicateKind kind, IrIntRange rhs)
     {
-        if (slot.Kind != IrValueKind.Integer)
+        if (slot.Kind is not (IrValueKind.Integer or IrValueKind.Unknown))
             return slot;
         IrIntRange current = slot.EffectiveIntRange ?? IrIntRange.Full;
         if (NarrowIntRangeByRelation(current, kind, rhs) is not { } narrowed)
             return slot;
-        return narrowed.IsConstant
-            ? new IrSlotValue(IrValueKind.Integer, IntConstant: narrowed.Min)
-            : new IrSlotValue(IrValueKind.Integer, IntRange: narrowed);
+        if (slot.Kind == IrValueKind.Integer)
+        {
+            return narrowed.IsConstant
+                ? new IrSlotValue(IrValueKind.Integer, IntConstant: narrowed.Min)
+                : new IrSlotValue(IrValueKind.Integer, IntRange: narrowed);
+        }
+        // Preserve Kind = Unknown (the runtime item may be Boolean or <=32-byte ByteString) and never set IntConstant,
+        // so ISTYPE Integer, CONVERT Integer, and EQUAL remain sound while numeric range proofs propagate.
+        return slot with { IntRange = narrowed, KnownNonNull = true };
     }
 
     private static IrStackValue NarrowStackRange(IrStackValue value, IrBranchPredicateKind kind, IrIntRange rhs)
     {
-        if (value.Kind != IrValueKind.Integer)
+        if (value.Kind is not (IrValueKind.Integer or IrValueKind.Unknown))
             return value;
         IrIntRange current = value.EffectiveIntRange ?? IrIntRange.Full;
         if (NarrowIntRangeByRelation(current, kind, rhs) is not { } narrowed)
             return value;
-        return narrowed.IsConstant
-            ? value with { IntConstant = narrowed.Min, IntRange = null }
-            : value with { IntConstant = null, IntRange = narrowed };
+        if (value.Kind == IrValueKind.Integer)
+        {
+            return narrowed.IsConstant
+                ? value with { IntConstant = narrowed.Min, IntRange = null }
+                : value with { IntConstant = null, IntRange = narrowed };
+        }
+        return value with { IntRange = narrowed, KnownNonNull = true };
     }
 
 }

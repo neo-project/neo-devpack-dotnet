@@ -15,6 +15,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace Neo.SmartContract.Analyzer
 {
@@ -50,6 +51,27 @@ namespace Neo.SmartContract.Analyzer
             context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
             context.EnableConcurrentExecution();
             context.RegisterSyntaxNodeAction(AnalyzeSyntax, SyntaxKind.InvocationExpression);
+            context.RegisterOperationAction(AnalyzeConversion, OperationKind.Conversion);
+        }
+
+        private static void AnalyzeConversion(OperationAnalysisContext context)
+        {
+            if (context.Operation is not IConversionOperation conversion)
+                return;
+
+            if (conversion.Operand.Type?.SpecialType != SpecialType.System_String)
+                return;
+
+            if (conversion.Type is INamedTypeSymbol { Name: "ReadOnlySpan", Arity: 1 } spanType &&
+                spanType.ContainingNamespace.ToDisplayString() == "System" &&
+                spanType.TypeArguments[0].SpecialType == SpecialType.System_Char)
+            {
+                var diagnostic = Diagnostic.Create(
+                    Rule,
+                    conversion.Syntax.GetLocation(),
+                    "implicit operator ReadOnlySpan<char>(string)");
+                context.ReportDiagnostic(diagnostic);
+            }
         }
 
         private void AnalyzeSyntax(SyntaxNodeAnalysisContext context)

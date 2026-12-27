@@ -371,16 +371,7 @@ namespace Neo.Compiler
                 throw CompilationException.UnsupportedSyntax(syntax, "Internal compiler error: Statement stack mismatch in foreach statement handling. This is a compiler bug that should be reported.");
         }
 
-        private static bool IsSpanType(ITypeSymbol type)
-        {
-            if (type is not INamedTypeSymbol named)
-                return false;
-
-            if (named.Name is not ("Span" or "ReadOnlySpan"))
-                return false;
-
-            return named.ContainingNamespace.ToDisplayString() == "System";
-        }
+        private static bool IsSpanType(ITypeSymbol type) => type.IsSpanType();
 
         /// <summary>
         /// Converts a 'foreach' statement (with variable declarations) that iterates over an array,
