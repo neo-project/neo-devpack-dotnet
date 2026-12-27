@@ -301,9 +301,10 @@ public class CallbackContract : SmartContract
         [TestMethod]
         public void Test_UpdateAnalyzer_SharedReachableInstructions_UnreachableAndNopParity()
         {
-            // Unreachable update + unreachable invalid CALLT token after RET must be ignored without mutating NEF/Manifest.
+            // Removing the unreachable prefix would move the method entry to offset zero.
             byte[] unreachableScript =
             [
+                (byte)OpCode.PUSH1,
                 (byte)OpCode.RET,
                 (byte)OpCode.CALLT, 0x00, 0x00,
                 (byte)OpCode.CALLT, 0xff, 0xff,
@@ -321,14 +322,14 @@ public class CallbackContract : SmartContract
                 }
             ];
             NefFile unreachableNef = CreateNefFile(unreachableScript, updateToken);
-            ContractManifest unreachableManifest = CreateSingleMethodManifest("main", 0);
+            ContractManifest unreachableManifest = CreateSingleMethodManifest("main", 1);
             byte[] originalScriptBytes = ((ReadOnlyMemory<byte>)unreachableNef.Script).ToArray();
 
             SecurityAnalysisContext unreachableCtx = SecurityAnalysisContext.Create(unreachableNef, unreachableManifest);
             Assert.IsFalse(UpdateAnalyzer.AnalyzeUpdate(unreachableCtx));
             Assert.IsFalse(UpdateAnalyzer.AnalyzeDestroy(unreachableCtx));
             CollectionAssert.AreEqual(originalScriptBytes, ((ReadOnlyMemory<byte>)unreachableNef.Script).ToArray());
-            Assert.AreEqual(0, unreachableManifest.Abi.Methods[0].Offset);
+            Assert.AreEqual(1, unreachableManifest.Abi.Methods[0].Offset);
 
             // NOP between PUSHDATA1 "update", PUSHDATA1 hash, and SYSCALL System.Contract.Call is still detected.
             byte[] updateBytes = Encoding.UTF8.GetBytes("update");
