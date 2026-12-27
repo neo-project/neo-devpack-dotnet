@@ -341,6 +341,24 @@ public class UnitTest_ExtendedPropertyPatterns
                     public int B;
                 }
 
+                public class CountingGetters
+                {
+                    public int Reads;
+                    public int InnerReads;
+                    public bool ReturnNull;
+                    public int A => ++Reads;
+                    public int B => ++Reads;
+
+                    public CountingGetters? Inner
+                    {
+                        get
+                        {
+                            InnerReads++;
+                            return ReturnNull ? null : this;
+                        }
+                    }
+                }
+
                 public class CountingOuter
                 {
                     public int Reads;
@@ -415,6 +433,22 @@ public class UnitTest_ExtendedPropertyPatterns
                     var o = new CountingOuter();
                     bool matched = o is { Inner: _, Inner.A: 1 };
                     return (matched ? 10 : 0) + o.Reads;
+                }
+
+                [DisplayName("discardedLeafThenSibling")]
+                public static int DiscardedLeafThenSibling()
+                {
+                    var o = new CountingGetters();
+                    bool matched = o is { Inner.A: _, Inner.B: 1 };
+                    return (matched ? 100 : 0) + o.InnerReads * 10 + o.Reads;
+                }
+
+                [DisplayName("discardedLeafOnly")]
+                public static int DiscardedLeafOnly(bool returnNull)
+                {
+                    var o = new CountingGetters { ReturnNull = returnNull };
+                    bool matched = o is { Inner.A: var _ };
+                    return (matched ? 100 : 0) + o.InnerReads * 10 + o.Reads;
                 }
 
                 [DisplayName("sharedInnerNull")]
@@ -691,6 +725,9 @@ public class UnitTest_ExtendedPropertyPatterns
         Assert.AreEqual(new BigInteger(11), contract.SharedInnerMatch(), $"sharedInnerMatch [{optimization}]");
         Assert.AreEqual(new BigInteger(11), contract.SharedInnerNestedAndPath(), $"sharedInnerNestedAndPath [{optimization}]");
         Assert.AreEqual(new BigInteger(11), contract.SharedInnerDiscardThenPath(), $"sharedInnerDiscardThenPath [{optimization}]");
+        Assert.AreEqual(new BigInteger(111), contract.DiscardedLeafThenSibling(), $"discardedLeafThenSibling [{optimization}]");
+        Assert.AreEqual(new BigInteger(110), contract.DiscardedLeafOnly(false), $"discardedLeafOnly [{optimization}]");
+        Assert.AreEqual(new BigInteger(10), contract.DiscardedLeafOnly(true), $"discardedLeafOnlyNull [{optimization}]");
         Assert.AreEqual(new BigInteger(1), contract.SharedInnerNull(), $"sharedInnerNull [{optimization}]");
         Assert.AreEqual(new BigInteger(1), contract.SharedInnerDiscardThenPathNull(), $"sharedInnerDiscardThenPathNull [{optimization}]");
         Assert.AreEqual(new BigInteger(111), contract.DeepSharedPrefix(), $"deepSharedPrefix [{optimization}]");
@@ -734,6 +771,12 @@ public class UnitTest_ExtendedPropertyPatterns
 
         [DisplayName("sharedInnerDiscardThenPath")]
         public abstract BigInteger SharedInnerDiscardThenPath();
+
+        [DisplayName("discardedLeafThenSibling")]
+        public abstract BigInteger DiscardedLeafThenSibling();
+
+        [DisplayName("discardedLeafOnly")]
+        public abstract BigInteger DiscardedLeafOnly(bool returnNull);
 
         [DisplayName("sharedInnerNull")]
         public abstract BigInteger SharedInnerNull();

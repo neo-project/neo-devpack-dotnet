@@ -148,12 +148,16 @@ internal partial class MethodConvert
             }
 
             List<ExpressionSyntax> memberChain = FlattenSubpatternMemberChain(subpattern, memberExpression);
+            int accessCount = GetSubpatternAccessCount(subpattern.Pattern, memberChain.Count);
+            if (accessCount == 0)
+                continue;
+
             SubpatternPrefixNode?[] prefixNodes = new SubpatternPrefixNode?[memberChain.Count];
             SubpatternPrefixNode? walk = prefixNode;
             SubpatternPrefixNode? cachedNode = null;
             int startIndex = 0;
 
-            for (int i = 0; i < memberChain.Count; i++)
+            for (int i = 0; i < accessCount; i++)
             {
                 ISymbol? memberSymbol = GetCanonicalSubpatternMemberSymbol(model, memberChain[i]);
                 if (walk is not null && memberSymbol is not null && walk.Children.TryGetValue(memberSymbol, out SubpatternPrefixNode? nextNode))
@@ -175,7 +179,8 @@ internal partial class MethodConvert
             SubpatternPrefixNode? leafNode = prefixNodes[memberChain.Count - 1];
             byte? existingLeafSlot = startIndex == memberChain.Count ? cachedNode!.Slot : null;
 
-            if (subpattern.Pattern is DiscardPatternSyntax && existingLeafSlot.HasValue)
+            bool discardLeaf = accessCount < memberChain.Count;
+            if (discardLeaf && startIndex == accessCount && cachedNode is { NullChecked: true })
                 continue;
 
             byte? directPatternSlot = null;
@@ -205,8 +210,7 @@ internal partial class MethodConvert
                     AccessSlot(OpCode.LDLOC, localIndex);
                 }
 
-                bool leafConsumedByCache = false;
-                for (int i = startIndex; i < memberChain.Count; i++)
+                for (int i = startIndex; i < accessCount; i++)
                 {
                     bool isIntermediate = i < memberChain.Count - 1;
                     if (prefixNodes[i] is { Slot: byte lazyCacheSlot, InitializedSlot: byte lazyInitSlot, DefinitelyInitialized: false } lazyNode)
@@ -238,10 +242,7 @@ internal partial class MethodConvert
                         lazyNode.DefinitelyInitialized = true;
                         lazyNode.MemberType = lazyMemberType;
                         if (consumeLeafIntoSlot)
-                        {
-                            leafConsumedByCache = true;
                             directPatternSlot = lazyCacheSlot;
-                        }
 
                         if (isIntermediate)
                         {
@@ -269,7 +270,6 @@ internal partial class MethodConvert
                         if (!isIntermediate && subpattern.Pattern is not ConstantPatternSyntax)
                         {
                             AccessSlot(OpCode.STLOC, cacheSlot);
-                            leafConsumedByCache = true;
                             directPatternSlot = cacheSlot;
                         }
                         else
@@ -287,10 +287,9 @@ internal partial class MethodConvert
                         currentReceiverType = GetNonNullableValueType(memberType);
                 }
 
-                if (subpattern.Pattern is DiscardPatternSyntax)
+                if (discardLeaf)
                 {
-                    if (!leafConsumedByCache)
-                        AddInstruction(OpCode.DROP);
+                    AddInstruction(OpCode.DROP);
                     continue;
                 }
             }
@@ -480,7 +479,8 @@ internal partial class MethodConvert
 
                     SubpatternPrefixNode node = currentNode;
                     bool complete = true;
-                    for (int i = 0; i < chain.Count; i++)
+                    int accessCount = GetSubpatternAccessCount(subpattern.Pattern, chain.Count);
+                    for (int i = 0; i < accessCount; i++)
                     {
                         ISymbol? memberSymbol = GetCanonicalSubpatternMemberSymbol(model, chain[i]);
                         if (memberSymbol is null)
@@ -508,6 +508,16 @@ internal partial class MethodConvert
                 }
                 break;
         }
+    }
+
+    private static int GetSubpatternAccessCount(PatternSyntax pattern, int memberCount)
+    {
+        // A discard needs the intermediate null checks but never reads the final member.
+        while (pattern is ParenthesizedPatternSyntax parenthesized)
+            pattern = parenthesized.Pattern;
+        return pattern is DiscardPatternSyntax or VarPatternSyntax { Designation: DiscardDesignationSyntax }
+            ? memberCount - 1
+            : memberCount;
     }
 
     private static ISymbol? GetCanonicalSubpatternMemberSymbol(SemanticModel model, ExpressionSyntax segment)
