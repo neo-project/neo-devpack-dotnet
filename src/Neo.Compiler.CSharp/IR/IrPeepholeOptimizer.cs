@@ -166,7 +166,7 @@ internal static partial class IrPeepholeOptimizer
                     if (flow.GetProducedValues(ins) is [{ BoolConstant: bool dataFlowCmpBool }] &&
                         flow.GetConsumedValues(ins) is [var cmpL, var cmpR] &&
                         ((op is OpCode.EQUAL or OpCode.NOTEQUAL) ||
-                         (IrOptimizer.IsNonFaultingIntegerKind(cmpL.Kind) && IrOptimizer.IsNonFaultingIntegerKind(cmpR.Kind))))
+                         (IrOptimizer.IsNonFaultingNumeric(cmpL) && IrOptimizer.IsNonFaultingNumeric(cmpR))))
                     {
                         IrInstruction first = dst[^2];
                         dst.RemoveAt(dst.Count - 1);
@@ -259,6 +259,36 @@ internal static partial class IrPeepholeOptimizer
                         continue;
                     }
 
+                    // CONVERT ByteString; CAT -> CAT (CAT pops both operands via GetSpan() and faults identically).
+                    if (op == OpCode.CAT &&
+                        prev.OpCode == OpCode.CONVERT &&
+                        prev.Operand.Length == 1 &&
+                        (StackItemType)prev.Operand.Span[0] == StackItemType.ByteString)
+                    {
+                        dst[^1] = ins;
+                        conversionsRemoved++;
+                        instructionsEliminated++;
+                        continue;
+                    }
+
+                    // Boolean literal binary folding: PUSHT/PUSHF; PUSHT/PUSHF; BOOLAND/BOOLOR -> PUSHT/PUSHF.
+                    if (op is OpCode.BOOLAND or OpCode.BOOLOR &&
+                        dst.Count >= 2 &&
+                        dst[^2].OpCode is OpCode.PUSHT or OpCode.PUSHF &&
+                        prev.OpCode is OpCode.PUSHT or OpCode.PUSHF)
+                    {
+                        bool leftBool = dst[^2].OpCode == OpCode.PUSHT;
+                        bool rightBool = prev.OpCode == OpCode.PUSHT;
+                        bool resultBool = op == OpCode.BOOLAND ? (leftBool && rightBool) : (leftBool || rightBool);
+                        IrInstruction first = dst[^2];
+                        dst.RemoveAt(dst.Count - 1);
+                        dst[^1] = first.CloneWith(
+                            opCode: resultBool ? OpCode.PUSHT : OpCode.PUSHF,
+                            operand: ReadOnlyMemory<byte>.Empty);
+                        instructionsEliminated += 2;
+                        continue;
+                    }
+
                     // Boolean literal + NOT -> inverted Boolean literal.
                     if (op == OpCode.NOT && prev.OpCode is OpCode.PUSHT or OpCode.PUSHF)
                     {
@@ -287,7 +317,7 @@ internal static partial class IrPeepholeOptimizer
                         continue;
                     }
 
-                    // Stack permutation simplifications.
+                    // Stack permutation simplifications and producer reordering.
                     if (op == OpCode.SWAP)
                     {
                         if (prev.OpCode == OpCode.SWAP)
@@ -310,6 +340,37 @@ internal static partial class IrPeepholeOptimizer
                             instructionsEliminated++;
                             continue;
                         }
+                        if (dst.Count >= 2 &&
+                            dst[^2].OpCode == OpCode.DUP &&
+                            IsReorderablePurePush(dst[^1].OpCode))
+                        {
+                            // DUP; X; SWAP -> X; OVER.
+                            dst.RemoveAt(dst.Count - 2);
+                            dst.Add(ins.CloneWith(opCode: OpCode.OVER, operand: ReadOnlyMemory<byte>.Empty));
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (dst.Count >= 2 &&
+                            dst[^2].OpCode == OpCode.SWAP &&
+                            IsReorderablePurePush(dst[^1].OpCode))
+                        {
+                            // SWAP; X; SWAP -> X; ROT.
+                            dst.RemoveAt(dst.Count - 2);
+                            dst.Add(ins.CloneWith(opCode: OpCode.ROT, operand: ReadOnlyMemory<byte>.Empty));
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (dst.Count >= 2 &&
+                            IsReorderablePurePush(dst[^2].OpCode) &&
+                            dst[^1].OpCode == OpCode.OVER)
+                        {
+                            // X; OVER; SWAP -> DUP; X.
+                            IrInstruction producer = dst[^2];
+                            dst[^2] = ins.CloneWith(opCode: OpCode.DUP, operand: ReadOnlyMemory<byte>.Empty);
+                            dst[^1] = producer;
+                            instructionsEliminated++;
+                            continue;
+                        }
                     }
 
                     if (op == OpCode.OVER && prev.OpCode == OpCode.SWAP)
@@ -324,6 +385,91 @@ internal static partial class IrPeepholeOptimizer
                         dst[^1] = ins.CloneWith(opCode: OpCode.OVER);
                         instructionsEliminated++;
                         continue;
+                    }
+
+                    if (op == OpCode.ROT)
+                    {
+                        if (prev.OpCode == OpCode.SWAP)
+                        {
+                            // SWAP; ROT -> REVERSE3.
+                            dst[^1] = ins.CloneWith(opCode: OpCode.REVERSE3, operand: ReadOnlyMemory<byte>.Empty);
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (dst.Count >= 2 &&
+                            dst[^2].OpCode == OpCode.ROT &&
+                            prev.OpCode == OpCode.ROT &&
+                            HasProvenStackDepth(block.Id, dst, dst.Count - 2, flow, minDepth: 3))
+                        {
+                            // ROT; ROT; ROT -> empty (when stack depth >= 3).
+                            dst.RemoveRange(dst.Count - 2, 2);
+                            instructionsEliminated += 3;
+                            continue;
+                        }
+                    }
+
+                    if (op == OpCode.REVERSE3)
+                    {
+                        if (prev.OpCode is OpCode.OVER or OpCode.TUCK)
+                        {
+                            // OVER; REVERSE3 -> OVER, TUCK; REVERSE3 -> TUCK.
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (prev.OpCode == OpCode.SWAP)
+                        {
+                            // SWAP; REVERSE3 -> ROT.
+                            dst[^1] = ins.CloneWith(opCode: OpCode.ROT, operand: ReadOnlyMemory<byte>.Empty);
+                            instructionsEliminated++;
+                            continue;
+                        }
+                        if (prev.OpCode == OpCode.REVERSE3 &&
+                            HasProvenStackDepth(block.Id, dst, dst.Count - 1, flow, minDepth: 3))
+                        {
+                            // REVERSE3; REVERSE3 -> empty (when stack depth >= 3).
+                            dst.RemoveAt(dst.Count - 1);
+                            instructionsEliminated += 2;
+                            continue;
+                        }
+                        if (AreTrailingReorderablePurePushes(dst, dst.Count, count: 3))
+                        {
+                            dst.Reverse(dst.Count - 3, 3);
+                            instructionsEliminated++;
+                            continue;
+                        }
+                    }
+
+                    if (op == OpCode.REVERSE4)
+                    {
+                        if (prev.OpCode == OpCode.REVERSE4 &&
+                            HasProvenStackDepth(block.Id, dst, dst.Count - 1, flow, minDepth: 4))
+                        {
+                            // REVERSE4; REVERSE4 -> empty (when stack depth >= 4).
+                            dst.RemoveAt(dst.Count - 1);
+                            instructionsEliminated += 2;
+                            continue;
+                        }
+                        if (AreTrailingReorderablePurePushes(dst, dst.Count, count: 4))
+                        {
+                            dst.Reverse(dst.Count - 4, 4);
+                            instructionsEliminated++;
+                            continue;
+                        }
+                    }
+
+                    if (op == OpCode.REVERSEN &&
+                        IrOpStackEffect.TryDecodePushInteger(prev.OpCode, prev.Operand.Span, out BigInteger revCount) &&
+                        revCount >= 2 &&
+                        revCount <= dst.Count - 1)
+                    {
+                        int n = (int)revCount;
+                        if (AreTrailingReorderablePurePushes(dst, dst.Count - 1, count: n))
+                        {
+                            dst.RemoveAt(dst.Count - 1);
+                            dst.Reverse(dst.Count - n, n);
+                            instructionsEliminated += 2;
+                            continue;
+                        }
                     }
 
                     // DROP cancellations and stack-op fusions.
@@ -369,10 +515,11 @@ internal static partial class IrPeepholeOptimizer
                         }
                         if (dst.Count >= 2 &&
                             dst[^2].OpCode == OpCode.DUP &&
-                            IrOpStackEffect.TryDecodeSlotAccess(prev.OpCode, prev.Operand.Span, out _, out bool midIsStore, out _) &&
-                            midIsStore)
+                            (prev.OpCode is OpCode.REVERSEITEMS or OpCode.CLEARITEMS ||
+                             (IrOpStackEffect.TryDecodeSlotAccess(prev.OpCode, prev.Operand.Span, out _, out bool midIsStore, out _) &&
+                              midIsStore)))
                         {
-                            // DUP; STLOC/STARG/STSFLD; DROP -> STLOC/STARG/STSFLD.
+                            // DUP; STLOC/STARG/STSFLD/REVERSEITEMS/CLEARITEMS; DROP -> middle op directly.
                             dst.RemoveAt(dst.Count - 2);
                             instructionsEliminated += 2;
                             continue;
@@ -446,12 +593,21 @@ internal static partial class IrPeepholeOptimizer
                                 instructionsEliminated++;
                                 continue;
                             }
-                            if (op == OpCode.NUMEQUAL && i + 1 < src.Count && src[i + 1].OpCode == OpCode.NOT)
+                            if (op == OpCode.NUMEQUAL)
                             {
-                                // PUSH0; NUMEQUAL; NOT -> NZ.
+                                if (i + 1 < src.Count && src[i + 1].OpCode == OpCode.NOT)
+                                {
+                                    // PUSH0; NUMEQUAL; NOT -> NZ.
+                                    dst[^1] = prev.CloneWith(opCode: OpCode.NZ, operand: ReadOnlyMemory<byte>.Empty);
+                                    instructionsEliminated += 2;
+                                    i++;
+                                    continue;
+                                }
+
+                                // PUSH0; NUMEQUAL -> NZ; NOT (cheaper in both eras and unlocks NOT; JMPIF -> JMPIFNOT).
                                 dst[^1] = prev.CloneWith(opCode: OpCode.NZ, operand: ReadOnlyMemory<byte>.Empty);
-                                instructionsEliminated += 2;
-                                i++;
+                                dst.Add(ins.CloneWith(opCode: OpCode.NOT, operand: ReadOnlyMemory<byte>.Empty));
+                                rewritten = true;
                                 continue;
                             }
                         }
@@ -460,6 +616,15 @@ internal static partial class IrPeepholeOptimizer
                         {
                             dst[^1] = prev.CloneWith(
                                 opCode: unaryConst != BigInteger.Zero ? OpCode.PUSHT : OpCode.PUSHF,
+                                operand: ReadOnlyMemory<byte>.Empty);
+                            instructionsEliminated++;
+                            continue;
+                        }
+
+                        if (op == OpCode.NOT)
+                        {
+                            dst[^1] = prev.CloneWith(
+                                opCode: unaryConst.IsZero ? OpCode.PUSHT : OpCode.PUSHF,
                                 operand: ReadOnlyMemory<byte>.Empty);
                             instructionsEliminated++;
                             continue;
@@ -552,13 +717,13 @@ internal static partial class IrPeepholeOptimizer
                             instructionsEliminated++;
                             continue;
                         }
-                        if (unaryConst == BigInteger.MinusOne && op is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.XOR)
+                        if (unaryConst == BigInteger.MinusOne && op is OpCode.ADD or OpCode.SUB or OpCode.MUL or OpCode.DIV or OpCode.XOR)
                         {
                             OpCode reducedOp = op switch
                             {
                                 OpCode.ADD => OpCode.DEC,
                                 OpCode.SUB => OpCode.INC,
-                                OpCode.MUL => OpCode.NEGATE,
+                                OpCode.MUL or OpCode.DIV => OpCode.NEGATE,
                                 _ => OpCode.INVERT,
                             };
                             dst[^1] = ins.CloneWith(opCode: reducedOp, operand: ReadOnlyMemory<byte>.Empty);

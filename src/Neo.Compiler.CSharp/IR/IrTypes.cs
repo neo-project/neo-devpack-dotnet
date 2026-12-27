@@ -193,7 +193,9 @@ internal readonly record struct IrBranchPredicate(
     int? TargetValueId,
     IrIntRange? CompareRange = null,
     bool CompareToSize = false,
-    IrValueKind TargetKind = IrValueKind.Unknown)
+    IrValueKind TargetKind = IrValueKind.Unknown,
+    bool NonNullProven = true,
+    bool NegatedNonNullProven = true)
 {
     public IrBranchPredicate Negate() => this with
     {
@@ -209,7 +211,9 @@ internal readonly record struct IrBranchPredicate(
             IrBranchPredicateKind.IntLessOrEqual => IrBranchPredicateKind.IntGreaterThan,
             IrBranchPredicateKind.IntGreaterThan => IrBranchPredicateKind.IntLessOrEqual,
             _ => IrBranchPredicateKind.IntLessThan,
-        }
+        },
+        NonNullProven = NegatedNonNullProven,
+        NegatedNonNullProven = NonNullProven,
     };
 }
 
@@ -265,10 +269,18 @@ public readonly record struct IrStackValue(
             truthy = IntConstant.Value != BigInteger.Zero;
             return true;
         }
-        if (IntRange is { } range && (range.Min > BigInteger.Zero || range.Max < BigInteger.Zero))
+        if (IntRange is { } range)
         {
-            truthy = true;
-            return true;
+            if (range.Min > BigInteger.Zero || range.Max < BigInteger.Zero)
+            {
+                truthy = true;
+                return true;
+            }
+            if (range.Min.IsZero && range.Max.IsZero)
+            {
+                truthy = false;
+                return true;
+            }
         }
         if (Kind == IrValueKind.Null)
         {

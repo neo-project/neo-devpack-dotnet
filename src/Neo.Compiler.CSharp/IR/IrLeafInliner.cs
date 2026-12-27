@@ -28,7 +28,13 @@ internal static class IrLeafInliner
     private const int MaxSingleCallerInlineInstructions = 16;
 
     public static (IrModule Module, IrOptimizationReport Report) InlineLeafFunctions(IrModule module)
+        => InlineLeafFunctions(module, out _);
+
+    public static (IrModule Module, IrOptimizationReport Report) InlineLeafFunctions(
+        IrModule module,
+        out HashSet<IrFunction> modifiedCallers)
     {
+        modifiedCallers = new HashSet<IrFunction>(ReferenceEqualityComparer.Instance);
         IrCallGraph callGraph = module.BuildCallGraph();
         bool hasExplicitRoots = module.Functions.Any(static f => f.IsExported || f.Kind == IrFunctionKind.StaticInitializer);
 
@@ -160,6 +166,7 @@ internal static class IrLeafInliner
                 IrFunction rebuilt = IrOptimizer.RebuildFunction(fn, blocks, fn.HasInitSlot, fn.LocalSlotCount, fn.Locals);
                 updatedFunctions.Add(rebuilt);
                 remap[fn] = rebuilt;
+                modifiedCallers.Add(rebuilt);
                 anyChanged = true;
             }
             else
