@@ -46,8 +46,7 @@ internal partial class MethodConvert
     private void ConvertDeclarationPattern(SemanticModel model, DeclarationPatternSyntax pattern, byte localIndex)
     {
         ITypeSymbol type = model.GetTypeInfo(pattern.Type).Type!;
-        AccessSlot(OpCode.LDLOC, localIndex);
-        IsType(type.GetPatternType());
+        EmitPatternTypeCheck(model, pattern, type, localIndex);
         switch (pattern.Designation)
         {
             case DiscardDesignationSyntax:
@@ -56,11 +55,12 @@ internal partial class MethodConvert
                 ILocalSymbol local = (ILocalSymbol)model.GetDeclaredSymbol(variable)!;
                 AddLocalVariable(local);
                 // Only assign the variable when the type check succeeds.
-                // DUP the IsType result so we can branch on it and still leave it on the stack.
+                // DUP the type-check result so we can branch on it and still leave it on the stack.
                 AddInstruction(OpCode.DUP);
                 JumpTarget skipAssignment = new();
-                Jump(OpCode.JMPIFNOT, skipAssignment);
+                Jump(GetNonNullableValueType(local.Type).IsStructArray() ? OpCode.JMPIFNOT_L : OpCode.JMPIFNOT, skipAssignment);
                 AccessSlot(OpCode.LDLOC, localIndex);
+                CopyStructPatternValue(local.Type);
                 StLocSlot(local);
                 skipAssignment.Instruction = AddInstruction(OpCode.NOP);
                 break;

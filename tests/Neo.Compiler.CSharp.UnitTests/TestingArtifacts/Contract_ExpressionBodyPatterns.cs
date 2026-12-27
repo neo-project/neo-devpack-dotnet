@@ -18,7 +18,7 @@ public abstract class Contract_ExpressionBodyPatterns(Neo.SmartContract.Testing.
     /// <summary>
     /// Optimization: "All"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP3zAVcCAAwDbmVvcGjZKEomBGhxJgVpykAPQFcCAAwDbmVvcGjZKCQFCSIGaMoTl0omBGhxJgVpykAPQFcCAXhwaNkoSiYEaHEmBWnKQA9AVwIBeHBo2ShKJgRocSQECUBpyhG3QFcCAXhwaNkoSiYEaHEkBAhAacqxqkBXBAF4cGjZKEomBGhxJgVpykBo2SFKJgRociYGahqgQGjZIEomBGhzJglrJgQRQBBAD0BXAgF4cGjZKCQFCSIGaMoRl0omBGhxJAQJQGkMAUGXQFcCAQoMAAAAcGhxeGk2QFcCAXhwaNkoSiYEaHEmBWnKQA9AVwMBeHBocWnZKEomBGlyJgZqyiIDDwwCYWJwaHFp2ShKJgRpciYGasoiAw+eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFkAZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ81nf7//xqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnzVr/v//nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BWAlcCAAwDbmVvYFhwaNkoSiYEaHEmBmnKIgMPYUCR135M").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP3zAVcCAAwDbmVvcGjZKEomBGhxJgVpykAPQFcCAAwDbmVvcGjZKCYNaMoTlyYHaHEIIgMJJgVpykAPQFcCAXhwaNkoSiYEaHEmBWnKQA9AVwIBeHBo2ShKJgRocSQECUBpyhG3QFcCAXhwaNkoSiYEaHEkBAhAacqxqkBXBAF4cGjZKEomBGhxJgVpykBo2SFKJgRociYGahqgQGjZIEomBGhzJglrJgQRQBBAD0BXAgF4cGjZKCYNaMoRlyYHaHEIIgMJJAQJQGkMAUGXQFcCAQoMAAAAcGhxeGk2QFcCAXhwaNkoSiYEaHEmBWnKQA9AVwMBeHBocWnZKEomBGlyJgZqyiIDDwwCYWJwaHFp2ShKJgRpciYGasoiAw+eSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfQFkAZKBKyhQyHgP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ81nf7//xqgSsoUMh4D/////wAAAACRSgL///9/MgwDAAAAAAEAAACfnkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAnzVr/v//nkrKFDIeA/////8AAAAAkUoC////fzIMAwAAAAABAAAAn0BWAlcCAAwDbmVvYFhwaNkoSiYEaHEmBmnKIgMPYUDQ7hpW").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -214,23 +214,23 @@ public abstract class Contract_ExpressionBodyPatterns(Neo.SmartContract.Testing.
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwIBeHBo2SgkBQkiBmjKEZdKJgRocSQECUBpDAFBl0A=
+    /// Script: VwIBeHBo2SgmDWjKEZcmB2hxCCIDCSQECUBpDAFBl0A=
     /// INITSLOT 0201 [64 datoshi]
     /// LDARG0 [2 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// ISTYPE 28 'ByteString' [2 datoshi]
-    /// JMPIF 05 [2 datoshi]
-    /// PUSHF [1 datoshi]
-    /// JMP 06 [2 datoshi]
+    /// JMPIFNOT 0D [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// SIZE [4 datoshi]
     /// PUSH1 [1 datoshi]
     /// EQUAL [32 datoshi]
-    /// DUP [2 datoshi]
-    /// JMPIFNOT 04 [2 datoshi]
+    /// JMPIFNOT 07 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// STLOC1 [2 datoshi]
+    /// PUSHT [1 datoshi]
+    /// JMP 03 [2 datoshi]
+    /// PUSHF [1 datoshi]
     /// JMPIF 04 [2 datoshi]
     /// PUSHF [1 datoshi]
     /// RET [0 datoshi]
