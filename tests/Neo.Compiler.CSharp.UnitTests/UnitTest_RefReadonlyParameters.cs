@@ -720,6 +720,12 @@ public class UnitTest_RefReadonlyParameters
                 int[,] matrix = new int[,] { { 3, 4 }, { 5, 6 } };
                 int r15 = ReadInInt(in matrix[1, 0]);                           // 6
 
+                string[] items = { "before" };
+                string r16 = MutateStringArrayAndRead(items, in items[0]!);     // "after"
+
+                s_items = new int[] { 10, 20 };
+                int r17 = MutateStaticIntArrayAndRead(in (s_items[0]!));        // 88
+
                 return (r1 == 99 ? 1 : 0)
                     + (r2 == 99 ? 2 : 0)
                     + (r3 == 99 ? 4 : 0)
@@ -734,7 +740,9 @@ public class UnitTest_RefReadonlyParameters
                     + (r12 == 21 ? 2048 : 0)
                     + (r13 == "after" ? 4096 : 0)
                     + (r14 == 42 && idx == 1 && evalArr[0] == 999 ? 8192 : 0)
-                    + (r15 == 6 ? 16384 : 0);                                   // 32767
+                    + (r15 == 6 ? 16384 : 0)
+                    + (r16 == "after" ? 32768 : 0)
+                    + (r17 == 88 ? 65536 : 0);                                  // 131071
             }
 
             public static int TestArrayElementBoundsProbe(bool singleParam, bool nullArray)
@@ -2172,7 +2180,7 @@ public class UnitTest_RefReadonlyParameters
         Assert.AreEqual(new BigInteger(511), contract.TestSameVariableAliasing());
         Assert.AreEqual(new BigInteger(63), contract.TestStructAndInstanceAliasing());
         Assert.AreEqual(new BigInteger(255), contract.TestNestedAndEdgeCases());
-        Assert.AreEqual(new BigInteger(32767), contract.TestArrayElementAliasing());
+        Assert.AreEqual(new BigInteger(131071), contract.TestArrayElementAliasing());
         Assert.AreEqual(new BigInteger(127), contract.TestRecursiveMixedByRef());
 
         Assert.ThrowsExactly<TestException>(() => contract.TestArrayElementBoundsProbe(true, false));

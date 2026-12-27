@@ -932,11 +932,20 @@ internal partial class MethodConvert
         return map;
     }
 
+    private static ExpressionSyntax UnwrapByRefExpression(ExpressionSyntax expression)
+    {
+        // Parentheses and the null-forgiving operator preserve the storage location.
+        expression = UnwrapParentheses(expression);
+        while (expression is PostfixUnaryExpressionSyntax postfix && postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression))
+            expression = UnwrapParentheses(postfix.Operand);
+        return expression;
+    }
+
     private void UnwrapValueTypeFieldPath(SemanticModel model, ExpressionSyntax expression,
         out ExpressionSyntax rootExpression, out int[] fieldOffsets)
     {
         List<int>? offsets = null;
-        ExpressionSyntax current = UnwrapParentheses(expression);
+        ExpressionSyntax current = UnwrapByRefExpression(expression);
         while (current is MemberAccessExpressionSyntax member &&
             model.GetSymbolInfo(member).Symbol is IFieldSymbol { IsStatic: false } field &&
             IsAddressableField(field) &&
@@ -944,7 +953,7 @@ internal partial class MethodConvert
         {
             offsets ??= [];
             offsets.Add(GetInstanceFieldIndex(field));
-            current = UnwrapParentheses(member.Expression);
+            current = UnwrapByRefExpression(member.Expression);
         }
 
         rootExpression = current;
@@ -961,14 +970,14 @@ internal partial class MethodConvert
     private static ExpressionSyntax UnwrapValueTypeFieldRoot(SemanticModel model, ExpressionSyntax expression, out bool hasFieldPath)
     {
         hasFieldPath = false;
-        ExpressionSyntax current = UnwrapParentheses(expression);
+        ExpressionSyntax current = UnwrapByRefExpression(expression);
         while (current is MemberAccessExpressionSyntax member &&
             model.GetSymbolInfo(member).Symbol is IFieldSymbol { IsStatic: false } field &&
             IsAddressableField(field) &&
             field.ContainingType.IsValueType)
         {
             hasFieldPath = true;
-            current = UnwrapParentheses(member.Expression);
+            current = UnwrapByRefExpression(member.Expression);
         }
         return current;
     }
@@ -1057,8 +1066,7 @@ internal partial class MethodConvert
             };
         }
 
-        ExpressionSyntax unwrapped = UnwrapParentheses(expression);
-        UnwrapValueTypeFieldPath(model, unwrapped, out ExpressionSyntax rootExpr, out int[] structFieldOffsets);
+        UnwrapValueTypeFieldPath(model, expression, out ExpressionSyntax rootExpr, out int[] structFieldOffsets);
 
         if (IsReadOnlyByRef(parameter.RefKind) &&
             rootExpr is ElementAccessExpressionSyntax elementAccess &&
