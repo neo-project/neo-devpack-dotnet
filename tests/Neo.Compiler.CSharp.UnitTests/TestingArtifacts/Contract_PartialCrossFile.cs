@@ -13,12 +13,12 @@ public abstract class Contract_PartialCrossFile(Neo.SmartContract.Testing.SmartC
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_PartialCrossFile"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""getBaseValue"",""parameters"":[],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""testCrossFileCall"",""parameters"":[],""returntype"":""Integer"",""offset"":3,""safe"":false},{""name"":""getMultiplier"",""parameters"":[],""returntype"":""Integer"",""offset"":15,""safe"":false},{""name"":""testCrossFileCallReverse"",""parameters"":[],""returntype"":""Integer"",""offset"":17,""safe"":false},{""name"":""expressionBodyTest"",""parameters"":[],""returntype"":""Integer"",""offset"":29,""safe"":false},{""name"":""complexCrossFileExpression"",""parameters"":[],""returntype"":""Integer"",""offset"":32,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All, NeoIr""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_PartialCrossFile"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""getBaseValue"",""parameters"":[],""returntype"":""Integer"",""offset"":0,""safe"":false},{""name"":""testCrossFileCall"",""parameters"":[],""returntype"":""Integer"",""offset"":3,""safe"":false},{""name"":""getMultiplier"",""parameters"":[],""returntype"":""Integer"",""offset"":7,""safe"":false},{""name"":""testCrossFileCallReverse"",""parameters"":[],""returntype"":""Integer"",""offset"":9,""safe"":false},{""name"":""expressionBodyTest"",""parameters"":[],""returntype"":""Integer"",""offset"":12,""safe"":false},{""name"":""complexCrossFileExpression"",""parameters"":[],""returntype"":""Integer"",""offset"":15,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.3"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
     /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFIAZEAVAGSgSsoUMgQ0KUAVQABkFZ5KyhQyBDQbQABpQFcBAAH0AXBoAGSeSsoUMgQ0BXBoQAP/////AAAAAJFKAv///38yDAMAAAAAAQAAAJ9AT9bJjg==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB0AZEAB9AFAFUAAaUAAaUBXAQAB9AFwaABknnBoQMxK6iA=").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -28,18 +28,13 @@ public abstract class Contract_PartialCrossFile(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwEAAfQBcGgAZJ5KyhQyBDQFcGhA
+    /// Script: VwEAAfQBcGgAZJ5waEA=
     /// INITSLOT 0100 [64 datoshi]
     /// PUSHINT16 F401 [1 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// PUSHINT8 64 [1 datoshi]
     /// ADD [8 datoshi]
-    /// DUP [2 datoshi]
-    /// SIZE [4 datoshi]
-    /// PUSH4 [1 datoshi]
-    /// JMPLE 04 [2 datoshi]
-    /// CALL 05 [512 datoshi]
     /// STLOC0 [2 datoshi]
     /// LDLOC0 [2 datoshi]
     /// RET [0 datoshi]
@@ -84,15 +79,8 @@ public abstract class Contract_PartialCrossFile(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: FQBkoErKFDIENClA
-    /// PUSH5 [1 datoshi]
-    /// PUSHINT8 64 [1 datoshi]
-    /// MUL [8 datoshi]
-    /// DUP [2 datoshi]
-    /// SIZE [4 datoshi]
-    /// PUSH4 [1 datoshi]
-    /// JMPLE 04 [2 datoshi]
-    /// CALL 29 [512 datoshi]
+    /// Script: AfQBQA==
+    /// PUSHINT16 F401 [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testCrossFileCall")]
@@ -102,15 +90,8 @@ public abstract class Contract_PartialCrossFile(Neo.SmartContract.Testing.SmartC
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: AGQVnkrKFDIENBtA
-    /// PUSHINT8 64 [1 datoshi]
-    /// PUSH5 [1 datoshi]
-    /// ADD [8 datoshi]
-    /// DUP [2 datoshi]
-    /// SIZE [4 datoshi]
-    /// PUSH4 [1 datoshi]
-    /// JMPLE 04 [2 datoshi]
-    /// CALL 1B [512 datoshi]
+    /// Script: AGlA
+    /// PUSHINT8 69 [1 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("testCrossFileCallReverse")]

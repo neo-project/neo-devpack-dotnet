@@ -258,19 +258,34 @@ internal static partial class IrPriceGuidedRewriter
         ref int instructionsEliminated,
         ref int instructionsRewritten)
     {
-        if (ConsumesElidedConvert(ins, flow, elidedConvertValueIds))
-            return false;
-
         if (dst.Count < 1 || !IrOpStackEffect.TryDecodePushInteger(dst[^1].OpCode, dst[^1].Operand.Span, out BigInteger rhsConst))
             return false;
 
         OpCode op = ins.OpCode;
         IrSequenceCost curCost = IrOpCodeCostModel.GetInstructionCost(dst[^1]) + IrOpCodeCostModel.GetInstructionCost(ins);
 
-        if (flow.GetConsumedValues(ins) is not [var lhsVal, _] || lhsVal.Kind != IrValueKind.Integer)
+        // PUSH2; POW -> DUP; MUL is unconditionally sound for all stack item types:
+        // both sequences push 1 item onto the stack and fault identically via GetInteger().
+        if (op == OpCode.POW && rhsConst == 2)
+        {
+            IrSequenceCost candCost = IrOpCodeCostModel.GetInstructionCost(OpCode.DUP) + IrOpCodeCostModel.GetInstructionCost(OpCode.MUL);
+            if (candCost.IsStrictlyCheaperThan(curCost))
+            {
+                dst[^1] = ins.CloneWith(opCode: OpCode.DUP, operand: ReadOnlyMemory<byte>.Empty);
+                dst.Add(ins.CloneWith(opCode: OpCode.MUL, operand: ReadOnlyMemory<byte>.Empty));
+                instructionsRewritten++;
+                return true;
+            }
+            return false;
+        }
+
+        if (ConsumesElidedConvert(ins, flow, elidedConvertValueIds))
             return false;
 
-        // POW cheapest realizations for exponents 0, 1, 2.
+        if (flow.GetConsumedValues(ins) is not [var lhsVal, _] || !IrOptimizer.IsNonFaultingNumeric(lhsVal))
+            return false;
+
+        // POW cheapest realizations for exponents 0 and 1.
         if (op == OpCode.POW)
         {
             if (rhsConst.IsZero)
@@ -298,23 +313,12 @@ internal static partial class IrPriceGuidedRewriter
                     }
                 }
             }
-            else if (rhsConst == BigInteger.One)
+            else if (rhsConst == BigInteger.One && lhsVal.Kind == IrValueKind.Integer)
             {
                 if (IrSequenceCost.Zero.IsStrictlyCheaperThan(curCost))
                 {
                     dst.RemoveAt(dst.Count - 1);
                     instructionsEliminated += 2;
-                    return true;
-                }
-            }
-            else if (rhsConst == 2)
-            {
-                IrSequenceCost candCost = IrOpCodeCostModel.GetInstructionCost(OpCode.DUP) + IrOpCodeCostModel.GetInstructionCost(OpCode.MUL);
-                if (candCost.IsStrictlyCheaperThan(curCost))
-                {
-                    dst[^1] = ins.CloneWith(opCode: OpCode.DUP, operand: ReadOnlyMemory<byte>.Empty);
-                    dst.Add(ins.CloneWith(opCode: OpCode.MUL, operand: ReadOnlyMemory<byte>.Empty));
-                    instructionsRewritten++;
                     return true;
                 }
             }
@@ -388,7 +392,7 @@ internal static partial class IrPriceGuidedRewriter
             IrOpStackEffect.TryDecodePushInteger(dst[^1].OpCode, dst[^1].Operand.Span, out BigInteger stackIdx))
         {
             IrSequenceCost curCost = IrOpCodeCostModel.GetInstructionCost(dst[^1]) + IrOpCodeCostModel.GetInstructionCost(ins);
-            bool hasDepthAtLeastOne = HasProvenStackDepthBeforeLast(block, dst, flow, minDepth: 1);
+            bool hasDepthAtLeastOne = IrPeepholeOptimizer.HasProvenStackDepth(block.Id, dst, dst.Count - 1, flow, minDepth: 1);
 
             OpCode? replacement = op switch
             {
@@ -496,41 +500,4 @@ internal static partial class IrPriceGuidedRewriter
 
     private static bool CanDropPureProducer(OpCode opCode)
         => opCode is OpCode.DUP or OpCode.OVER || IrOpStackEffect.IsPureSinglePushProducer(opCode);
-
-    private static bool HasProvenStackDepthBeforeLast(
-        IrOptimizer.MutableBlock block,
-        List<IrInstruction> dst,
-        IrFunctionDataFlow flow,
-        int minDepth)
-    {
-        if (flow.GetBlockEntryStackDepth(block.Id) is not int depth)
-            return false;
-
-        for (int i = 0; i < dst.Count - 1; i++)
-        {
-            IrInstruction cur = dst[i];
-            if (cur.OpCode is OpCode.INITSLOT or OpCode.CLEAR)
-            {
-                depth = 0;
-                continue;
-            }
-            if (cur.OpCode is OpCode.CALL or OpCode.CALL_L or OpCode.CALLT or OpCode.SYSCALL or OpCode.CALLA)
-            {
-                if (cur.CallSignature is not { } sig)
-                    return false;
-                int pops = cur.OpCode == OpCode.CALLA ? 1 + sig.ArgumentCount : sig.ArgumentCount;
-                depth = depth - pops + (sig.ReturnsValue ? 1 : 0);
-                if (depth < 0)
-                    return false;
-                continue;
-            }
-            if (!IrOpStackEffect.TryGetStaticEffect(cur.OpCode, out IrStackEffect eff) || eff.IsDynamic || eff.ClearsStack)
-                return false;
-            depth += eff.NetDelta;
-            if (depth < 0)
-                return false;
-        }
-
-        return depth >= minDepth;
-    }
 }

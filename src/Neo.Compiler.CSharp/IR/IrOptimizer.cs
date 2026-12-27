@@ -191,6 +191,86 @@ public static class IrOptimizer
             StaticSlotRemap = workingModule.StaticSlotRemap,
         };
 
+        // Pass 4b: Re-run leaf inlining after per-function optimization so helpers that shrank to
+        // 0 locals / single-block / within budget (e.g. after dead-store, INITSLOT, or CFG cleanup)
+        // are inlined as well, then clean up callers that received inlined instructions.
+        if (enableInlining)
+        {
+            (IrModule postLeafModule, IrOptimizationReport postLeafReport) =
+                IrLeafInliner.InlineLeafFunctions(currentModule, out HashSet<IrFunction> modifiedCallers);
+            if (postLeafReport.HasChanges)
+            {
+                totalReport += postLeafReport;
+                IrCallGraph postLeafGraph = postLeafModule.BuildCallGraph();
+                HashSet<IrFunction> postNoReturn = new(ReferenceEqualityComparer.Instance);
+                foreach (IrFunction fn in postLeafModule.Functions)
+                {
+                    if (postLeafGraph.IsNoReturn(fn))
+                        postNoReturn.Add(fn);
+                }
+
+                HashSet<int>? postReadOnlyStaticSlots = hasExplicitRoots
+                    ? IrStaticFieldOptimizer.CollectReadOnlyStaticSlots(postLeafModule)
+                    : null;
+
+                Dictionary<IrFunction, IrFunction> postRemap = new(ReferenceEqualityComparer.Instance);
+                List<IrFunction> cleanedFunctions = new(postLeafModule.Functions.Count);
+                bool anyCleaned = false;
+                int cleanupIterations = Math.Min(maxIterations, 2);
+
+                foreach (IrFunction fn in postLeafModule.Functions)
+                {
+                    if (modifiedCallers.Contains(fn))
+                    {
+                        (IrFunction optCaller, IrOptimizationReport callerReport) = OptimizeFunctionCore(
+                            fn,
+                            cleanupIterations,
+                            seedArguments: null,
+                            postNoReturn,
+                            fn.Kind == IrFunctionKind.StaticInitializer ? null : postReadOnlyStaticSlots);
+                        cleanedFunctions.Add(optCaller);
+                        postRemap[fn] = optCaller;
+                        if (!ReferenceEquals(optCaller, fn))
+                            anyCleaned = true;
+                        totalReport += callerReport;
+                    }
+                    else
+                    {
+                        cleanedFunctions.Add(fn);
+                        postRemap[fn] = fn;
+                    }
+                }
+
+                if (anyCleaned)
+                {
+                    for (int i = 0; i < cleanedFunctions.Count; i++)
+                    {
+                        if (ReferenceEquals(cleanedFunctions[i], postLeafModule.Functions[i]))
+                        {
+                            IrFunction cloned = CloneFunction(cleanedFunctions[i]);
+                            cleanedFunctions[i] = cloned;
+                            postRemap[postLeafModule.Functions[i]] = cloned;
+                        }
+                    }
+
+                    RemapTargetFunctions(cleanedFunctions, postRemap);
+                    currentModule = new IrModule(
+                        postLeafModule.ContractName,
+                        postLeafModule.StaticSlotCount,
+                        cleanedFunctions,
+                        postLeafModule.StaticFields,
+                        postLeafModule.MethodTokens)
+                    {
+                        StaticSlotRemap = postLeafModule.StaticSlotRemap,
+                    };
+                }
+                else
+                {
+                    currentModule = postLeafModule;
+                }
+            }
+        }
+
         // Pass 5: Cold-path outlining (LLVM MachineOutliner style) for repeated guard slow paths.
         {
             (currentModule, IrOptimizationReport outlineReport) = IrOutliner.OutlineColdRegions(currentModule);
@@ -414,6 +494,14 @@ public static class IrOptimizer
     internal static bool IsNonFaultingIntegerKind(IrValueKind kind) => kind is
         IrValueKind.Integer or
         IrValueKind.Boolean;
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="value"/> is statically guaranteed non-null
+    /// and convertible via NeoVM <c>GetInteger()</c> without faulting (either <c>Integer</c>/<c>Boolean</c>,
+    /// or an <c>Unknown</c> value that already succeeded a numeric check and carries a proven <see cref="IrIntRange"/>).
+    /// </summary>
+    internal static bool IsNonFaultingNumeric(IrStackValue value)
+        => IsNonFaultingIntegerKind(value.Kind) || value.IntRange.HasValue;
 
     internal static bool IsNonFaultingSizeKind(IrValueKind kind) => kind is
         IrValueKind.Integer or

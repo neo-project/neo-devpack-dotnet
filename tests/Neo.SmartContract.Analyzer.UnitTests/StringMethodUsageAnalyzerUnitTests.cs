@@ -128,5 +128,33 @@ namespace Neo.SmartContract.Analyzer.Test
 
             await VerifyCS.VerifyAnalyzerAsync(test, expected);
         }
+
+        [TestMethod]
+        public async Task StringToReadOnlySpanCharConversion_ShouldReportDiagnostic()
+        {
+            var test = """
+                       using System;
+
+                       class TestClass
+                       {
+                           public void TestMethod(string text, char[] chars)
+                           {
+                               ReadOnlySpan<char> fromVar = {|#0:text|};
+                               ReadOnlySpan<char> fromLiteral = {|#1:"neo"|};
+                               ReadOnlySpan<char> fromCast = {|#2:(ReadOnlySpan<char>)text|};
+                               ReadOnlySpan<char> fromChars = chars;
+                           }
+                       }
+                       """;
+
+            var expected = new[]
+            {
+                VerifyCS.Diagnostic(StringMethodUsageAnalyzer.DiagnosticId).WithLocation(0).WithArguments("implicit operator ReadOnlySpan<char>(string)"),
+                VerifyCS.Diagnostic(StringMethodUsageAnalyzer.DiagnosticId).WithLocation(1).WithArguments("implicit operator ReadOnlySpan<char>(string)"),
+                VerifyCS.Diagnostic(StringMethodUsageAnalyzer.DiagnosticId).WithLocation(2).WithArguments("implicit operator ReadOnlySpan<char>(string)")
+            };
+
+            await VerifyCS.VerifyAnalyzerAsync(test, expected);
+        }
     }
 }

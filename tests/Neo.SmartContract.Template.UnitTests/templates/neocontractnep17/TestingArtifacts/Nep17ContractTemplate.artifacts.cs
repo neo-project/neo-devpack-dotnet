@@ -18,7 +18,7 @@ public abstract class Nep17ContractTemplate(Neo.SmartContract.Testing.SmartContr
     /// <summary>
     /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACIaHR0cHM6Ly9naXRodWIuY29tL25lby1wcm9qZWN0L25lby1kZXZwYWNrLWRvdG5ldC90cmVlL21hc3Rlci9zcmMvTmVvLlNtYXJ0Q29udHJhY3QuVGVtcGxhdGUvdGVtcGxhdGVzL25lb2NvbnRyYWN0bmVwMTcvTmVwMTdDb250cmFjdC5jcwAC/aP6Q0bqUyolj8SX3a3bZDfJ/f8KaXNDb250cmFjdAEAAQX9o/pDRupTKiWPxJfdrdtkN8n9/wZ1cGRhdGUDAAAPAAD9/QMMB0VYQU1QTEVAGEAMAQBB9rRr4kGSXegxStgmBUUQQNshQFcAAXgMAQBBm/ZnzkHmPxiEQFcAAXhK2SgkBkUJIgbKABSzJCUMIFRoZSBhcmd1bWVudCAib3duZXIiIGlzIGludmFsaWQuOgwBAXiLQdWNXuhK2CYFRRBA2yFAVwICeHEMAQFpi3BoQdWNXuhK2CYGRRAiBNshcWl5nnFpEC4ECUBpECoKaEF1VPWUIglpaEE5DOMKCEBXAgN4cQwBAWmLcGhB1Y1e6ErYJgZFECIE2yF6n3FpEC4ECUB4eZcmBAhAaRAqCmhBdVT1lCIJaWhBOQzjCgwBAXmLcGhoQdWNXuhK2CYGRRAiBNshep5QQTkM4woIQFcABHhK2SgkBkUJIgbKABSzJCQMH1RoZSBhcmd1bWVudCAiZnJvbSIgaXMgaW52YWxpZC46eUrZKCQGRQkiBsoAFLMkIgwdVGhlIGFyZ3VtZW50ICJ0byIgaXMgaW52YWxpZC46ehC1JiMMHlRoZSBhbW91bnQgY2Fubm90IGJlIG5lZ2F0aXZlLjp4Qfgn7IwkBAlAerEmDnp5eDUF////JAQJQHt6eXg0BAhAVwAEenl4E8AMCFRyYW5zZmVyQZUBb2F52CYFCSIGeTcAACYfe3p4E8AfDA5vbk5FUDE3UGF5bWVudHlBYn1bUkVADAH/QdWNXuhK2CQJSsoAFCgDOkA07EH4J+yMQFcCATT1JBYMEU5vIEF1dGhvcml6YXRpb24hOnhK2SgkBkUJIgbKABSzJAUJIgR4sXAME293bmVyIG11c3QgYmUgdmFsaWRxaCQEaeA0mHB4DAH/QTkM4wp4aBLADAhTZXRPd25lckGVAW9hQFcAAjSJJBYMEU5vIEF1dGhvcml6YXRpb24hOnmZEC4LDAZhbW91bnQ6eRAqA0B4eZtQNb39//8kDgwJZXhjZXB0aW9uOjU3/f//eZ9KNUb9//9FC3kLeDXf/v//QFcAAjUs////JBYMEU5vIEF1dGhvcml6YXRpb24hOnmZEC4LDAZhbW91bnQ6eRAqA0B5eDVf/f//RTXm/P//eZ5KNfX8//9FC3l4CzWO/v//QDXe/v//QAwFSGVsbG9B1Y1e6EBXAwJ5JgNAeHBo2CYKQS1RCDATzoB4StgkD0rZKCQDOkrKABQoAzpwaErZKCQGRQkiBsoAFLMkBQkiBGixcQwRb3duZXIgbXVzdCBleGlzdHNyaSQEauBoDAH/QTkM4wpoCxLADAhTZXRPd25lckGVAW9hDAVXb3JsZAwFSGVsbG9BOQzjCkBXAAM1Qf7//yQWDBFObyBhdXRob3JpemF0aW9uLjp6eXg3AQBAb5s6hg==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACIaHR0cHM6Ly9naXRodWIuY29tL25lby1wcm9qZWN0L25lby1kZXZwYWNrLWRvdG5ldC90cmVlL21hc3Rlci9zcmMvTmVvLlNtYXJ0Q29udHJhY3QuVGVtcGxhdGUvdGVtcGxhdGVzL25lb2NvbnRyYWN0bmVwMTcvTmVwMTdDb250cmFjdC5jcwAC/aP6Q0bqUyolj8SX3a3bZDfJ/f8KaXNDb250cmFjdAEAAQX9o/pDRupTKiWPxJfdrdtkN8n9/wZ1cGRhdGUDAAAPAAD9/QMMB0VYQU1QTEVAGEAMAQBB9rRr4kGSXegxStgmBUUQQNshQFcAAXgMAQBBm/ZnzkHmPxiEQFcAAXhK2SgkBkUJIgbKABSzJCUMIFRoZSBhcmd1bWVudCAib3duZXIiIGlzIGludmFsaWQuOgwBAXiLQdWNXuhK2CYFRRBA2yFAVwICeHEMAQFpi3BoQdWNXuhK2CYGRRAiBNshcWl5nnFpEC4ECUBpsSQKaEF1VPWUIglpaEE5DOMKCEBXAgN4cQwBAWmLcGhB1Y1e6ErYJgZFECIE2yF6n3FpEC4ECUB4eZcmBAhAabEkCmhBdVT1lCIJaWhBOQzjCgwBAXmLcGhoQdWNXuhK2CYGRRAiBNshep5QQTkM4woIQFcABHhK2SgkBkUJIgbKABSzJCQMH1RoZSBhcmd1bWVudCAiZnJvbSIgaXMgaW52YWxpZC46eUrZKCQGRQkiBsoAFLMkIgwdVGhlIGFyZ3VtZW50ICJ0byIgaXMgaW52YWxpZC46ehC1JiMMHlRoZSBhbW91bnQgY2Fubm90IGJlIG5lZ2F0aXZlLjp4Qfgn7IwkBAlAerEmDnp5eDUF////JAQJQHt6eXg0BAhAVwAEenl4E8AMCFRyYW5zZmVyQZUBb2F52CYFCSIGeTcAACYfe3p4E8AfDA5vbk5FUDE3UGF5bWVudHlBYn1bUkVADAH/QdWNXuhK2CQJSsoAFCgDOkA07EH4J+yMQFcCATT1JBYMEU5vIEF1dGhvcml6YXRpb24hOnhK2SgkBkUJIgbKABSzJAUJIgR4sXAME293bmVyIG11c3QgYmUgdmFsaWRxaCQEaeA0mHB4DAH/QTkM4wp4aBLADAhTZXRPd25lckGVAW9hQFcAAjSJJBYMEU5vIEF1dGhvcml6YXRpb24hOnmZEC4LDAZhbW91bnQ6ebEkA0B4eZtQNb39//8kDgwJZXhjZXB0aW9uOjU3/f//eZ9KNUb9//9FC3kLeDXf/v//QFcAAjUs////JBYMEU5vIEF1dGhvcml6YXRpb24hOnmZEC4LDAZhbW91bnQ6ebEkA0B5eDVf/f//RTXm/P//eZ5KNfX8//9FC3l4CzWO/v//QDXe/v//QAwFSGVsbG9B1Y1e6EBXAwJ5JgNAeHBo2CYKQS1RCDATzoB4StgkD0rZKCQDOkrKABQoAzpwaErZKCQGRQkiBsoAFLMkBQkiBGixcQwRb3duZXIgbXVzdCBleGlzdHNyaSQEauBoDAH/QTkM4wpoCxLADAhTZXRPd25lckGVAW9hDAVXb3JsZAwFSGVsbG9BOQzjCkBXAAM1Qf7//yQWDBFObyBhdXRob3JpemF0aW9uLjp6eXg3AQBAsdm7vQ==").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -106,7 +106,7 @@ public abstract class Nep17ContractTemplate(Neo.SmartContract.Testing.SmartContr
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwACNIkkFgwRTm8gQXV0aG9yaXphdGlvbiE6eZkQLgsMBmFtb3VudDp5ECoDQHh5m1A1vf3//yQODAlleGNlcHRpb246NTf9//95n0o1Rv3//0ULeQt4Nd/+//9A
+    /// Script: VwACNIkkFgwRTm8gQXV0aG9yaXphdGlvbiE6eZkQLgsMBmFtb3VudDp5sSQDQHh5m1A1vf3//yQODAlleGNlcHRpb246NTf9//95n0o1Rv3//0ULeQt4Nd/+//9A
     /// INITSLOT 0002 [64 datoshi]
     /// CALL 89 [512 datoshi]
     /// JMPIF 16 [2 datoshi]
@@ -119,8 +119,8 @@ public abstract class Nep17ContractTemplate(Neo.SmartContract.Testing.SmartContr
     /// PUSHDATA1 616D6F756E74 'amount' [8 datoshi]
     /// THROW [512 datoshi]
     /// LDARG1 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// JMPNE 03 [2 datoshi]
+    /// NZ [4 datoshi]
+    /// JMPIF 03 [2 datoshi]
     /// RET [0 datoshi]
     /// LDARG0 [2 datoshi]
     /// LDARG1 [2 datoshi]
@@ -150,7 +150,7 @@ public abstract class Nep17ContractTemplate(Neo.SmartContract.Testing.SmartContr
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwACNSz///8kFgwRTm8gQXV0aG9yaXphdGlvbiE6eZkQLgsMBmFtb3VudDp5ECoDQHl4NV/9//9FNeb8//95nko19fz//0ULeXgLNY7+//9A
+    /// Script: VwACNSz///8kFgwRTm8gQXV0aG9yaXphdGlvbiE6eZkQLgsMBmFtb3VudDp5sSQDQHl4NV/9//9FNeb8//95nko19fz//0ULeXgLNY7+//9A
     /// INITSLOT 0002 [64 datoshi]
     /// CALL_L 2CFFFFFF [512 datoshi]
     /// JMPIF 16 [2 datoshi]
@@ -163,8 +163,8 @@ public abstract class Nep17ContractTemplate(Neo.SmartContract.Testing.SmartContr
     /// PUSHDATA1 616D6F756E74 'amount' [8 datoshi]
     /// THROW [512 datoshi]
     /// LDARG1 [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// JMPNE 03 [2 datoshi]
+    /// NZ [4 datoshi]
+    /// JMPIF 03 [2 datoshi]
     /// RET [0 datoshi]
     /// LDARG1 [2 datoshi]
     /// LDARG0 [2 datoshi]
