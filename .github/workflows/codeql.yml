@@ -50,13 +50,12 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed="$(git diff --name-only --no-renames HEAD^1 HEAD || true)"
-          if [[ -z "$changed" ]]; then
-            echo "Empty diff; running full CodeQL."
+          if ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$RUNNER_TEMP/changed-files" || [[ ! -s "$RUNNER_TEMP/changed-files" ]]; then
+            echo "Diff unavailable or empty; running full CodeQL."
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -Eq '(^src/|\.(csproj|props|targets)$|^global\.json$|^[Nn]u[Gg]et\.[Cc]onfig$|^\.github/workflows/codeql\.yml$)' <<< "$changed"; then
+          if grep -zEq '(^src/|\.(csproj|props|targets)$|^global\.json$|^[Nn]u[Gg]et\.[Cc]onfig$|^\.github/workflows/codeql\.yml$)' "$RUNNER_TEMP/changed-files"; then
             echo "Source or build configuration changed; running CodeQL."
             echo "run=true" >> "$GITHUB_OUTPUT"
           else

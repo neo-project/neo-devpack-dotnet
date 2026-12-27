@@ -123,12 +123,13 @@ jobs:
         if [[ "${{ github.event_name }}" == "pull_request" ]]; then
           base="${{ github.event.pull_request.base.sha }}"
           head="${{ github.event.pull_request.head.sha }}"
-          changed_all="$(git diff --name-only "$base...$head")"
-          if grep -Eq '(^|/)\.editorconfig$|Directory\.Build\.(props|targets)$|\.csproj$|\.sln$|^global\.json$' <<< "$changed_all"; then
+          git diff --name-only --no-renames -z "$base...$head" > "$RUNNER_TEMP/changed-files"
+          if grep -zEq '(^|/)\.editorconfig$|Directory\.Build\.(props|targets)$|\.csproj$|\.sln$|^global\.json$' "$RUNNER_TEMP/changed-files"; then
             dotnet format --no-restore --verify-no-changes --verbosity minimal \
               --exclude-diagnostics MSTEST0017 MSTEST0030 MSTEST0032 MSTEST0044
           else
-            mapfile -d '' changed_cs < <(git diff --name-only --diff-filter=ACMR -z "$base...$head" -- '*.cs')
+            git diff --name-only --no-renames --diff-filter=ACM -z "$base...$head" -- '*.cs' > "$RUNNER_TEMP/changed-cs"
+            mapfile -d '' changed_cs < "$RUNNER_TEMP/changed-cs"
             if [[ "${#changed_cs[@]}" -eq 0 ]]; then
               echo "No C# files changed; skipping dotnet format."
             else
