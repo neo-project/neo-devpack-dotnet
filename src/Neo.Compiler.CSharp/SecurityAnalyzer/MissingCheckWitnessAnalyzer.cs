@@ -116,24 +116,17 @@ namespace Neo.Compiler.SecurityAnalyzer
         /// <param name="debugInfo">Debug information</param>
         public static MissingCheckWitnessVulnerability AnalyzeMissingCheckWitness(
             NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+            => AnalyzeMissingCheckWitness(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
+
+        internal static MissingCheckWitnessVulnerability AnalyzeMissingCheckWitness(SecurityAnalysisContext context)
         {
-            (int addr, VM.Instruction instruction)[] instructions =
-                ((Script)nef.Script).EnumerateInstructions().ToArray();
+            NefFile nef = context.Nef;
+            ContractManifest manifest = context.Manifest;
+            (int addr, VM.Instruction instruction)[] instructions = context.Instructions;
 
-            // Build a sorted list of method offsets to determine method boundaries.
-            // Include static call targets to cover private helper methods not present in ABI.
             ContractMethodDescriptor[] methods = manifest.Abi.Methods;
-            HashSet<int> methodStartOffsets = methods.Select(m => m.Offset).ToHashSet();
-            foreach ((int addr, VM.Instruction instruction) in instructions)
-            {
-                if (instruction.OpCode != OpCode.CALL && instruction.OpCode != OpCode.CALL_L)
-                    continue;
-
-                int target = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
-                if (target >= 0)
-                    methodStartOffsets.Add(target);
-            }
-            int[] sortedOffsets = methodStartOffsets.OrderBy(o => o).ToArray();
+            HashSet<int> methodStartOffsets = context.MethodStartOffsets;
+            int[] sortedOffsets = context.SortedMethodOffsets;
 
             HashSet<int> storageWriteAddresses = new();
             HashSet<int> lifecycleCallAddresses = new();
@@ -169,7 +162,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                     storageWriteAddresses.Add(addr);
             }
 
-            ContractInBasicBlocks contractInBasicBlocks = new(nef, manifest, debugInfo);
+            ContractInBasicBlocks contractInBasicBlocks = context.BasicBlocks;
             HashSet<int> normallyReturningMethods = methodStartOffsets
                 .Where(offset => contractInBasicBlocks.basicBlocksByStartAddr.TryGetValue(offset, out BasicBlock? block)
                     && block.branchType == BranchType.OK)
@@ -218,7 +211,7 @@ namespace Neo.Compiler.SecurityAnalyzer
 
             // The callbacks are authenticated by the contract that calls them, which
             // TokenCallbackAuthorizationAnalyzer checks.
-            HashSet<string> callbacks = OracleCallbacks.GetConstantCallbackNames(nef, instructions);
+            HashSet<string> callbacks = new(context.OracleCallbackNames);
             callbacks.UnionWith(new[] { "_deploy", "_initialize", "onNEP17Payment", "onNEP11Payment", "onOracleResponse" });
 
             foreach (ContractMethodDescriptor method in methods)
@@ -233,7 +226,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                     unauthenticatedLifecycleMethods.Add(method.Name);
             }
 
-            return new MissingCheckWitnessVulnerability(vulnerableMethods, unauthenticatedLifecycleMethods, debugInfo);
+            return new MissingCheckWitnessVulnerability(vulnerableMethods, unauthenticatedLifecycleMethods, context.DebugInfo);
         }
 
         private static (HashSet<int> GuaranteedMethods, HashSet<int> ThrowingMethods, Dictionary<int, WitnessValue> PredicateMethods) FindWitnessHelperSummaries(
