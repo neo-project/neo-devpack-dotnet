@@ -3711,10 +3711,312 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual<BigInteger?>(42, actual);
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GotoOverwriteBeforeForwardGotoSkipsOverwrittenStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class Helper
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag", 99); return 42; }
+                public static int Ping() => Seed;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    Func<int> f = Helper.Ping;
+                    f = () => 1;
+                    int n = f();
+                    if (n == 1) goto done;
+                    n = 2;
+                done:
+                    return n + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(1, contract.Get());
+        Assert.IsFalse(contract.Storage.Contains("flag"));
+        Assert.IsTrue(contract.Storage.Get("flag").IsEmpty);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GotoOverwriteBeforeBackwardGotoBeforeCallPreservesStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+
+            public class InitA
+            {
+                public static int N = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag", 99); return 42; }
+                public static int Read() => N;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    Func<int> f = () => 0;
+                    int i = 0;
+                next:
+                    if (i == 1) return f();
+                    i++;
+                    f = () => InitA.Read();
+                    goto next;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(42, contract.Get());
+        Assert.IsTrue(contract.Storage.Contains("flag"));
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GotoOverwriteAfterLabelBeforeBackwardGotoSkipsOverwrittenStaticInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class Helper
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag", 99); return 42; }
+                public static int Ping() => Seed;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    Func<int> f = Helper.Ping;
+                    int i = 0;
+                loop:
+                    f = () => 1;
+                    int n = f();
+                    if (i++ == 0) goto loop;
+                    return n + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(1, contract.Get());
+        Assert.IsFalse(contract.Storage.Contains("flag"));
+        Assert.IsTrue(contract.Storage.Get("flag").IsEmpty);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, true, 141)]
+    [DataRow(CompilationOptions.OptimizationType.None, false, 100)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true, 141)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false, 100)]
+    [DataRow(CompilationOptions.OptimizationType.All, true, 141)]
+    [DataRow(CompilationOptions.OptimizationType.All, false, 100)]
+    public void GotoJumpingOverOverwritePreservesStaticInitializer(
+        CompilationOptions.OptimizationType optimization, bool flag, int expected)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class Helper
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag", 99); return 42; }
+                public static int Ping() => Seed;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Run(bool flag)
+                {
+                    Func<int> f = Helper.Ping;
+                    if (flag) goto call;
+                    f = () => 1;
+                call:
+                    return f() + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}/{flag}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var contract = engine.Deploy<StaticInitializerFlagContract>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(expected, contract.Run(flag));
+        Assert.IsTrue(contract.Storage.Contains("flag"));
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void GotoDeadFallthroughAndSwitchCaseOverwritePreserveSoundnessAndPrecision(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class Helper
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag", 99); return 42; }
+                public static int Ping() => Seed;
+            }
+
+            public class LiveInTry { public static int N = 8; public static int Read() => N; }
+            public class LiveInSwitchLabel { public static int N = 16; public static int Read() => N; }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    bool runtimeFlag = Runtime.Time >= 0;
+                    int total = 0;
+
+                    // 1. Dead fallthrough after non-falling-through if/else must not leak Helper.Ping into done1.
+                    Func<int> f1 = Helper.Ping;
+                    if (runtimeFlag)
+                    {
+                        f1 = () => 1;
+                        goto done1;
+                    }
+                    else
+                    {
+                        return -1;
+                    }
+                done1:
+                    total += f1(); // 1
+
+                    // 2. Unconditional goto skips dead overwrite before label.
+                    Func<int> f2 = Helper.Ping;
+                    f2 = () => 2;
+                    goto afterDead;
+                    f2 = Helper.Ping;
+                afterDead:
+                    total += f2(); // 2
+
+                    // 3. Switch with goto case after overwrite must not revive Helper.Ping.
+                    Func<int> f3 = Helper.Ping;
+                    f3 = () => 4;
+                    int step = runtimeFlag ? 2 : 1;
+                    switch (step)
+                    {
+                        case 1:
+                            total += f3(); // 4
+                            break;
+                        case 2:
+                            goto case 1;
+                    }
+
+                    // 4. Goto inside try block across dead return propagates delegate into catch.
+                    Func<int> fTry = () => 0;
+                    try
+                    {
+                        fTry = () => LiveInTry.Read();
+                        goto inTry;
+                        return -2;
+                    inTry:
+                        throw new Exception("boom");
+                    }
+                    catch
+                    {
+                        total += fTry(); // 8
+                    }
+
+                    // 5. Cross-section labeled goto inside switch revives label after return.
+                    Func<int> fSwitchLbl = Helper.Ping;
+                    switch (step)
+                    {
+                        case 2:
+                            fSwitchLbl = () => LiveInSwitchLabel.Read();
+                            goto switchTarget;
+                        default:
+                            return -3;
+                        switchTarget:
+                            total += fSwitchLbl(); // 16
+                            break;
+                    }
+
+                    // 1 + 2 + 4 + 8 + 16 = 31; flag must not be written.
+                    return total + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(31, contract.Get());
+        Assert.IsFalse(contract.Storage.Contains("flag"));
+        Assert.IsTrue(contract.Storage.Get("flag").IsEmpty);
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
         [DisplayName("get")]
         public abstract BigInteger? Get();
+    }
+
+    public abstract class StaticInitializerFlagContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("run")]
+        public abstract BigInteger? Run(bool flag);
     }
 }
