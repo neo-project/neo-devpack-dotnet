@@ -1461,6 +1461,97 @@ public class UnitTest_StaticFieldByRef
         [DisplayName("forwardViaOutRefLocalParam")] public abstract BigInteger? ForwardViaOutRefLocalParam();
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DelegateAndVirtualMutateStructMemberParenthesizedAndGenericStaticFields(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+
+            public delegate void RefIntAction(ref int value);
+            public delegate void RefGenericAction<T>(ref T value);
+
+            public struct Pair
+            {
+                public int X;
+            }
+
+            public struct Outer
+            {
+                public Pair Inner;
+            }
+
+            public class BaseMutator
+            {
+                public virtual void Add(ref int value, int delta) => value += delta;
+            }
+
+            public class DerivedMutator : BaseMutator
+            {
+                public override void Add(ref int value, int delta) => value += delta * 2;
+            }
+
+            public static class Holder<T>
+            {
+                public static T Value;
+                public static T InvokeValue;
+                public static T CondValue;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static Pair _pair = new() { X = 1 };
+                private static Outer _outer = new() { Inner = new() { X = 5 } };
+                private static int _a = 10;
+
+                private static void AddOne(ref int value) => value += 1;
+                private static void SetInt(ref int value) => value = 77;
+                private static void ForwardGeneric<T>(ref T target, RefGenericAction<T> action) => action(ref target);
+                private static void ForwardGenericInvoke<T>(ref T target, RefGenericAction<T> action) => action.Invoke(ref target);
+                private static void ForwardGenericConditional<T>(ref T target, RefGenericAction<T>? action) => action?.Invoke(ref target);
+
+                public static int Run()
+                {
+                    RefIntAction del = AddOne;
+                    del(ref _pair.X);
+                    ref int alias = ref _pair.X;
+                    del(ref alias);
+                    BaseMutator mutator = new DerivedMutator();
+                    mutator.Add(ref _pair.X, 3); // 1 + 1 + 1 + 6 = 9
+
+                    del(ref _outer.Inner.X); // 5 + 1 = 6
+                    del(ref (_a)); // 10 + 1 = 11
+
+                    Holder<int>.Value = 5;
+                    ForwardGeneric<int>(ref Holder<int>.Value, SetInt); // 77
+
+                    Holder<int>.InvokeValue = 5;
+                    ForwardGenericInvoke<int>(ref Holder<int>.InvokeValue, SetInt); // 77
+                    del(ref Holder<int>.InvokeValue); // 78
+
+                    Holder<int>.CondValue = 5;
+                    ForwardGenericConditional<int>(ref Holder<int>.CondValue, SetInt); // 77
+
+                    return _pair.X * 100000000 + _outer.Inner.X * 10000000 + _a * 100000 + Holder<int>.Value * 1000 + Holder<int>.InvokeValue * 10 + (Holder<int>.CondValue == 77 ? 1 : 0);
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(System.Environment.NewLine, context.Diagnostics)}");
+        var contract = new TestEngine(true).Deploy<GenericByRefEdgeContract>(context.CreateExecutable(), context.CreateManifest());
+
+        Assert.AreEqual(new BigInteger(961177781), contract.Run(), $"{optimization}");
+    }
+
+    public abstract class GenericByRefEdgeContract(SmartContractInitialize initialize)
+        : SmartContract.Testing.SmartContract(initialize)
+    {
+        [DisplayName("run")] public abstract BigInteger? Run();
+    }
+
     public abstract class VirtualRecursiveAndForwardTestContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

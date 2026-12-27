@@ -214,7 +214,7 @@ internal partial class MethodConvert
         PushOutStaticFieldSyncScope();
         try
         {
-            INamedTypeSymbol type = (INamedTypeSymbol)model.GetTypeInfo(expression).Type!;
+            INamedTypeSymbol type = (INamedTypeSymbol)ResolveTypeParameters(model, model.GetTypeInfo(expression).Type!);
             byte targetSlot = AddAnonymousVariable();
             // C# captures the delegate before evaluating arguments, while CALLA
             // requires the target above them on the VM stack.

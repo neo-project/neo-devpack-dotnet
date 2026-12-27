@@ -1760,7 +1760,8 @@ namespace Neo.Compiler
             return (ushort)(_methodTokens.Count - 1);
         }
 
-        internal bool IsBoxedStaticField(IFieldSymbol symbol) => _boxedStaticFields.Contains(symbol);
+        internal bool IsBoxedStaticField(IFieldSymbol symbol) =>
+            _boxedStaticFields.Contains(symbol) || _boxedStaticFields.Contains(symbol.OriginalDefinition);
 
         private void CollectBoxedStaticFields()
         {
@@ -1822,6 +1823,7 @@ namespace Neo.Compiler
                 if (current is IFieldSymbol { IsStatic: true, IsConst: false } field)
                 {
                     _boxedStaticFields.Add(field);
+                    _boxedStaticFields.Add(field.OriginalDefinition);
                     continue;
                 }
 
@@ -1841,9 +1843,31 @@ namespace Neo.Compiler
 
         private static ISymbol? ResolveRefTargetSymbol(SemanticModel model, ExpressionSyntax expression)
         {
-            while (expression is RefExpressionSyntax refExpr)
-                expression = refExpr.Expression;
-            return model.GetSymbolInfo(expression).Symbol;
+            while (true)
+            {
+                switch (expression)
+                {
+                    case RefExpressionSyntax refExpr:
+                        expression = refExpr.Expression;
+                        break;
+                    case ParenthesizedExpressionSyntax paren:
+                        expression = paren.Expression;
+                        break;
+                    case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                        expression = postfix.Operand;
+                        break;
+                    case MemberAccessExpressionSyntax memberAccess:
+                        ISymbol? memberSymbol = model.GetSymbolInfo(memberAccess).Symbol;
+                        if (memberSymbol is IFieldSymbol { IsStatic: false, ContainingType.IsValueType: true })
+                        {
+                            expression = memberAccess.Expression;
+                            break;
+                        }
+                        return memberSymbol;
+                    default:
+                        return model.GetSymbolInfo(expression).Symbol;
+                }
+            }
         }
 
         private static void ScanInvocationByRefArguments(
@@ -1896,7 +1920,7 @@ namespace Neo.Compiler
                     !argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
                     continue;
 
-                ISymbol? argSymbol = model.GetSymbolInfo(argument.Expression).Symbol;
+                ISymbol? argSymbol = ResolveRefTargetSymbol(model, argument.Expression);
                 if (argSymbol is not (IFieldSymbol { IsStatic: true, IsConst: false } or IParameterSymbol or ILocalSymbol))
                     continue;
 

@@ -118,6 +118,7 @@ internal partial class MethodConvert
                 _preEvaluatedInstanceSlot = slot;
             }
 
+            symbol = ResolveDelegateInvokeSymbol(model, symbol);
             if (TryProcessSpecialMethods(model, symbol, captureInstance ? evaluatedInstanceExpression : null, arguments))
             {
                 EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: IsDelegateInvoke(symbol));
@@ -219,6 +220,7 @@ internal partial class MethodConvert
                 _preEvaluatedInstanceSlot = slot;
             }
 
+            symbol = ResolveDelegateInvokeSymbol(model, symbol);
             if (TryProcessSpecialMethods(model, symbol, instanceExpression, arguments))
             {
                 EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: IsDelegateInvoke(symbol));
@@ -496,6 +498,15 @@ internal partial class MethodConvert
 
     private static bool IsDelegateInvoke(IMethodSymbol symbol)
         => symbol.ContainingType.TypeKind == TypeKind.Delegate && symbol.Name == "Invoke";
+
+    private IMethodSymbol ResolveDelegateInvokeSymbol(SemanticModel model, IMethodSymbol symbol)
+    {
+        if (!IsDelegateInvoke(symbol))
+            return symbol;
+        return ResolveTypeParameters(model, symbol.ContainingType) is INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: { } invoke }
+            ? invoke
+            : symbol;
+    }
 
     private static bool IsSpecialMethodWithInstance(IMethodSymbol symbol)
     {
@@ -2176,8 +2187,8 @@ internal partial class MethodConvert
 
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
     {
-        var convert = _context.ConvertMethod(model, method);
-        InvokeMethod(convert, delegateType, isVTableEntry);
+        var convert = _context.ConvertMethod(model, ResolveMethodTypeArguments(model, method));
+        InvokeMethod(convert, delegateType is null ? null : ResolveTypeParameters(model, delegateType), isVTableEntry);
     }
 
     private void InvokeMethod(MethodConvert convert, ITypeSymbol? delegateType = null, bool isVTableEntry = false)

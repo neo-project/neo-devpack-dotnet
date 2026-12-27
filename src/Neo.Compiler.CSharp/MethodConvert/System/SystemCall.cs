@@ -364,7 +364,7 @@ internal partial class MethodConvert
             _delegateCallSignatures[callInstruction] = (symbol.Parameters.Length, !symbol.ReturnsVoid);
             if (savedByRefParameters.Count > 0)
             {
-                EmitOutStaticFieldSync(symbol.Parameters);
+                EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: true);
                 GetCurrentOutStaticFieldSyncScope().Clear();
                 RestoreRecursiveByRefParameters(savedByRefParameters);
             }
