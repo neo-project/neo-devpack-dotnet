@@ -1232,13 +1232,16 @@ namespace Neo.Compiler
                             return false;
                         }
 
-                        string expandedImport = ExpandStaticProjectPathTokens(importProject.Trim(), xmlDir);
-                        if (expandedImport.IndexOfAny(['$', '@', '%', '*', '?']) >= 0)
+                        foreach (string spec in importProject.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                         {
-                            return false;
-                        }
+                            string expandedImport = ExpandStaticProjectPathTokens(spec, xmlDir);
+                            if (expandedImport.IndexOfAny(['$', '@', '%', '*', '?']) >= 0)
+                            {
+                                return false;
+                            }
 
-                        EnqueueXml(Path.GetFullPath(expandedImport, xmlDir));
+                            EnqueueXml(Path.GetFullPath(expandedImport, xmlDir));
+                        }
                     }
                     else if (string.Equals(name, "Compile", StringComparison.OrdinalIgnoreCase))
                     {

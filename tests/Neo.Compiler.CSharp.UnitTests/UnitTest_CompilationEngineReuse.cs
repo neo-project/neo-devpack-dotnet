@@ -488,13 +488,17 @@ public class Contract : SmartContract
     }
 
     [TestMethod]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsChanges()
+    [DataRow("Switch.props")]
+    [DataRow("Base.props;Switch.props")]
+    [DataRow("Switch.props;Base.props")]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsChanges(string imports)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
         var freshProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
         try
         {
+            File.WriteAllText(Path.Combine(libDir, "Base.props"), "<Project />");
             var switchProps = Path.Combine(libDir, "Switch.props");
             var libProject = Path.Combine(libDir, "Lib.csproj");
             var libSource = Path.Combine(libDir, "Helper.cs");
@@ -507,9 +511,9 @@ public class Contract : SmartContract
   </PropertyGroup>
 </Project>
 """);
-            File.WriteAllText(libProject, """
+            File.WriteAllText(libProject, $$"""
 <Project Sdk="Microsoft.NET.Sdk">
-  <Import Project="Switch.props" />
+  <Import Project="{{imports}}" />
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -563,6 +567,11 @@ public class Contract : SmartContract
             var second = engine.CompileSources(references, contractSource).Single();
             Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
 
+            // A different project path keeps the control build out of the shared cache.
+            var freshLibDir = Directory.CreateDirectory(Path.Combine(freshProjectDir, "Lib")).FullName;
+            foreach (var file in Directory.EnumerateFiles(libDir))
+                File.Copy(file, Path.Combine(freshLibDir, Path.GetFileName(file)));
+            var freshLibProject = Path.Combine(freshLibDir, "Lib.csproj");
             var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
             File.WriteAllText(freshProject, $$"""
 <Project Sdk="Microsoft.NET.Sdk">
@@ -573,7 +582,7 @@ public class Contract : SmartContract
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{libProject}}" />
+    <ProjectReference Include="{{freshLibProject}}" />
     <Compile Include="{{contractSource}}" />
   </ItemGroup>
 </Project>
