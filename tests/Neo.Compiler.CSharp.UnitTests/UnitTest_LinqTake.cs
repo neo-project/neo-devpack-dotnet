@@ -81,8 +81,8 @@ public class UnitTest_LinqTake
         {
             (CompilationOptions.OptimizationType.None, false) => ([273106, 274294, 275481], [272294, 273654, 274760], 215),
             (CompilationOptions.OptimizationType.All, false) => ([272926, 274024, 275121], [272174, 273444, 274460], 185),
-            (CompilationOptions.OptimizationType.None, true) => ([272668, 273683, 274697], [271914, 273093, 274017], 183),
-            (CompilationOptions.OptimizationType.All, true) => ([272521, 273536, 274551], [271914, 273093, 274017], 330),
+            (CompilationOptions.OptimizationType.None, true) => ([272668, 273683, 274697], [271914, 273054, 273940], 183),
+            (CompilationOptions.OptimizationType.All, true) => ([272521, 273536, 274551], [271914, 273054, 273940], 330),
             _ => throw new ArgumentOutOfRangeException(nameof(optimization)),
         };
 

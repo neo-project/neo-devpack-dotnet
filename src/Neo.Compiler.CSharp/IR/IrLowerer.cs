@@ -57,6 +57,8 @@ internal static class IrLowerer
                 continue;
 
             List<Instruction> rawList = [];
+            Dictionary<Instruction, List<JumpTarget>> incomingBlockTargets = new(ReferenceEqualityComparer.Instance);
+            HashSet<Instruction> handlerEntryInstructions = new(ReferenceEqualityComparer.Instance);
             foreach (IrBasicBlock block in fn.BasicBlocks)
             {
                 JumpTarget blockLeaderTarget = new();
@@ -79,7 +81,17 @@ internal static class IrLowerer
                     };
 
                     if (i == 0)
+                    {
                         blockLeaderTarget.Instruction = raw;
+                        if (!incomingBlockTargets.TryGetValue(raw, out List<JumpTarget>? targets))
+                        {
+                            targets = [];
+                            incomingBlockTargets[raw] = targets;
+                        }
+                        targets.Add(blockLeaderTarget);
+                        if (block.IsCatchHandlerEntry || block.IsFinallyHandlerEntry)
+                            handlerEntryInstructions.Add(raw);
+                    }
 
                     rawList.Add(raw);
 
@@ -91,6 +103,10 @@ internal static class IrLowerer
             if (rawList.Count == 0)
             {
                 rawList.Add(new Instruction { OpCode = OpCode.RET });
+            }
+            else
+            {
+                StripPlaceholderNops(rawList, incomingBlockTargets, handlerEntryInstructions);
             }
 
             if (isSynthesized)
@@ -217,6 +233,46 @@ internal static class IrLowerer
 
         context.CompactMethodTokens();
         context.RebuildScriptFromMethods();
+    }
+
+    private static void StripPlaceholderNops(
+        List<Instruction> rawList,
+        Dictionary<Instruction, List<JumpTarget>> incomingBlockTargets,
+        HashSet<Instruction> handlerEntryInstructions)
+    {
+        List<Instruction> retained = new(rawList.Count);
+        Instruction? nextRetained = null;
+
+        for (int i = rawList.Count - 1; i >= 0; i--)
+        {
+            Instruction instruction = rawList[i];
+            bool keepInstruction = instruction.OpCode != OpCode.NOP
+                || (nextRetained is null && (incomingBlockTargets.ContainsKey(instruction) || retained.Count == 0))
+                || (handlerEntryInstructions.Contains(instruction) && nextRetained?.OpCode == OpCode.TRY_L);
+
+            if (keepInstruction)
+            {
+                retained.Add(instruction);
+                nextRetained = instruction;
+                continue;
+            }
+
+            if (nextRetained!.Location is null && instruction.Location is not null)
+                nextRetained.Location = instruction.Location;
+
+            if (incomingBlockTargets.TryGetValue(instruction, out List<JumpTarget>? targets))
+            {
+                foreach (JumpTarget target in targets)
+                    target.Instruction = nextRetained;
+            }
+        }
+
+        if (retained.Count == rawList.Count)
+            return;
+
+        retained.Reverse();
+        rawList.Clear();
+        rawList.AddRange(retained);
     }
 
     private static OpCode NormalizeToLongBranchForm(OpCode opCode)
