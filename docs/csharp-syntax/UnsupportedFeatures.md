@@ -43,9 +43,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Top-level statements (`top_level_statements`)
   - Function pointers (`function_pointer`)
 
-- **C# 10 Syntax Checklist**  
-  - Extended property patterns (`extended_property_pattern`)
-
 - **C# 11 Syntax Checklist**  
   - Numeric `nint` and `nuint` (`numeric_intptr_and_uintptr`)
   - Pattern matching on spans (`pattern_match_spanchar_or_readonlyspanchar_on_a_constant_string`)
