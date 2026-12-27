@@ -28,9 +28,9 @@ int[] numbers = [1, 2, 3];
 
 ### collection_expression_spread_elements - Collection expressions with spread elements
 
-Status: unsupported
+Status: supported
 Scope: class
-Notes: Spread elements such as `[..values]` are rejected with a compiler diagnostic.
+Notes: Spread elements such as `[..values]` are supported for arrays, byte arrays, Neo framework `List<T>`, and spans (`Span<T>` and `ReadOnlySpan<T>`), preserving left-to-right evaluation order and struct value semantics. Spread construction is supported for `Span<T>`, while mutable `Span<T>` indexing remains unsupported and is tracked separately. Converting `string` to `ReadOnlySpan<char>` and spreading `string` directly into `char[]` are rejected at compile time because NeoVM strings are UTF-8 `ByteString` values rather than UTF-16 `char` sequences; use `char[]` or `ReadOnlySpan<byte>` / UTF-8 literals instead.
 ```csharp
 public static int[] Clone(int[] values)
 {

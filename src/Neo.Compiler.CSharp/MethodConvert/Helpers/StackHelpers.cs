@@ -240,6 +240,13 @@ internal partial class MethodConvert
     {
         if (type.IsReadOnlySpanOfByte())
             return Push(Array.Empty<byte>());
+        if (type.IsSpanOfByte())
+        {
+            Push(0);
+            return AddInstruction(OpCode.NEWBUFFER);
+        }
+        if (type.IsSpanType())
+            return AddInstruction(OpCode.NEWARRAY0);
         // A struct is lowered to an array of its fields. Pushing null for it makes every field read
         // fault on the VM, so the default value has to be a zero-initialized struct of the same shape.
         if (type.IsStructArray())

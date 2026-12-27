@@ -925,6 +925,7 @@ internal partial class MethodConvert
                 case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
                 case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
                 case ConditionalAccessExpressionSyntax:
+                case SpreadElementSyntax:
                     return true;
                 case ExpressionSyntax convertedExpression when model.GetConversion(convertedExpression) is { IsUserDefined: true, MethodSymbol: { } conversion } &&
                     !IsNoOpConversion(conversion):
@@ -1027,7 +1028,7 @@ internal partial class MethodConvert
     private void PushParameterDefaultValue(IParameterSymbol parameter)
     {
         if (parameter.ExplicitDefaultValue is null &&
-            (parameter.Type.IsReadOnlySpanOfByte() || parameter.Type.IsStructArray()))
+            (parameter.Type.IsSpanType() || parameter.Type.IsStructArray()))
             PushDefault(parameter.Type);
         else
             Push(parameter.ExplicitDefaultValue);
