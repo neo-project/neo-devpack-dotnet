@@ -1244,13 +1244,18 @@ internal partial class MethodConvert
 
                             if (tryStmt.Finally is not null)
                             {
-                                var finallyEnv = finallyThrowEnv!;
-                                finallyEnv.MergeFrom(afterTryCatch);
-                                WalkNode(tryStmt.Finally.Block, finallyEnv, valueConsumed: false);
-                                if (afterTryCatch.IsReachable && finallyEnv.IsReachable)
-                                    env.ReplaceWith(finallyEnv);
+                                if (finallyThrowEnv!.IsReachable)
+                                    WalkNode(tryStmt.Finally.Block, finallyThrowEnv, valueConsumed: false);
+
+                                if (afterTryCatch.IsReachable)
+                                {
+                                    WalkNode(tryStmt.Finally.Block, afterTryCatch, valueConsumed: false);
+                                    env.ReplaceWith(afterTryCatch);
+                                }
                                 else
+                                {
                                     env.SetUnreachable();
+                                }
 
                                 if (localBreak is { Env.IsReachable: true })
                                 {

@@ -4006,6 +4006,202 @@ public class UnitTest_StaticInitializerOptimization
         Assert.IsTrue(contract.Storage.Get("flag").IsEmpty);
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void TryFinallyNormalOverwriteDoesNotLeakPreTryDelegate(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class Helper
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag", 99); return 42; }
+                public static int Ping() => Seed;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    int total = 0;
+
+                    Func<int> f1 = Helper.Ping;
+                    try
+                    {
+                        f1 = () => 1;
+                    }
+                    finally
+                    {
+                    }
+                    total += f1(); // 1
+
+                    int delta = 0;
+                    Func<int> f2 = Helper.Ping;
+                    try
+                    {
+                        f2 = () => 2;
+                    }
+                    finally
+                    {
+                        delta++;
+                    }
+                    total += f2() + (delta - 1); // 2
+
+                    Func<int> f3 = Helper.Ping;
+                    try
+                    {
+                        f3 = () => 4;
+                    }
+                    catch
+                    {
+                        f3 = () => 8;
+                    }
+                    finally
+                    {
+                    }
+                    total += f3(); // 4
+
+                    // 1 + 2 + 4 = 7; flag must not be written.
+                    return total + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+        var engine = new TestEngine(true) { Fee = 200_00000000 };
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual<BigInteger?>(7, contract.Get());
+        Assert.IsFalse(contract.Storage.Contains("flag"));
+        Assert.IsTrue(contract.Storage.Get("flag").IsEmpty);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void TryFinallyExceptionAndNestedPathsPreserveLiveDelegateInitializer(
+        CompilationOptions.OptimizationType optimization)
+    {
+        string src = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public class HelperExceptionFinally
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag1", 10); return 1; }
+                public static int Ping() => Seed;
+            }
+
+            public class HelperNestedFinally
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag2", 20); return 2; }
+                public static int Ping() => Seed;
+            }
+
+            public class HelperUnusedReturnTry
+            {
+                public static int Seed = InitSeed();
+                private static int InitSeed() { Storage.Put(Storage.CurrentContext, "flag3", 99); return 4; }
+                public static int Ping() => Seed;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int ReturnFromTry()
+                {
+                    Func<int> f = HelperUnusedReturnTry.Ping;
+                    try
+                    {
+                        f = () => 8;
+                        return f();
+                    }
+                    finally
+                    {
+                    }
+                }
+
+                public static int Run(bool flag)
+                {
+                    int total = 0;
+
+                    Func<int> f1 = HelperExceptionFinally.Ping;
+                    try
+                    {
+                        try
+                        {
+                            if (flag)
+                                throw new Exception("boom");
+                            f1 = () => 100;
+                        }
+                        finally
+                        {
+                            total += f1();
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    Func<int> f2 = () => 0;
+                    try
+                    {
+                        try
+                        {
+                            throw new Exception("inner");
+                        }
+                        finally
+                        {
+                            f2 = HelperNestedFinally.Ping;
+                        }
+                    }
+                    catch
+                    {
+                        total += f2();
+                    }
+
+                    total += ReturnFromTry();
+                    return total
+                        + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag1")
+                        + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag2")
+                        + (int)(BigInteger)Storage.Get(Storage.CurrentContext, "flag3");
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var ctx = TestHelper.CompileSingleContract(src, options);
+        Assert.IsTrue(ctx.Success, $"{optimization}: {string.Join(Environment.NewLine, ctx.Diagnostics)}");
+        var (nef, manifest, _) = ctx.CreateResults();
+
+        var engineTrue = new TestEngine(true) { Fee = 200_00000000 };
+        var contractTrue = engineTrue.Deploy<StaticInitializerFlagContract>(nef, manifest);
+        // 1 (HelperExceptionFinally.Ping) + 2 (HelperNestedFinally.Ping) + 8 (ReturnFromTry) + 10 + 20 + 0 = 41
+        Assert.AreEqual<BigInteger?>(41, contractTrue.Run(true));
+        Assert.IsTrue(contractTrue.Storage.Contains("flag1"));
+        Assert.IsTrue(contractTrue.Storage.Contains("flag2"));
+        Assert.IsFalse(contractTrue.Storage.Contains("flag3"));
+
+        var engineFalse = new TestEngine(true) { Fee = 200_00000000 };
+        var contractFalse = engineFalse.Deploy<StaticInitializerFlagContract>(nef, manifest);
+        // 100 + 2 + 8 + 10 + 20 + 0 = 140
+        Assert.AreEqual<BigInteger?>(140, contractFalse.Run(false));
+        Assert.IsFalse(contractFalse.Storage.Contains("flag3"));
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
