@@ -4590,6 +4590,41 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span), $"{optimization} [{body}]");
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void CrossAssemblyFrameworkCallWithConstantArgumentsCompilesAndRuns(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            using System.Numerics;
+
+            public class Token : Nep17Token
+            {
+                [Safe]
+                public override string Symbol => "TOK";
+                [Safe]
+                public override byte Decimals => 8;
+
+                public static int Get()
+                {
+                    PostTransfer(null, null, 0, null);
+                    return 42;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(42), contract.Get(), $"{optimization}");
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

@@ -4064,11 +4064,19 @@ internal partial class MethodConvert
             if (callee.DeclaringSyntaxReferences.IsEmpty)
                 return false;
 
-            SyntaxNode calleeSyntax = callee.DeclaringSyntaxReferences[0].GetSyntax();
-            SemanticModel calleeModel = callerSemanticModel.Compilation.SyntaxTrees.Contains(calleeSyntax.SyntaxTree)
-                ? callerSemanticModel.Compilation.GetSemanticModel(calleeSyntax.SyntaxTree)
-                : callerSemanticModel;
-            HashSet<IParameterSymbol> mutated = CollectMutatedParameters(calleeSyntax, calleeModel);
+            Compilation calleeCompilation = callee.ContainingAssembly is ISourceAssemblySymbol sourceAssembly
+                ? sourceAssembly.Compilation
+                : callerSemanticModel.Compilation;
+            HashSet<IParameterSymbol> mutated = new(SymbolEqualityComparer.Default);
+            foreach (SyntaxReference syntaxRef in callee.DeclaringSyntaxReferences)
+            {
+                SyntaxNode calleeSyntax = syntaxRef.GetSyntax();
+                if (!calleeCompilation.SyntaxTrees.Contains(calleeSyntax.SyntaxTree))
+                    return false;
+                SemanticModel calleeModel = calleeCompilation.GetSemanticModel(calleeSyntax.SyntaxTree);
+                foreach (IParameterSymbol param in CollectMutatedParameters(calleeSyntax, calleeModel))
+                    mutated.Add(param);
+            }
 
             var origParams = callee.OriginalDefinition.Parameters;
             List<string> keyParts = new();

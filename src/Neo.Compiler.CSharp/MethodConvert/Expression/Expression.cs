@@ -636,12 +636,15 @@ internal partial class MethodConvert
             IMethodSymbol current = worklist.Dequeue();
             if (current.DeclaringSyntaxReferences.IsEmpty)
                 continue;
+            Compilation currentCompilation = current.ContainingAssembly is ISourceAssemblySymbol sourceAssembly
+                ? sourceAssembly.Compilation
+                : compilation;
             foreach (SyntaxReference syntaxRef in current.DeclaringSyntaxReferences)
             {
                 SyntaxNode syntax = syntaxRef.GetSyntax();
-                if (!compilation.SyntaxTrees.Contains(syntax.SyntaxTree))
+                if (!currentCompilation.SyntaxTrees.Contains(syntax.SyntaxTree))
                     continue;
-                SemanticModel model = compilation.GetSemanticModel(syntax.SyntaxTree);
+                SemanticModel model = currentCompilation.GetSemanticModel(syntax.SyntaxTree);
                 foreach (SyntaxNode node in syntax.DescendantNodes())
                 {
                     ISymbol? sym = model.GetSymbolInfo(node).Symbol;
