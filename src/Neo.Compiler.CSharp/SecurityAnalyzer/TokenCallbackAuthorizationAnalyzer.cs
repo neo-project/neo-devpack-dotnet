@@ -77,18 +77,19 @@ namespace Neo.Compiler.SecurityAnalyzer
 
         public static TokenCallbackAuthorizationVulnerability AnalyzeTokenCallbacks(
             NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
-        {
-            (int addr, VmInstruction instruction)[] instructions = ((Script)nef.Script).EnumerateInstructions().ToArray();
+            => AnalyzeTokenCallbacks(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
 
+        internal static TokenCallbackAuthorizationVulnerability AnalyzeTokenCallbacks(SecurityAnalysisContext context)
+        {
             // A callback of the Oracle service is named by the request that registers it.
-            HashSet<string> oracleCallbacks = OracleCallbacks.GetConstantCallbackNames(nef, instructions);
-            ContractMethodDescriptor[] callbacks = manifest.Abi.Methods
+            HashSet<string> oracleCallbacks = context.OracleCallbackNames;
+            ContractMethodDescriptor[] callbacks = context.Manifest.Abi.Methods
                 .Where(m => IsCallback(m.Name, oracleCallbacks))
                 .ToArray();
             if (callbacks.Length == 0)
-                return new TokenCallbackAuthorizationVulnerability(Array.Empty<string>(), debugInfo);
+                return new TokenCallbackAuthorizationVulnerability(Array.Empty<string>(), context.DebugInfo);
 
-            ScriptModel script = new(instructions, manifest.Abi.Methods.Select(m => m.Offset));
+            ScriptModel script = new(context);
 
             // Methods are evaluated callees first so a single pass usually settles the
             // vulnerability of every call target; the loop repeats for cyclic call graphs.
@@ -116,7 +117,7 @@ namespace Neo.Compiler.SecurityAnalyzer
 
             return new TokenCallbackAuthorizationVulnerability(
                 callbacks.Where(c => vulnerable.GetValueOrDefault(c.Offset)).Select(c => c.Name).ToArray(),
-                debugInfo);
+                context.DebugInfo);
 
             void Schedule(int start)
             {
@@ -158,23 +159,11 @@ namespace Neo.Compiler.SecurityAnalyzer
             private readonly int[] _sortedMethodStarts;
             private readonly Dictionary<int, MethodFlow> _flows = new();
 
-            public ScriptModel((int addr, VmInstruction instruction)[] instructions, IEnumerable<int> abiMethodOffsets)
+            public ScriptModel(SecurityAnalysisContext context)
             {
-                _instructions = instructions;
-                _indexByAddress = new Dictionary<int, int>(instructions.Length);
-                for (int i = 0; i < instructions.Length; i++)
-                    _indexByAddress.Add(instructions[i].addr, i);
-
-                HashSet<int> methodStarts = new(abiMethodOffsets);
-                foreach ((int addr, VmInstruction instruction) in instructions)
-                {
-                    if (instruction.OpCode is not (OpCode.CALL or OpCode.CALL_L))
-                        continue;
-                    int target = ControlFlowJumpTarget.ComputeJumpTarget(addr, instruction);
-                    if (target >= 0)
-                        methodStarts.Add(target);
-                }
-                _sortedMethodStarts = methodStarts.OrderBy(o => o).ToArray();
+                _instructions = context.Instructions;
+                _indexByAddress = context.InstructionIndexByAddress;
+                _sortedMethodStarts = context.SortedMethodOffsets;
             }
 
             public int Count => _instructions.Length;

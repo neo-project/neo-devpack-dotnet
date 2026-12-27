@@ -607,6 +607,62 @@ public partial class UnitTest_NeoIr
             Assert.AreEqual(0, Program.Main([nefPath]));
             Assert.IsTrue(File.Exists(Path.Combine(noIrOut, "DefaultCliSample.optimized.nef")));
             Assert.AreEqual(1, Program.Main(["--no-neoir", nefPath]));
+
+            // 5. Contradictory --no-neoir / --neoir=false with --optimize=NeoIr must fail.
+            Assert.AreEqual(1, Program.Main(["--no-neoir", "--optimize=All,NeoIr", "-o", tempDir, sourcePath]));
+            Assert.AreEqual(1, Program.Main(["--neoir=false", "--optimize=NeoIr", "-o", tempDir, sourcePath]));
+
+            CompilationOptions conflictOpt = new() { Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr };
+            Assert.IsFalse(Program.TryApplyNeoIrCliOptions(conflictOpt, null, true, null, null, out _));
+            Assert.IsFalse(Program.TryApplyNeoIrCliOptions(conflictOpt, false, false, null, null, out _));
+
+            // 6. Explicit per-stage overrides win over --neoir and --no-neoir.
+            CompilationOptions optOffVerifyOn = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(optOffVerifyOn, true, false, null, false, out _));
+            Assert.IsFalse(optOffVerifyOn.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(optOffVerifyOn.IsNeoIrVerificationEnabled);
+
+            string optOffOut = Path.Combine(tempDir, "opt-off");
+            Assert.AreEqual(0, Program.Main(["--neoir", "--optimize-ir=false", "-o", optOffOut, sourcePath]));
+            string optOffManifest = File.ReadAllText(Path.Combine(optOffOut, "DefaultCliSample.manifest.json"));
+            Assert.IsFalse(optOffManifest.Contains("NeoIr", StringComparison.Ordinal));
+
+            CompilationOptions optOnVerifyOff = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(optOnVerifyOff, true, false, false, null, out _));
+            Assert.IsTrue(optOnVerifyOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(optOnVerifyOff.IsNeoIrVerificationEnabled);
+
+            string verifyOffOut = Path.Combine(tempDir, "verify-off");
+            Assert.AreEqual(0, Program.Main(["--neoir", "--verify-ir=false", "-o", verifyOffOut, sourcePath]));
+            string verifyOffManifest = File.ReadAllText(Path.Combine(verifyOffOut, "DefaultCliSample.manifest.json"));
+            StringAssert.Contains(verifyOffManifest, "NeoIr");
+
+            CompilationOptions noIrVerifyOn = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(noIrVerifyOn, null, true, true, null, out _));
+            Assert.IsFalse(noIrVerifyOn.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(noIrVerifyOn.IsNeoIrVerificationEnabled);
+
+            CompilationOptions noIrOptOn = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(noIrOptOn, null, true, null, true, out _));
+            Assert.IsTrue(noIrOptOn.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(noIrOptOn.IsNeoIrVerificationEnabled);
+
+            // 7. Programmatic precedence: UseNeoIr = false beats Optimize |= NeoIr; per-stage flags beat UseNeoIr.
+            CompilationOptions programmaticOff = new()
+            {
+                UseNeoIr = false,
+                Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr
+            };
+            Assert.IsFalse(programmaticOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(programmaticOff.IsNeoIrVerificationEnabled);
+
+            CompilationOptions programmaticOptOff = new() { UseNeoIr = true, OptimizeIr = false };
+            Assert.IsFalse(programmaticOptOff.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(programmaticOptOff.IsNeoIrVerificationEnabled);
+
+            CompilationOptions programmaticVerifyOff = new() { UseNeoIr = true, VerifyIr = false };
+            Assert.IsTrue(programmaticVerifyOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(programmaticVerifyOff.IsNeoIrVerificationEnabled);
         }
         finally
         {

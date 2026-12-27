@@ -334,13 +334,16 @@ namespace Neo.Compiler
 
         private void AnalyzeCompilation()
         {
+            // Bind global using directives before collecting diagnostics from individual semantic models.
+            _ = Compilation!.GetDeclarationDiagnostics();
+
             if (!Options.RunAnalyzers)
             {
                 AnalyzerDiagnostics = [];
                 return;
             }
 
-            AnalyzerDiagnostics = Compilation!
+            AnalyzerDiagnostics = Compilation
                 .WithAnalyzers(NeoAnalyzers)
                 .GetAnalyzerDiagnosticsAsync()
                 .GetAwaiter()

@@ -199,19 +199,14 @@ namespace Neo.Compiler
                 };
                 bool explicitNeoIr = parseResult.GetResult(neoIrOption) is { Implicit: false };
                 bool explicitNoNeoIr = parseResult.GetResult(noNeoIrOption) is { Implicit: false } && parseResult.GetValue(noNeoIrOption);
-                if (explicitNeoIr && explicitNoNeoIr)
+                bool? explicitNeoIrValue = explicitNeoIr ? parseResult.GetValue(neoIrOption) : null;
+                bool? explicitVerifyIrValue = parseResult.GetResult(verifyIrOption) is { Implicit: false } ? parseResult.GetValue(verifyIrOption) : null;
+                bool? explicitOptimizeIrValue = parseResult.GetResult(optimizeIrOption) is { Implicit: false } ? parseResult.GetValue(optimizeIrOption) : null;
+                if (!TryApplyNeoIrCliOptions(options, explicitNeoIrValue, explicitNoNeoIr, explicitVerifyIrValue, explicitOptimizeIrValue, out string? cliError))
                 {
-                    Console.Error.WriteLine("Options --neoir and --no-neoir cannot be used together.");
+                    Console.Error.WriteLine(cliError);
                     return 1;
                 }
-                if (explicitNeoIr)
-                    options.UseNeoIr = parseResult.GetValue(neoIrOption);
-                else if (explicitNoNeoIr)
-                    options.UseNeoIr = false;
-                if (parseResult.GetResult(verifyIrOption) is { Implicit: false })
-                    options.VerifyIr = parseResult.GetValue(verifyIrOption);
-                if (parseResult.GetResult(optimizeIrOption) is { Implicit: false })
-                    options.OptimizeIr = parseResult.GetValue(optimizeIrOption);
                 int result;
                 try
                 {
@@ -229,6 +224,40 @@ namespace Neo.Compiler
                 return result;
             });
             return rootCommand.Parse(args).Invoke();
+        }
+
+        internal static bool TryApplyNeoIrCliOptions(
+            CompilationOptions options,
+            bool? explicitNeoIr,
+            bool explicitNoNeoIr,
+            bool? explicitVerifyIr,
+            bool? explicitOptimizeIr,
+            out string? error)
+        {
+            error = null;
+            if (explicitNeoIr.HasValue && explicitNoNeoIr)
+            {
+                error = "Options --neoir and --no-neoir cannot be used together.";
+                return false;
+            }
+
+            if (explicitNeoIr.HasValue)
+                options.UseNeoIr = explicitNeoIr.Value;
+            else if (explicitNoNeoIr)
+                options.UseNeoIr = false;
+
+            if ((explicitNoNeoIr || explicitNeoIr == false) &&
+                options.Optimize.HasFlag(CompilationOptions.OptimizationType.NeoIr))
+            {
+                error = "Options --no-neoir and --neoir=false cannot be used with --optimize=NeoIr.";
+                return false;
+            }
+
+            if (explicitVerifyIr.HasValue)
+                options.VerifyIr = explicitVerifyIr.Value;
+            if (explicitOptimizeIr.HasValue)
+                options.OptimizeIr = explicitOptimizeIr.Value;
+            return true;
         }
 
         private static int HandleDiff(string oldNef, string oldManifest, string newNef, string newManifest, bool failOnBreaking)

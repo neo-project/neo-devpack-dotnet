@@ -60,20 +60,13 @@ namespace Neo.Compiler.SecurityAnalyzer
         /// <param name="debugInfo">Debug information</param>
         public static CheckWitnessVulnerability AnalyzeCheckWitness
             (NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
-        {
-            (int addr, VM.Instruction instruction)[] instructions = ((Script)nef.Script).EnumerateInstructions().ToArray();
-            List<int> result = [];
-            HashSet<int> methodStartOffsets = manifest.Abi.Methods.Select(m => m.Offset).ToHashSet();
-            foreach ((int addr, VM.Instruction instruction) in instructions)
-            {
-                if (instruction.OpCode is not (OpCode.CALL or OpCode.CALL_L))
-                    continue;
+            => AnalyzeCheckWitness(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
 
-                int target = Neo.Compiler.ControlFlow.JumpTarget.ComputeJumpTarget(addr, instruction);
-                if (target >= 0)
-                    methodStartOffsets.Add(target);
-            }
-            int[] sortedMethodStarts = methodStartOffsets.OrderBy(offset => offset).ToArray();
+        internal static CheckWitnessVulnerability AnalyzeCheckWitness(SecurityAnalysisContext context)
+        {
+            (int addr, VM.Instruction instruction)[] instructions = context.Instructions;
+            List<int> result = [];
+            int[] sortedMethodStarts = context.SortedMethodOffsets;
 
             for (int i = 0; i < instructions.Length; ++i)
             {
@@ -84,7 +77,7 @@ namespace Neo.Compiler.SecurityAnalyzer
                         result.Add(instructions[i].addr);
                 }
             }
-            return new CheckWitnessVulnerability(result);
+            return new CheckWitnessVulnerability(result, context.DebugInfo);
         }
 
         private static bool IsDroppedCheckWitnessResult(

@@ -114,10 +114,12 @@ namespace Neo.Compiler
         {
             get
             {
-                if (_optimizeIr == true || _useNeoIr == true || Optimize.HasFlag(OptimizationType.NeoIr))
+                if (_optimizeIr.HasValue)
+                    return _optimizeIr.Value;
+                if (_useNeoIr.HasValue)
+                    return _useNeoIr.Value;
+                if (Optimize.HasFlag(OptimizationType.NeoIr))
                     return true;
-                if (_optimizeIr == false || _useNeoIr == false)
-                    return false;
                 if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
                     return envEnabled;
                 return Optimize != OptimizationType.None;
@@ -128,10 +130,12 @@ namespace Neo.Compiler
         {
             get
             {
-                if (_verifyIr == true || _useNeoIr == true || Optimize.HasFlag(OptimizationType.NeoIr))
+                if (_verifyIr.HasValue)
+                    return _verifyIr.Value;
+                if (_useNeoIr.HasValue)
+                    return _useNeoIr.Value;
+                if (Optimize.HasFlag(OptimizationType.NeoIr))
                     return true;
-                if (_verifyIr == false || _useNeoIr == false)
-                    return false;
                 if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
                     return envEnabled;
                 return Optimize != OptimizationType.None;

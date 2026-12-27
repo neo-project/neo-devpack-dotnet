@@ -18,22 +18,26 @@ namespace Neo.Compiler.SecurityAnalyzer
 {
     public static class SecurityAnalyzer
     {
-        public static void AnalyzeWithPrint(NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+        public static SecurityAnalysisReport Analyze(NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+            => Analyze(SecurityAnalysisContext.Create(nef, manifest, debugInfo));
+
+        public static SecurityAnalysisReport Analyze(SecurityAnalysisContext context)
         {
-            ReEntrancyAnalyzer.AnalyzeSingleContractReEntrancy(nef, manifest, debugInfo).GetWarningInfo(print: true);
-            WriteInTryAnalyzer.AnalyzeWriteInTry(nef, manifest, debugInfo).GetWarningInfo(print: true);
-            TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(nef, manifest, debugInfo).GetWarningInfo(print: true);
-            CheckWitnessAnalyzer.AnalyzeCheckWitness(nef, manifest, debugInfo).GetWarningInfo(print: true);
-            MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(nef, manifest, debugInfo).GetWarningInfo(print: true);
-            UnboundedOperationAnalyzer.AnalyzeUnboundedOperations(nef, manifest, debugInfo).GetWarningInfo(print: true);
-            bool canUpdate = UpdateAnalyzer.AnalyzeUpdate(nef, manifest, debugInfo);
-            bool canDestroy = UpdateAnalyzer.AnalyzeDestroy(nef, manifest, debugInfo);
-            if (canUpdate)
-                Console.WriteLine("[SECURITY] This contract can be updated.");
-            if (canDestroy)
-                Console.WriteLine("[SECURITY] This contract can be destroyed.");
-            if (!canUpdate && !canDestroy)
-                Console.WriteLine("[SECURITY] This contract cannot be updated or destroyed, or maybe you used abstract code styles to do so.");
+            ArgumentNullException.ThrowIfNull(context);
+
+            return new SecurityAnalysisReport(
+                context,
+                ReEntrancyAnalyzer.AnalyzeSingleContractReEntrancy(context),
+                WriteInTryAnalyzer.AnalyzeWriteInTry(context),
+                TokenCallbackAuthorizationAnalyzer.AnalyzeTokenCallbacks(context),
+                CheckWitnessAnalyzer.AnalyzeCheckWitness(context),
+                MissingCheckWitnessAnalyzer.AnalyzeMissingCheckWitness(context),
+                UnboundedOperationAnalyzer.AnalyzeUnboundedOperations(context),
+                UpdateAnalyzer.AnalyzeUpdate(context),
+                UpdateAnalyzer.AnalyzeDestroy(context));
         }
+
+        public static void AnalyzeWithPrint(NefFile nef, ContractManifest manifest, JToken? debugInfo = null)
+            => Analyze(nef, manifest, debugInfo).Print();
     }
 }
