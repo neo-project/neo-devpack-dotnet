@@ -413,6 +413,46 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual(12, faults);
         }
 
+        [TestMethod]
+        public void Test_RemoveRedundantConvertBeforeCat()
+        {
+            using ScriptBuilder sb = new();
+            sb.EmitPush(new byte[] { 0x01 });
+            sb.Emit(OpCode.PUSH1);
+            sb.Emit(OpCode.NEWBUFFER);
+            sb.Emit(OpCode.CONVERT, [(byte)VM.Types.StackItemType.ByteString]);
+            sb.Emit(OpCode.CAT);
+            sb.Emit(OpCode.CONVERT, [(byte)VM.Types.StackItemType.ByteString]);
+            sb.Emit(OpCode.RET);
+
+            var (optimizedNef, _, _) = Strategies.ApplyPeephole(
+                CreateNefFile(sb.ToArray()), CreateManifest(), null, PeepholeRule.RemoveRedundantConvertBeforeCat);
+            var ops = new Script(optimizedNef.Script.AsMemory().ToArray())
+                .EnumerateInstructions()
+                .Select(static i => i.instruction.OpCode)
+                .ToArray();
+
+            Assert.AreEqual(1, ops.Count(op => op == OpCode.CONVERT));
+            Assert.IsTrue(ops.Contains(OpCode.CAT));
+
+            // CONVERT Integer changes the byte representation (e.g. 0x00 -> empty), so it must not be removed.
+            using ScriptBuilder intConvert = new();
+            intConvert.EmitPush(new byte[] { 0x01 });
+            intConvert.EmitPush(new byte[] { 0x00 });
+            intConvert.Emit(OpCode.CONVERT, [(byte)VM.Types.StackItemType.Integer]);
+            intConvert.Emit(OpCode.CAT);
+            intConvert.Emit(OpCode.RET);
+
+            var (untouchedNef, _, _) = Strategies.ApplyPeephole(
+                CreateNefFile(intConvert.ToArray()), CreateManifest(), null, PeepholeRule.RemoveRedundantConvertBeforeCat);
+            var untouchedOps = new Script(untouchedNef.Script.AsMemory().ToArray())
+                .EnumerateInstructions()
+                .Select(static i => i.instruction.OpCode)
+                .ToArray();
+
+            Assert.AreEqual(1, untouchedOps.Count(op => op == OpCode.CONVERT));
+        }
+
         private static NefFile CreateNefFile(byte[] script)
         {
             return new NefFile

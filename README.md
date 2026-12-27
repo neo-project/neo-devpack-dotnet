@@ -198,10 +198,15 @@ The neo C# compiler supports the following options:
 | `--base-name` | Specifies the base name of the output files (overrides contract name) |
 | `--debug` | Generates debug information (default is `Extended`) |
 | `--assembly` | Generates a readable assembly (.asm) file |
+| `--neoir` | One-click switch to the NeoIR pipeline (enables multi-pass IR optimization and `NC5002` stack verification) |
+| `--ir` | Emits a Stack-SSA annotated NeoIR dump (.ir.txt) |
+| `--verify-ir` | Runs compile-time NeoIR stack, slot, and exception-handler verification (`NC5002`) |
+| `--optimize-ir` | Runs multi-pass NeoIR optimizations and lowers verified IR back to NEF |
+| `--compare-ir` | Prints a side-by-side comparison report of `Basic`, `Basic+NeoIR`, `All`, and `All+NeoIR` |
 | `--generate-artifacts` | Generates additional artifacts for contract interaction (Source, Library, or All) |
 | `--generate-interface` | Generates a C# interface file for the contract (useful for type-safe interaction) |
 | `--security-analysis` | Performs security analysis on the compiled contract |
-| `--optimize` | Specifies the optimization level (None, Basic, All, Experimental) |
+| `--optimize` | Specifies the optimization level (None, Basic, Experimental, All, NeoIr; combinable flags, e.g. `--optimize=All,NeoIr`) |
 | `--no-inline` | Disables method inlining during compilation |
 | `--nullable` | Sets the nullable context options (Disable, Enable, Annotations, Warnings) |
 | `--checked` | Enables overflow checking for arithmetic operations |

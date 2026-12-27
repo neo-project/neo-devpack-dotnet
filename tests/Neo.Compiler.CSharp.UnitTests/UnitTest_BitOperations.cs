@@ -107,5 +107,33 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual(BitOperations.RotateRight(1UL, 1), Contract.RotateRightULong(1UL, 1));
             Assert.AreEqual(BitOperations.RotateRight(ulong.MaxValue, 7), Contract.RotateRightULong(ulong.MaxValue, 7));
         }
+
+        [TestMethod]
+        public void TestIsPow2Int()
+        {
+            foreach (var value in new[] { int.MinValue, -1, 0, 1, 2, 3, 16, 1 << 30, int.MaxValue })
+                Assert.AreEqual(BitOperations.IsPow2(value), Contract.IsPow2Int(value), $"value: {value}");
+        }
+
+        [TestMethod]
+        public void TestIsPow2UInt()
+        {
+            foreach (var value in new[] { 0u, 1u, 2u, 3u, 1u << 31, uint.MaxValue })
+                Assert.AreEqual(BitOperations.IsPow2(value), Contract.IsPow2UInt(value), $"value: {value}");
+        }
+
+        [TestMethod]
+        public void TestIsPow2Long()
+        {
+            foreach (var value in new[] { long.MinValue, -1L, 0L, 1L, 3L, 1L << 62, long.MaxValue })
+                Assert.AreEqual(BitOperations.IsPow2(value), Contract.IsPow2Long(value), $"value: {value}");
+        }
+
+        [TestMethod]
+        public void TestIsPow2ULong()
+        {
+            foreach (var value in new[] { 0UL, 1UL, 3UL, 1UL << 63, ulong.MaxValue })
+                Assert.AreEqual(BitOperations.IsPow2(value), Contract.IsPow2ULong(value), $"value: {value}");
+        }
     }
 }

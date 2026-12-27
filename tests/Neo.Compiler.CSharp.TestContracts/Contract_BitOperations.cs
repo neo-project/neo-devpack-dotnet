@@ -64,4 +64,24 @@ public class Contract_BitOperations : SmartContract.Framework.SmartContract
     {
         return BitOperations.RotateRight(value, offset);
     }
+
+    public static bool IsPow2Int(int value)
+    {
+        return BitOperations.IsPow2(value);
+    }
+
+    public static bool IsPow2UInt(uint value)
+    {
+        return BitOperations.IsPow2(value);
+    }
+
+    public static bool IsPow2Long(long value)
+    {
+        return BitOperations.IsPow2(value);
+    }
+
+    public static bool IsPow2ULong(ulong value)
+    {
+        return BitOperations.IsPow2(value);
+    }
 }

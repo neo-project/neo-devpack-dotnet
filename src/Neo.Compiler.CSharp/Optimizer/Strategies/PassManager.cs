@@ -59,7 +59,8 @@ public static class PassManager
     }
 
     internal static (NefFile, ContractManifest, JObject?) Run(NefFile nef, ContractManifest manifest,
-        JObject? debugInfo, OptimizationPass passes = OptimizationPass.All, List<PassMeasurement>? measurements = null)
+        JObject? debugInfo, OptimizationPass passes = OptimizationPass.All, List<PassMeasurement>? measurements = null,
+        bool allowExpandingFolds = true)
     {
         // Fixed-width rewrites leave padding and other passes may expose dead
         // paths. Keep compaction, token cleanup and offset repair together.
@@ -73,7 +74,7 @@ public static class PassManager
             {
                 OptimizationPass.Peephole => (Peephole.Rewrite(nef, manifest, PeepholeRule.All), manifest, debugInfo),
                 OptimizationPass.StaticFields => Strategies.ApplyStaticFields(nef, manifest, debugInfo),
-                OptimizationPass.ConstantFolding => ConstantFold.FoldConstants(nef, manifest, debugInfo),
+                OptimizationPass.ConstantFolding => ConstantFold.FoldConstants(nef, manifest, debugInfo, allowExpandingFolds),
                 OptimizationPass.ControlFlow => Strategies.ApplyControlFlow(nef, manifest, debugInfo),
                 _ => throw new InvalidOperationException()
             };

@@ -1189,6 +1189,12 @@ internal partial class MethodConvert
                         return;
                     }
                     var value = firstEmpty ? second : first;
+                    if (methodConvert.TryConvertFreshByteArrayCastForByteConsumer(model, value, out bool isBuffer))
+                    {
+                        if (isBuffer)
+                            methodConvert.ChangeType(StackItemType.ByteString);
+                        return;
+                    }
                     methodConvert.ConvertExpression(model, value);
                     var notNull = new JumpTarget();
                     methodConvert.Dup();
@@ -1201,6 +1207,33 @@ internal partial class MethodConvert
                     // Preserve Concat's byte-string result even when CAT is unnecessary.
                     if (!model.GetConstantValue(value).HasValue)
                         methodConvert.ChangeType(StackItemType.ByteString);
+                    return;
+                }
+
+                bool inParameterOrder = arguments.Count == 2 &&
+                    (arguments[0] is not ArgumentSyntax firstArgument ||
+                     firstArgument.NameColon is null ||
+                     firstArgument.NameColon.Name.Identifier.ValueText == symbol.Parameters[0].Name);
+                if (inParameterOrder &&
+                    (methodConvert.IsFreshByteArrayCastToByteString(model, first) ||
+                     methodConvert.IsFreshByteArrayCastToByteString(model, second)))
+                {
+                    bool firstFresh = methodConvert.TryConvertFreshByteArrayCastForByteConsumer(model, first, out bool firstIsBuffer);
+                    if (!firstFresh)
+                    {
+                        methodConvert.ConvertExpression(model, first);
+                        methodConvert.CoalesceNullStringToEmpty(model, first);
+                    }
+                    if (methodConvert.TryConvertFreshByteArrayCastForByteConsumer(model, second, out _))
+                    {
+                        methodConvert.Cat();
+                        methodConvert.ChangeType(StackItemType.ByteString);
+                    }
+                    else
+                    {
+                        methodConvert.ConvertExpression(model, second);
+                        methodConvert.CatIfTopNotNull(model, second, firstIsBuffer);
+                    }
                     return;
                 }
             }

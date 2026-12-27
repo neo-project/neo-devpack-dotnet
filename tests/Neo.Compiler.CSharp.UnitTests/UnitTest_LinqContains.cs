@@ -201,7 +201,8 @@ public class UnitTest_LinqContains
             Assert.IsTrue(directInstructions.Length < legacyInstructions.Length);
             Assert.IsTrue(direct.Script.Length < legacy.Script.Length);
             Assert.IsTrue(direct.ToArray().Length < legacy.ToArray().Length);
-            Assert.IsTrue(legacyInstructions.Any(item => item.instruction.OpCode == OpCode.CALLA));
+            // Only the classic legacy code keeps the indirect call. NeoIR devirtualizes the lambda.
+            Assert.AreEqual(before.LastIrOptimizationReport is null, legacyInstructions.Any(item => item.instruction.OpCode == OpCode.CALLA));
             Assert.IsFalse(directInstructions.Any(item => item.instruction.OpCode == OpCode.CALLA));
             TestContext.WriteLine($"{name}: instructions {legacyInstructions.Length}->{directInstructions.Length}; script {legacy.Script.Length}->{direct.Script.Length}; NEF {legacy.ToArray().Length}->{direct.ToArray().Length}");
             TestContext.WriteLine("Legacy: " + string.Join(" ", legacyInstructions.Select(item => $"{item.address}:{item.instruction.OpCode}")));

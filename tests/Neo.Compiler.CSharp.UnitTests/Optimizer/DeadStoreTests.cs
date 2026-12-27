@@ -45,10 +45,11 @@ public class DeadStoreTests
             }
             """;
 
-        (int Size, long Fee, int Stores) Measure(CompilationOptions.OptimizationType mode)
+        (int Size, long Fee, int Stores) Measure(CompilationOptions.OptimizationType mode, bool useNeoIr = false)
         {
             var options = TestHelper.CreateDefaultOptions();
             options.Optimize = mode;
+            options.UseNeoIr = useNeoIr;
             var context = TestHelper.CompileSingleContract(source, options);
             Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
             var (nef, manifest, _) = context.CreateResults();
@@ -57,7 +58,7 @@ public class DeadStoreTests
             foreach (var input in new[] { -11, 0, 42 })
                 Assert.AreEqual(input, contract.Value(input));
             var ops = nef.Script.EnumerateInstructions().Select(i => i.instruction.OpCode).ToArray();
-            TestContext.WriteLine($"METRIC {mode} {nef.Script.Length} bytes {engine.FeeConsumed.Value} datoshi");
+            TestContext.WriteLine($"METRIC {mode} NeoIR={useNeoIr} {nef.Script.Length} bytes {engine.FeeConsumed.Value} datoshi");
             return (nef.Script.Length, engine.FeeConsumed.Value, ops.Count(o => o == OpCode.STLOC0));
         }
 
@@ -67,6 +68,15 @@ public class DeadStoreTests
         Assert.AreEqual(1, all.Stores);
         Assert.IsTrue(all.Size < basic.Size);
         Assert.IsTrue(all.Fee < basic.Fee);
+
+        // NeoIR forwards the argument directly, eliminating both stores.
+        foreach (var mode in new[] { CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
+        {
+            var ir = Measure(mode, useNeoIr: true);
+            Assert.AreEqual(0, ir.Stores);
+            Assert.IsTrue(ir.Size <= all.Size);
+            Assert.IsTrue(ir.Fee <= all.Fee);
+        }
     }
 
     [TestMethod]

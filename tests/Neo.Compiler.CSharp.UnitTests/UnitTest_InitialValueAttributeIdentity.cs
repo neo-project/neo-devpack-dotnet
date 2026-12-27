@@ -53,7 +53,8 @@ public class UnitTest_InitialValueAttributeIdentity
         }
         """;
 
-    private static CompilationContext Compile(string members, string getBody, CompilationOptions.OptimizationType optimization, string extraDeclarations = "")
+    private static CompilationContext Compile(string members, string getBody, CompilationOptions.OptimizationType optimization,
+        string extraDeclarations = "", bool? useNeoIr = null)
     {
         var source = $$"""
             using Neo.SmartContract.Framework;
@@ -74,6 +75,8 @@ public class UnitTest_InitialValueAttributeIdentity
 
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
+        if (useNeoIr.HasValue)
+            options.UseNeoIr = useNeoIr.Value;
         return TestHelper.CompileSingleContract(source, options);
     }
 
@@ -184,16 +187,19 @@ public class UnitTest_InitialValueAttributeIdentity
     }
 
     [TestMethod]
-    [DataRow(CompilationOptions.OptimizationType.None)]
-    [DataRow(CompilationOptions.OptimizationType.Basic)]
-    [DataRow(CompilationOptions.OptimizationType.All)]
-    public void OfficialDerivedAttribute_IsApplied(CompilationOptions.OptimizationType optimization)
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void OfficialDerivedAttribute_IsApplied(CompilationOptions.OptimizationType optimization, bool useNeoIr)
     {
         var engine = new TestEngine(true);
-        var context = Compile("""[Neo.SmartContract.Framework.Attributes.Integer("43")] private static int Value;""", "Value", optimization);
+        var context = Compile("""[Neo.SmartContract.Framework.Attributes.Integer("43")] private static int Value;""", "Value", optimization, useNeoIr: useNeoIr);
         var contract = Deploy(context, engine);
         Assert.AreEqual(new BigInteger(43), contract.Get());
-        Assert.AreEqual(270_638L, engine.FeeConsumed.Value);
+        Assert.AreEqual(useNeoIr ? 270_468L : 270_638L, engine.FeeConsumed.Value);
     }
 
     [TestMethod]

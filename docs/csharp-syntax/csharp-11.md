@@ -30,9 +30,9 @@ var matches = data is [1, .., 4];
 
 Status: supported
 Scope: method
-Notes: UTF-8 string literals (`"..."u8`, verbatim `@"..."u8`, and raw `"""..."""u8`) are emitted as their UTF-8 byte sequence (`ByteString`) and support `Length`, `IsEmpty`, byte indexing, `foreach`, and `ToArray()`.
+Notes: UTF-8 string literals (`"..."u8`, verbatim `@"..."u8`, and raw `"""..."""u8`) are emitted as their UTF-8 byte sequence (`ByteString`) and support `Length`, `IsEmpty`, byte indexing, `foreach`, and `ToArray()`. Literals can be concatenated with `+`, which is resolved at compile time.
 ```csharp
-var label = "neo"u8;
+var label = "ne"u8 + "o"u8;
 int length = label.Length;
 ```
 
@@ -211,9 +211,9 @@ counter += 2;
 
 ### pattern_match_spanchar_or_readonlyspanchar_on_a_constant_string - Pattern matching on spans
 
-Status: supported
+Status: unsupported
 Scope: method
-Notes: Pattern matching `ReadOnlySpan<char>` against constant strings compiles successfully. Roslyn lowers span pattern matches into helper calls before Neo executes them.
+Notes: Converting `string` to `ReadOnlySpan<char>` and pattern matching `ReadOnlySpan<char>` against constant strings are not supported because NeoVM strings are UTF-8 `ByteString` values rather than UTF-16 `char` sequences.
 ```csharp
 System.ReadOnlySpan<char> span = "neo";
 bool isNeo = span is "neo";

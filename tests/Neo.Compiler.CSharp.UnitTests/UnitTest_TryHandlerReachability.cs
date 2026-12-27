@@ -204,10 +204,59 @@ public class UnitTest_TryHandlerReachability
         Assert.AreEqual(new BigInteger(7), Deploy(EndlessLoop, optimization).Run(1));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void FaultInEndlessLoopReachesCatchWithVerification(CompilationOptions.OptimizationType optimization, bool useNeoIr)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        options.UseNeoIr = useNeoIr;
+        options.VerifyIr = true;
+        Assert.AreEqual(new BigInteger(7), Deploy(EndlessLoop, options).Run(1));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void LoopCanReturnToItsOwnFinallyEntry(CompilationOptions.OptimizationType optimization, bool useNeoIr)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class Cases : SmartContract
+            {
+                public static int Run(int i)
+                {
+                    int v = 5;
+                    try { v = 0; }
+                    finally { while (i > 0) { v++; i--; } }
+                    return v;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        options.UseNeoIr = useNeoIr;
+        options.VerifyIr = true;
+        var contract = Deploy(source, options);
+        Assert.AreEqual(BigInteger.Zero, contract.Run(0));
+        Assert.AreEqual(new BigInteger(2), contract.Run(2));
+    }
+
     private static CasesContract Deploy(string source, CompilationOptions.OptimizationType optimization)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = optimization;
+        return Deploy(source, options);
+    }
+
+    private static CasesContract Deploy(string source, CompilationOptions options)
+    {
         var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
         var (nef, manifest, _) = context.CreateResults();
