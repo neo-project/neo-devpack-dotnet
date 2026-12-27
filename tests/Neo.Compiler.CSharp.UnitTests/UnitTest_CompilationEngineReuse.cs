@@ -1458,6 +1458,135 @@ public class Contract : SmartContract
         SkipRestoreIfAssetsPresent = true
     });
 
+    [TestMethod]
+    public void CompileSources_InvalidatesCachedReferencedProjectWhenNestedObjOrBinSourceAdded()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
+        var freshDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
+        try
+        {
+            var libProject = Path.Combine(libDir, "Lib.csproj");
+            var libSource = Path.Combine(libDir, "One.cs");
+            var contractSource = Path.Combine(tempDir, "Contract.cs");
+            var freshProject = Path.Combine(freshDir, "Fresh.csproj");
+
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>
+""");
+            File.WriteAllText(libSource, "public static partial class One { public static int Pick(long x) => 10; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => One.Pick(1);
+}
+""");
+
+            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
+            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
+            File.WriteAllText(freshProject, $$"""
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="{{frameworkProject}}" />
+    <ProjectReference Include="{{libProject}}" />
+    <Compile Include="{{contractSource}}" />
+  </ItemGroup>
+</Project>
+""");
+
+            var references = new CompilationSourceReferences
+            {
+                Projects = [frameworkProject, libProject]
+            };
+            var options = new CompilationOptions { SkipRestoreIfAssetsPresent = false };
+
+            static int ExecuteMain(CompilationContext context)
+            {
+                var nef = context.CreateExecutable();
+                var entry = context.CreateManifest().Abi.GetMethod("main", 0)!.Offset;
+                using var vm = new VM.ExecutionEngine();
+                vm.LoadScript(nef.Script, initialPosition: entry);
+                Assert.AreEqual(VM.VMState.HALT, vm.Execute());
+                return (int)vm.ResultStack.Peek().GetInteger();
+            }
+
+            var firstEngine = new CompilationEngine(options);
+            var first = firstEngine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
+            Assert.IsTrue(firstEngine.TryGetCachedReferencedProject(libProject, out _));
+            Assert.AreEqual(10, ExecuteMain(first));
+
+            // Add a nested Features/obj/Extra.cs overload that MSBuild compiles by default.
+            var nestedObjDir = Directory.CreateDirectory(Path.Combine(libDir, "Features", "obj")).FullName;
+            File.WriteAllText(Path.Combine(nestedObjDir, "Extra.cs"),
+                "public static partial class One { public static int Pick(int x) => 32; }");
+
+            var secondEngine = new CompilationEngine(options);
+            var second = secondEngine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
+            Assert.AreEqual(32, ExecuteMain(second));
+
+            var fresh = new CompilationEngine(options).CompileProject(freshProject).Single();
+            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
+            CollectionAssert.AreEqual(
+                ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray(),
+                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
+
+            // Also verify adding a brand-new type in a nested Features/bin/ directory invalidates the cache.
+            var nestedBinDir = Directory.CreateDirectory(Path.Combine(libDir, "Features", "bin")).FullName;
+            File.WriteAllText(Path.Combine(nestedBinDir, "NewType.cs"),
+                "public static class NewType { public static int Value() => 77; }");
+            File.WriteAllText(contractSource, """
+using Neo.SmartContract.Framework;
+
+public class Contract : SmartContract
+{
+    public static int Main() => NewType.Value();
+}
+""");
+
+            var thirdEngine = new CompilationEngine(options);
+            var third = thirdEngine.CompileSources(references, contractSource).Single();
+            Assert.IsTrue(third.Success, string.Join(Environment.NewLine, third.Diagnostics));
+            Assert.AreEqual(77, ExecuteMain(third));
+
+            // Customizing DefaultItemExcludes or BaseOutputPath in project XML skips caching.
+            File.WriteAllText(libProject, """
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <BaseOutputPath>custom-bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>
+""");
+            Assert.IsFalse(CompilationEngine.TryCollectReferencedProjectInputs(
+                libProject,
+                [],
+                out _,
+                out _,
+                out _,
+                out _,
+                out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
     private static MetadataReference[] CreateDirectReferences(MetadataReference frameworkReference)
     {
         string trustedAssemblies = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;

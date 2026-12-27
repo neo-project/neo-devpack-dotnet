@@ -88,7 +88,12 @@ namespace Neo.Compiler
             "CustomBeforeMicrosoftCommonTargets",
             "CustomAfterMicrosoftCommonTargets",
             "MSBuildProjectExtensionsPath",
+            "BaseOutputPath",
+            "OutputPath",
             "BaseIntermediateOutputPath",
+            "IntermediateOutputPath",
+            "DefaultItemExcludes",
+            "DefaultExcludesInProjectFolder",
         };
         private static readonly string[] ImplicitMsBuildEnvironmentProperties =
         [
@@ -114,6 +119,8 @@ namespace Neo.Compiler
             "CustomBeforeMicrosoftCommonTargets",
             "CustomAfterMicrosoftCommonTargets",
             "MSBuildProjectExtensionsPath",
+            "BaseOutputPath",
+            "OutputPath",
             "BaseIntermediateOutputPath",
             "IntermediateOutputPath",
         ];
@@ -1120,7 +1127,7 @@ namespace Neo.Compiler
             string folder = Path.GetDirectoryName(csproj)!;
             string projectFileName = Path.GetFileName(csproj);
             directoryBuildFiles = CollectDirectoryBuildFiles(folder);
-            projectDirectorySources = CollectDirectorySources(folder, recursive: true, excludeBinAndObj: true);
+            projectDirectorySources = CollectDirectorySources(folder, recursive: true, excludeRootBinAndObj: true);
             HashSet<string> projectSourceSet = new(projectDirectorySources.Select(f => f.Path), ProjectPathComparer);
 
             HashSet<string> trackedPaths = new(ProjectPathComparer);
@@ -1282,7 +1289,7 @@ namespace Neo.Compiler
                     .Select(p => new WatchedSourceDirectory(
                         p.Key,
                         p.Value,
-                        CollectDirectorySources(p.Key, p.Value, excludeBinAndObj: false)))
+                        CollectDirectorySources(p.Key, p.Value, excludeRootBinAndObj: false)))
                     .ToArray();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1487,7 +1494,7 @@ namespace Neo.Compiler
                     return false;
                 }
 
-                if (!CollectDirectorySources(folder, recursive: true, excludeBinAndObj: true)
+                if (!CollectDirectorySources(folder, recursive: true, excludeRootBinAndObj: true)
                     .AsSpan()
                     .SequenceEqual(cached.ProjectDirectorySources))
                 {
@@ -1496,7 +1503,7 @@ namespace Neo.Compiler
 
                 foreach (WatchedSourceDirectory watched in cached.WatchedSourceDirectories)
                 {
-                    if (!CollectDirectorySources(watched.DirectoryPath, watched.Recursive, excludeBinAndObj: false)
+                    if (!CollectDirectorySources(watched.DirectoryPath, watched.Recursive, excludeRootBinAndObj: false)
                         .AsSpan()
                         .SequenceEqual(watched.Sources))
                     {
@@ -1545,7 +1552,7 @@ namespace Neo.Compiler
             return files.ToArray();
         }
 
-        private static FileFingerprint[] CollectDirectorySources(string folder, bool recursive, bool excludeBinAndObj)
+        private static FileFingerprint[] CollectDirectorySources(string folder, bool recursive, bool excludeRootBinAndObj)
         {
             if (!Directory.Exists(folder))
             {
@@ -1572,9 +1579,13 @@ namespace Neo.Compiler
                     continue;
                 }
 
+                // Microsoft.NET.Sdk's DefaultItemExcludes only skips the project-root
+                // bin/ and obj/ directories, not nested directories that share those names
+                // (e.g. Features/obj/Extra.cs).
+                bool isProjectRoot = string.Equals(dir, folder, ProjectPathComparison);
                 foreach (string subDir in Directory.EnumerateDirectories(dir))
                 {
-                    if (excludeBinAndObj)
+                    if (excludeRootBinAndObj && isProjectRoot)
                     {
                         string name = Path.GetFileName(subDir);
                         if (string.Equals(name, "bin", StringComparison.OrdinalIgnoreCase) ||
