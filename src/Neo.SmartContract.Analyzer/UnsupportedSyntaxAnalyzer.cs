@@ -45,6 +45,7 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
     public const string ListPatternRuleId = "NC4050";
     [Obsolete("NC4051 is no longer reported. UTF-8 string literals are supported.")]
     public const string Utf8LiteralRuleId = "NC4051";
+    [Obsolete("NC4053 is no longer reported. File-local types are supported.")]
     public const string FileLocalTypeRuleId = "NC4053";
     [Obsolete("NC4054 is no longer reported. 'ref readonly' and 'in' parameters are supported.")]
     public const string RefReadonlyParameterRuleId = "NC4054";
@@ -120,11 +121,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         "List pattern is not supported",
         "List patterns are supported only on single-dimensional arrays, and a slice pattern ('..') cannot match or capture the slice.");
 
-    private static readonly DiagnosticDescriptor FileLocalTypeRule = CreateDescriptor(
-        FileLocalTypeRuleId,
-        "File-local types are not supported",
-        "Types declared with the 'file' modifier are not supported by the Neo compiler.");
-
     private static readonly DiagnosticDescriptor UsingStatementRule = CreateDescriptor(
         UsingStatementRuleId,
         "Using statements are not supported",
@@ -156,7 +152,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         TopLevelStatementRule,
         FunctionPointerRule,
         ListPatternRule,
-        FileLocalTypeRule,
         UsingStatementRule)
         .OrderBy(static descriptor => descriptor.Id, StringComparer.Ordinal)
         .ToImmutableArray();
@@ -182,7 +177,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         context.RegisterSyntaxNodeAction(AnalyzeUsingStatement, SyntaxKind.UsingStatement);
         context.RegisterSyntaxNodeAction(AnalyzeUsingLocalDeclaration, SyntaxKind.LocalDeclarationStatement);
         context.RegisterSyntaxNodeAction(AnalyzeListPattern, SyntaxKind.ListPattern);
-        context.RegisterSyntaxNodeAction(AnalyzeTypeDeclaration, SyntaxKind.ClassDeclaration, SyntaxKind.StructDeclaration, SyntaxKind.InterfaceDeclaration, SyntaxKind.RecordDeclaration, SyntaxKind.RecordStructDeclaration, SyntaxKind.EnumDeclaration);
     }
 
     private static Action<SyntaxNodeAnalysisContext> ReportSimpleDiagnostic(DiagnosticDescriptor descriptor) =>
@@ -375,15 +369,6 @@ public sealed class UnsupportedSyntaxAnalyzer : DiagnosticAnalyzer
         if (!arrayInput || capturesSlice)
         {
             context.ReportDiagnostic(Diagnostic.Create(ListPatternRule, listPattern.GetLocation()));
-        }
-    }
-
-    private static void AnalyzeTypeDeclaration(SyntaxNodeAnalysisContext context)
-    {
-        if (context.Node is TypeDeclarationSyntax typeDeclaration &&
-            typeDeclaration.Modifiers.Any(SyntaxKind.FileKeyword))
-        {
-            context.ReportDiagnostic(Diagnostic.Create(FileLocalTypeRule, typeDeclaration.Modifiers.First(m => m.IsKind(SyntaxKind.FileKeyword)).GetLocation()));
         }
     }
 }
