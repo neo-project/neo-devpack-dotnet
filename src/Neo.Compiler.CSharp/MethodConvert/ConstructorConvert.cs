@@ -1970,7 +1970,7 @@ internal partial class MethodConvert
                             }
 
                             WalkNode(binary.Left, env, valueConsumed: false);
-                            if (!IsShortCircuitedRightOperand(semanticModel, binary))
+                            if (!IsShortCircuitedRightOperand(semanticModel, binary, constantParamValues))
                             {
                                 if (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression))
                                 {
@@ -2158,7 +2158,7 @@ internal partial class MethodConvert
                                 if (tryStmt.Finally is not null)
                                     finallyThrowEnv = throwEnv.Clone();
 
-                                bool tryMayThrow = BlockMayThrow(tryStmt.Block, semanticModel);
+                                bool tryMayThrow = BlockMayThrow(tryStmt.Block, semanticModel, constantParamValues);
                                 if (tryMayThrow)
                                 {
                                     if (finallyThrowEnv is not null)
@@ -4116,53 +4116,71 @@ internal partial class MethodConvert
             return true;
         }
 
-        static bool BlockMayThrow(SyntaxNode node, SemanticModel semanticModel)
+        static bool BlockMayThrow(SyntaxNode node, SemanticModel semanticModel,
+            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues)
         {
-            if (node is ExpressionSyntax expr && semanticModel.GetConstantValue(expr).HasValue)
-                return false;
+            bool MayThrow(SyntaxNode child) => BlockMayThrow(child, semanticModel, constantParamValues);
+
+            bool ConditionalMayThrow(ExpressionSyntax condition, SyntaxNode whenTrue, SyntaxNode? whenFalse)
+            {
+                if (MayThrow(condition))
+                    return true;
+                bool? value = TryGetStaticBoolWithParams(semanticModel, condition, constantParamValues);
+                return (value != false && MayThrow(whenTrue)) ||
+                       (value != true && whenFalse is not null && MayThrow(whenFalse));
+            }
+
+            if (node is ExpressionSyntax expr)
+            {
+                // ConvertExpression can call an implicit operator even for a constant or a local.
+                if (semanticModel.GetConversion(expr) is { IsUserDefined: true, MethodSymbol: { } conversion } &&
+                    IsDeclaredByCurrentCompilation(semanticModel, conversion))
+                    return true;
+                if (semanticModel.GetConstantValue(expr).HasValue)
+                    return false;
+            }
 
             switch (node)
             {
                 case BlockSyntax block:
-                    return block.Statements.Any(s => BlockMayThrow(s, semanticModel));
+                    return block.Statements.Any(s =>
+                        (!IsUnreachableStatement(semanticModel, s) || ContainsLabeledStatement(s)) && MayThrow(s));
                 case EmptyStatementSyntax:
                 case BreakStatementSyntax:
                 case ContinueStatementSyntax:
                 case GotoStatementSyntax:
                     return false;
                 case LabeledStatementSyntax labeled:
-                    return BlockMayThrow(labeled.Statement, semanticModel);
+                    return MayThrow(labeled.Statement);
                 case ReturnStatementSyntax ret:
-                    return ret.Expression is not null && BlockMayThrow(ret.Expression, semanticModel);
+                    return ret.Expression is not null && MayThrow(ret.Expression);
                 case ExpressionStatementSyntax exprStmt:
-                    return BlockMayThrow(exprStmt.Expression, semanticModel);
+                    return MayThrow(exprStmt.Expression);
                 case LocalDeclarationStatementSyntax localDecl:
-                    return localDecl.Declaration.Variables.Any(v => v.Initializer is not null && BlockMayThrow(v.Initializer.Value, semanticModel));
+                    return localDecl.Declaration.Variables.Any(v => v.Initializer is not null && MayThrow(v.Initializer.Value));
                 case IfStatementSyntax ifStmt:
-                    return BlockMayThrow(ifStmt.Condition, semanticModel) ||
-                           BlockMayThrow(ifStmt.Statement, semanticModel) ||
-                           (ifStmt.Else is not null && BlockMayThrow(ifStmt.Else.Statement, semanticModel));
+                    return ConditionalMayThrow(ifStmt.Condition, ifStmt.Statement, ifStmt.Else?.Statement);
+                case ConditionalExpressionSyntax conditional:
+                    return ConditionalMayThrow(conditional.Condition, conditional.WhenTrue, conditional.WhenFalse);
                 case LiteralExpressionSyntax:
                 case DefaultExpressionSyntax:
                 case TypeOfExpressionSyntax:
                 case SizeOfExpressionSyntax:
                     return false;
                 case ParenthesizedExpressionSyntax paren:
-                    return BlockMayThrow(paren.Expression, semanticModel);
+                    return MayThrow(paren.Expression);
                 case IdentifierNameSyntax id:
                     return semanticModel.GetSymbolInfo(id).Symbol is not (ILocalSymbol or IParameterSymbol);
                 case AssignmentExpressionSyntax assign:
                     if (!assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
                         return true;
-                    if (semanticModel.GetConversion(assign.Right).IsUserDefined)
-                        return true;
                     return assign.Left is not IdentifierNameSyntax leftId ||
                            semanticModel.GetSymbolInfo(leftId).Symbol is not (ILocalSymbol or IParameterSymbol) ||
-                           BlockMayThrow(assign.Right, semanticModel);
+                           MayThrow(assign.Right);
                 case PrefixUnaryExpressionSyntax prefix:
                     if (semanticModel.GetSymbolInfo(prefix).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
                         return true;
-                    return !prefix.IsKind(SyntaxKind.LogicalNotExpression) || BlockMayThrow(prefix.Operand, semanticModel);
+                    return !prefix.IsKind(SyntaxKind.LogicalNotExpression) || MayThrow(prefix.Operand);
                 case BinaryExpressionSyntax binary:
                     if (semanticModel.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
                         return true;
@@ -4178,7 +4196,8 @@ internal partial class MethodConvert
                         binary.IsKind(SyntaxKind.GreaterThanExpression) ||
                         binary.IsKind(SyntaxKind.GreaterThanOrEqualExpression))
                     {
-                        return BlockMayThrow(binary.Left, semanticModel) || BlockMayThrow(binary.Right, semanticModel);
+                        return MayThrow(binary.Left) ||
+                               (!IsShortCircuitedRightOperand(semanticModel, binary, constantParamValues) && MayThrow(binary.Right));
                     }
                     return true;
                 default:
@@ -4186,7 +4205,8 @@ internal partial class MethodConvert
             }
         }
 
-        static bool IsShortCircuitedRightOperand(SemanticModel semanticModel, BinaryExpressionSyntax binary)
+        static bool IsShortCircuitedRightOperand(SemanticModel semanticModel, BinaryExpressionSyntax binary,
+            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues = null)
         {
             if (binary.IsKind(SyntaxKind.CoalesceExpression))
                 return semanticModel.GetConstantValue(binary.Left) is { HasValue: true, Value: not null };
@@ -4197,7 +4217,7 @@ internal partial class MethodConvert
             if (semanticModel.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
                 return false;
 
-            bool? leftConst = TryGetStaticBool(semanticModel, binary.Left);
+            bool? leftConst = TryGetStaticBoolWithParams(semanticModel, binary.Left, constantParamValues);
             return binary.IsKind(SyntaxKind.LogicalAndExpression)
                 ? leftConst == false
                 : leftConst == true;

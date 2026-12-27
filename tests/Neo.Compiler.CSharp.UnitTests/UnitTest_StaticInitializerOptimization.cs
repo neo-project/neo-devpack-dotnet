@@ -4484,6 +4484,14 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.None, "try { return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.All, "try { return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { if (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { if (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (true) return 1; else throw new Exception(); } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { return 1; throw new Exception(); } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (false && Helper.Ping() > 0) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { return true ? 1 : throw new Exception(); } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "return Probe(false);")]
     [DataRow(CompilationOptions.OptimizationType.None, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
     [DataRow(CompilationOptions.OptimizationType.All, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
@@ -4509,6 +4517,11 @@ public class UnitTest_StaticInitializerOptimization
             {
                 private static Func<int> saved, other;
                 private static Func<int> Saved { get; set; }
+                private static int Probe(bool fail)
+                {
+                    try { if (fail) throw new Exception(); return 1; }
+                    catch { return Helper.Ping(); }
+                }
                 private static Func<int> Choose(bool test, Func<int> a, Func<int> b) => test ? a : b;
                 private static Func<int> Dead() { return () => Helper.Ping(); }
                 private static Func<int> Live() => () => 1;
@@ -4544,6 +4557,13 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.None, "try { ThrowHelper(); return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { ThrowHelper(); return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.All, "try { ThrowHelper(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "Value v = default; try { return v; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "Value v = default; try { return v; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "Value v = default; try { return v; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "Value v = default; try { int n = v; return n; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "Value v = default; try { int n; n = v; return n; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { Value v = 1; return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (Fail() && false) return 0; return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.None, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
     [DataRow(CompilationOptions.OptimizationType.All, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
@@ -4565,12 +4585,19 @@ public class UnitTest_StaticInitializerOptimization
                 public static int Ping() => 42;
             }
 
+            public struct Value
+            {
+                public static implicit operator int(Value v) => throw new Exception("conversion");
+                public static implicit operator Value(int n) => throw new Exception("conversion");
+            }
+
             public class Contract : SmartContract
             {
                 private static Func<int> saved;
                 private static int CallSaved() => saved();
                 private static int GetIndex() => 1;
                 private static void ThrowHelper() => throw new Exception("boom");
+                private static bool Fail() => throw new Exception("condition");
                 private static Func<int> Choose(bool test, Func<int> a, Func<int> b) => test ? a : b;
                 private static Func<int> Dead() { return () => Helper.Ping(); }
                 private static Func<int> Live() => () => 1;
