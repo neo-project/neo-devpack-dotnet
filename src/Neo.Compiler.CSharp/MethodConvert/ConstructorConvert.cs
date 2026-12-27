@@ -661,6 +661,15 @@ internal partial class MethodConvert
                     ScanMethodAndOverrides(SubstituteMethod(conversionMethod, typeMap, compilation), visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables);
             }
 
+            DelegateValueSet? GetKnownDelegateReturn(IMethodSymbol? method, bool allowVirtual)
+            {
+                if (method is null || !IsDelegateType(method.ReturnType) ||
+                    (allowVirtual && IsVirtualOrInterfaceDispatch(method)))
+                    return null;
+
+                return delegateReturns.GetValueOrDefault(method);
+            }
+
             DelegateValueSet? GetExpressionDelegateFallback(ExpressionSyntax expr, bool valueConsumed)
             {
                 if (SubstituteType(semanticModel.GetTypeInfo(expr).Type, typeMap, compilation) is INamedTypeSymbol { TypeKind: TypeKind.Delegate } exprDelegateType)
@@ -845,9 +854,8 @@ internal partial class MethodConvert
                                 var arguments = WalkCallArguments(invocation.ArgumentList, substitutedMethod, env);
                                 var (receiverType, allowVirtual) = GetReceiverConstraint(invocation, substitutedMethod.ContainingType, substitutedMethod.IsStatic);
                                 ScanMethodAndOverrides(substitutedMethod, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, receiverType, allowVirtual);
-                                if (!IsDelegateType(substitutedMethod.ReturnType) ||
-                                    (allowVirtual && IsVirtualOrInterfaceDispatch(substitutedMethod)) ||
-                                    !delegateReturns.TryGetValue(substitutedMethod, out var targets))
+                                var targets = GetKnownDelegateReturn(substitutedMethod, allowVirtual);
+                                if (targets is null)
                                     return GetExpressionDelegateFallback(invocation, valueConsumed);
 
                                 // Bind forwarded parameters to this call, not all calls to the factory.
@@ -1344,8 +1352,9 @@ internal partial class MethodConvert
                             return null;
                         }
 
-                    case ArrowExpressionClauseSyntax arrow when ReferenceEquals(arrow.Parent, syntax) &&
-                        IsDelegateType(currentMethod?.ReturnType):
+                    // An expression-bodied property's getter can be declared by the arrow itself.
+                    case ArrowExpressionClauseSyntax arrow when IsDelegateType(currentMethod?.ReturnType) &&
+                        (ReferenceEquals(arrow, syntax) || ReferenceEquals(arrow.Parent, syntax)):
                         WalkReturnExpression(arrow.Expression, env);
                         return null;
 
@@ -1495,6 +1504,7 @@ internal partial class MethodConvert
 
                     default:
                         {
+                            DelegateValueSet? getterTargets = null;
                             if (env.IsReachable)
                             {
                                 ISymbol? nodeSymbol = semanticModel.GetSymbolInfo(node).Symbol;
@@ -1531,15 +1541,19 @@ internal partial class MethodConvert
                                     return IsDelegateType(litType) ? new DelegateValueSet() : null;
                                 }
 
-                                ProcessNode(node);
+                                getterTargets = ProcessNode(node);
                             }
 
                             foreach (SyntaxNode child in node.ChildNodes())
                                 WalkNode(child, env, valueConsumed: false);
 
-                            if (env.IsReachable && node is ExpressionSyntax fallbackExpr)
+                            if (!env.IsReachable || node is not ExpressionSyntax fallbackExpr)
+                                return null;
+                            if (getterTargets is null)
                                 return GetExpressionDelegateFallback(fallbackExpr, valueConsumed);
-                            return null;
+                            if (!valueConsumed)
+                                EscapeDelegateValue(getterTargets);
+                            return getterTargets.Clone();
                         }
                 }
             }
@@ -1976,11 +1990,12 @@ internal partial class MethodConvert
                 env.ReplaceWith(exitTarget.Env);
             }
 
-            void ProcessNode(SyntaxNode node)
+            DelegateValueSet? ProcessNode(SyntaxNode node)
             {
                 if (node is AnonymousFunctionExpressionSyntax)
-                    return;
+                    return null;
 
+                DelegateValueSet? getterTargets = null;
                 switch (semanticModel.GetSymbolInfo(node).Symbol)
                 {
                     case IFieldSymbol { IsStatic: true, IsConst: false } field:
@@ -2001,6 +2016,8 @@ internal partial class MethodConvert
                             var (readsGetter, writesSetter) = ClassifyPropertyAccess(node);
                             var (receiverType, allowVirtual) = GetReceiverConstraint(node, property.ContainingType, property.IsStatic);
                             ScanPropertyAccess(property, readsGetter, writesSetter, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, receiverType, allowVirtual);
+                            if (readsGetter && !writesSetter)
+                                getterTargets = GetKnownDelegateReturn(property.GetMethod, allowVirtual);
                             break;
                         }
                     case IMethodSymbol method:
@@ -2075,6 +2092,7 @@ internal partial class MethodConvert
                         ScanUsingDeclaration(localDecl.Declaration);
                         break;
                 }
+                return getterTargets;
             }
 
             int RecordDeferredLambda(AnonymousFunctionExpressionSyntax anonymousFunction)

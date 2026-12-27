@@ -2418,6 +2418,12 @@ public class UnitTest_StaticInitializerOptimization
         {
             ("Dead()", "Live()", false),
             ("Live()", "Dead()", true),
+            ("DeadProperty", "LiveProperty", false),
+            ("LiveProperty", "DeadProperty", true),
+            ("DeadGetter", "LiveGetter", false),
+            ("LiveGetter", "DeadGetter", true),
+            ("DeadProperty", "InvokeLiveLocal", false),
+            ("LiveProperty", "InvokeDeadLocal", true),
             ("Forward(Dead())", "Forward(Live())", false),
             ("Forward(Live())", "Forward(Dead())", true),
             ("Dead().Pass()", "Live().Pass()", false),
@@ -2448,6 +2454,12 @@ public class UnitTest_StaticInitializerOptimization
                     private static Func<int> saved;
                     private static Func<int> Dead() { return () => Helper.Ping(); }
                     private static Func<int> Live() => () => 1;
+                    private static Func<int> DeadProperty => () => Helper.Ping();
+                    private static Func<int> LiveProperty => () => 1;
+                    private static Func<int> DeadGetter { get { return () => Helper.Ping(); } }
+                    private static Func<int> LiveGetter { get { return () => 1; } }
+                    private static int InvokeDeadLocal() { var f = DeadProperty; return f(); }
+                    private static int InvokeLiveLocal() { var f = LiveProperty; return f(); }
                     private static Func<int> Forward(Func<int> f) => f;
 
                     public static int Get()
