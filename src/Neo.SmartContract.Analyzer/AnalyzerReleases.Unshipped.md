@@ -13,8 +13,9 @@ NC4027  | Usage        | Error        | Usage        | Warning      | Typed catc
 ### Removed Rules
 
 Rule ID | Category | Severity | Notes
---------|----------|----------|-----------------------------------------
+--------|----------|----------|--------------------------------------
 NC4049  | Syntax   | Error    | Global using directives are supported
 NC4051  | Syntax   | Error    | UTF-8 string literals are supported
+NC4054  | Syntax   | Error    | 'ref readonly' and 'in' parameters are supported
 NC4061  | Syntax   | Error    | Extended property patterns are supported
 NC4062  | Syntax   | Error    | Collection expression spread elements are supported
