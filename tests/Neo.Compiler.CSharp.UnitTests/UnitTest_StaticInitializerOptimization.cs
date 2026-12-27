@@ -3200,7 +3200,7 @@ public class UnitTest_StaticInitializerOptimization
                         + (BigInteger)Storage.Get(Storage.CurrentContext, "lr29")
                         + (BigInteger)Storage.Get(Storage.CurrentContext, "lr30");
 
-                    // dead == 0; acc = 24; live = sum(2..31) = 495 -> 519
+                    // dead == 0; acc = 24; live = sum(2..31) - lr26 (27, overwritten captured local) = 468 -> 492
                     return dead * 10000 + acc + live;
                 }
             }
@@ -3210,7 +3210,7 @@ public class UnitTest_StaticInitializerOptimization
         var (nef, manifest, _) = context.CreateResults();
         var engine = new TestEngine(true);
         var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
-        Assert.AreEqual(new BigInteger(519), contract.Get());
+        Assert.AreEqual(new BigInteger(492), contract.Get());
     }
 
     [TestMethod]
@@ -4377,6 +4377,217 @@ public class UnitTest_StaticInitializerOptimization
         Assert.IsTrue(
             context.Diagnostics.Any(d => d.Id == DiagnosticId.SyntaxNotSupported),
             $"Expected {DiagnosticId.SyntaxNotSupported}, got: {string.Join(Environment.NewLine, context.Diagnostics)}");
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void FiniteGenericCallChainBeyondDepthLimitInitializes(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper<T>
+            {
+                public static readonly int Boot = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Read0<T>() => Read1<T[]>();
+                private static int Read1<T>() => Read2<T[]>();
+                private static int Read2<T>() => Read3<T[]>();
+                private static int Read3<T>() => Read4<T[]>();
+                private static int Read4<T>() => Read5<T[]>();
+                private static int Read5<T>() => Read6<T[]>();
+                private static int Read6<T>() => Read7<T[]>();
+                private static int Read7<T>() => Read8<T[]>();
+                private static int Read8<T>() => Read9<T[]>();
+                private static int Read9<T>() => Helper<T>.Boot;
+                public static BigInteger Get() => Read0<int>();
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(99), contract.Get());
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span));
+    }
+
+    [TestMethod]
+    public void PolymorphicRecursiveGenericMethodReachingStaticFieldReportsDiagnostic()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper<T>
+            {
+                public static readonly int Boot = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Boom<T>(int n) => n <= 0 ? Helper<T>.Boot : Boom<T[]>(n - 1);
+                public static BigInteger Get() => Boom<int>(10);
+            }
+            """, options);
+        Assert.IsFalse(context.Success, "Expected compilation failure for polymorphic recursion reaching a generic static field.");
+        Assert.IsTrue(
+            context.Diagnostics.Any(d => d.Id == DiagnosticId.SyntaxNotSupported),
+            $"Expected {DiagnosticId.SyntaxNotSupported}, got: {string.Join(Environment.NewLine, context.Diagnostics)}");
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "saved = Dead(); saved = Live(); return saved();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "saved = Dead(); saved = Live(); return saved();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "saved = Dead(); saved = Live(); return saved();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "saved = Live(); int x = saved(); saved = Dead(); return x;")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "saved = Live(); int x = saved(); saved = Dead(); return x;")]
+    [DataRow(CompilationOptions.OptimizationType.All, "saved = Live(); int x = saved(); saved = Dead(); return x;")]
+    [DataRow(CompilationOptions.OptimizationType.None, "saved = Dead(); other = Live(); return other();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "saved = Dead(); other = Live(); return other();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "saved = Dead(); other = Live(); return other();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "Saved = Dead(); Saved = Live(); return Saved();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "Saved = Dead(); Saved = Live(); return Saved();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "Saved = Dead(); Saved = Live(); return Saved();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "var f = Dead(); Func<int> g = () => f(); f = Live(); return g();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "var f = Dead(); Func<int> g = () => f(); f = Live(); return g();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "var f = Dead(); Func<int> g = () => f(); f = Live(); return g();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "var fs = new Func<int>[] { Live(), Dead() }; return fs[0]();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "var fs = new Func<int>[] { Live(), Dead() }; return fs[0]();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "var fs = new Func<int>[] { Live(), Dead() }; return fs[0]();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "return Choose(true, Live(), Dead())();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "return Choose(true, Live(), Dead())();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "return Choose(true, Live(), Dead())();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
+    [DataRow(CompilationOptions.OptimizationType.All, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
+    public void UnusedDelegateTargetsAndUnreachableCallsSkipStaticInitializer(
+        CompilationOptions.OptimizationType optimization,
+        string body)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract($$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "flag", 99); return 99; }
+                public static int Ping() => 42;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static Func<int> saved, other;
+                private static Func<int> Saved { get; set; }
+                private static Func<int> Choose(bool test, Func<int> a, Func<int> b) => test ? a : b;
+                private static Func<int> Dead() { return () => Helper.Ping(); }
+                private static Func<int> Live() => () => 1;
+
+                public static int Get()
+                {
+                    {{body}}
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization} [{body}]: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(1), contract.Get(), $"{optimization} [{body}]");
+        Assert.IsTrue(contract.Storage.Get("flag").IsEmpty, $"{optimization} [{body}]: expected storage flag to remain absent.");
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "saved = Dead(); return CallSaved();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "saved = Dead(); return CallSaved();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "saved = Dead(); return CallSaved();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "var f = Dead(); Func<int> g = () => f(); int x = g(); f = Live(); return x;")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "var f = Dead(); Func<int> g = () => f(); int x = g(); f = Live(); return x;")]
+    [DataRow(CompilationOptions.OptimizationType.All, "var f = Dead(); Func<int> g = () => f(); int x = g(); f = Live(); return x;")]
+    [DataRow(CompilationOptions.OptimizationType.None, "var fs = new Func<int>[] { Live(), Dead() }; return fs[GetIndex()]();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "var fs = new Func<int>[] { Live(), Dead() }; return fs[GetIndex()]();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "var fs = new Func<int>[] { Live(), Dead() }; return fs[GetIndex()]();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "return Choose(false, Live(), Dead())();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "return Choose(false, Live(), Dead())();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "return Choose(false, Live(), Dead())();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { ThrowHelper(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { ThrowHelper(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { ThrowHelper(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
+    [DataRow(CompilationOptions.OptimizationType.All, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
+    public void ReachableDelegateTargetsAndHandlersRunStaticInitializer(
+        CompilationOptions.OptimizationType optimization,
+        string body)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract($$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "flag", 99); return 99; }
+                public static int Ping() => 42;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static Func<int> saved;
+                private static int CallSaved() => saved();
+                private static int GetIndex() => 1;
+                private static void ThrowHelper() => throw new Exception("boom");
+                private static Func<int> Choose(bool test, Func<int> a, Func<int> b) => test ? a : b;
+                private static Func<int> Dead() { return () => Helper.Ping(); }
+                private static Func<int> Live() => () => 1;
+
+                public static int Get()
+                {
+                    {{body}}
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization} [{body}]: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(42), contract.Get(), $"{optimization} [{body}]");
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span), $"{optimization} [{body}]");
     }
 
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)

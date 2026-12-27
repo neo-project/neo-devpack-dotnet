@@ -21,6 +21,7 @@ using Neo.VM;
 using Neo.VM.Types;
 using Neo.Wallets;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Numerics;
 
@@ -558,12 +559,12 @@ internal partial class MethodConvert
         }
     }
 
-    private int GetCurrentGenericExpansionDepth(out int currentTypeDepth)
+    private ImmutableDictionary<ISymbol, int> GetCurrentGenericExpansionChain(out int currentTypeDepth)
     {
         if (_fieldInitializerContext is not null)
         {
             currentTypeDepth = GetGenericTypeDepth(_fieldInitializerContext);
-            return _context.GetGenericExpansionDepth(_fieldInitializerContext);
+            return _context.GetGenericExpansionChain(_fieldInitializerContext);
         }
 
         ISymbol scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
@@ -573,40 +574,100 @@ internal partial class MethodConvert
             ITypeSymbol typeScope => GetGenericTypeDepth(typeScope),
             _ => 0
         };
-        return _context.GetGenericExpansionDepth(scope);
+        return _context.GetGenericExpansionChain(scope);
     }
 
     private IFieldSymbol ResolveFieldSymbol(IFieldSymbol field, Compilation? compilation = null)
     {
-        if (ResolveTypeParameters(field.ContainingType, compilation) is not INamedTypeSymbol containingType ||
-            SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType))
-            return field;
-
-        int currentExpansion = GetCurrentGenericExpansionDepth(out int currentTypeDepth);
-        int nextExpansion = currentExpansion + (GetGenericTypeDepth(containingType) > currentTypeDepth ? 1 : 0);
-        if (nextExpansion > MaxGenericTypeDepth)
+        IFieldSymbol resolved = field;
+        if (ResolveTypeParameters(field.ContainingType, compilation) is INamedTypeSymbol containingType &&
+            !SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType))
         {
-            if (field.IsStatic && !field.IsConst)
-                throw new CompilationException(field, DiagnosticId.SyntaxNotSupported,
-                    $"Generic type instantiation depth exceeded the supported limit ({MaxGenericTypeDepth}) for '{containingType}'.");
-            return field;
+            ImmutableDictionary<ISymbol, int> currentChain = GetCurrentGenericExpansionChain(out int currentTypeDepth);
+            if (!CompilationContext.TryAdvanceGenericExpansionChain(
+                    currentChain,
+                    containingType,
+                    GetGenericTypeDepth(containingType),
+                    currentTypeDepth,
+                    out ImmutableDictionary<ISymbol, int> nextChain))
+            {
+                if (field.IsStatic && !field.IsConst)
+                    throw new CompilationException(field, DiagnosticId.SyntaxNotSupported,
+                        $"Generic type instantiation depth exceeded the supported limit ({MaxGenericTypeDepth}) for '{containingType}'.");
+                return field;
+            }
+
+            _context.RecordGenericExpansionChain(containingType, nextChain);
+            resolved = containingType.GetMembers(field.Name)
+                .OfType<IFieldSymbol>()
+                .FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, field.OriginalDefinition))
+                ?? field;
         }
 
-        _context.RecordGenericExpansionDepth(containingType, nextExpansion);
-        return containingType.GetMembers(field.Name)
-            .OfType<IFieldSymbol>()
-            .FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, field.OriginalDefinition))
-            ?? field;
+        if (resolved.IsStatic && !resolved.IsConst && resolved.ContainingType is not null &&
+            ContainsTypeParameters(resolved.ContainingType))
+        {
+            ISymbol currentScope = _fieldInitializerContext ?? (_inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol);
+            bool scopeIsOpen = currentScope switch
+            {
+                IMethodSymbol m => m.TypeArguments.Any(ContainsTypeParameters) || (m.ContainingType is not null && ContainsTypeParameters(m.ContainingType)),
+                ITypeSymbol t => ContainsTypeParameters(t),
+                _ => false
+            };
+            if (!scopeIsOpen)
+                throw new CompilationException(field, DiagnosticId.SyntaxNotSupported,
+                    $"Generic type instantiation depth exceeded the supported limit ({MaxGenericTypeDepth}) for '{resolved.ContainingType}'.");
+        }
+
+        return resolved;
     }
 
     private byte AddStaticField(IFieldSymbol field, Compilation? compilation = null)
         => _context.AddStaticField(ResolveFieldSymbol(field, compilation));
 
+    private static bool MethodReachesOpenGenericStaticField(IMethodSymbol root, Compilation compilation)
+    {
+        HashSet<IMethodSymbol> visited = new(SymbolEqualityComparer.Default);
+        Queue<IMethodSymbol> worklist = new();
+        visited.Add(root.OriginalDefinition);
+        worklist.Enqueue(root.OriginalDefinition);
+        while (worklist.Count > 0)
+        {
+            IMethodSymbol current = worklist.Dequeue();
+            if (current.DeclaringSyntaxReferences.IsEmpty)
+                continue;
+            foreach (SyntaxReference syntaxRef in current.DeclaringSyntaxReferences)
+            {
+                SyntaxNode syntax = syntaxRef.GetSyntax();
+                if (!compilation.SyntaxTrees.Contains(syntax.SyntaxTree))
+                    continue;
+                SemanticModel model = compilation.GetSemanticModel(syntax.SyntaxTree);
+                foreach (SyntaxNode node in syntax.DescendantNodes())
+                {
+                    ISymbol? sym = model.GetSymbolInfo(node).Symbol;
+                    if (sym is IFieldSymbol { IsStatic: true, IsConst: false } field &&
+                        field.ContainingType is not null &&
+                        ContainsTypeParameters(field.ContainingType))
+                    {
+                        return true;
+                    }
+                    if (sym is IMethodSymbol callee &&
+                        !callee.DeclaringSyntaxReferences.IsEmpty &&
+                        visited.Add(callee.OriginalDefinition))
+                    {
+                        worklist.Enqueue(callee.OriginalDefinition);
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     private IMethodSymbol ResolveMethodTypeArguments(SemanticModel model, IMethodSymbol method)
     {
         IMethodSymbol target = method;
         bool containingChanged = false;
-        int currentExpansion = GetCurrentGenericExpansionDepth(out int currentTypeDepth);
+        ImmutableDictionary<ISymbol, int> currentChain = GetCurrentGenericExpansionChain(out int currentTypeDepth);
         if (method.ReducedFrom is null &&
             method.MethodKind is not (MethodKind.LocalFunction or MethodKind.AnonymousFunction) &&
             method.ContainingType is not null)
@@ -614,8 +675,12 @@ internal partial class MethodConvert
             if (ResolveTypeParameters(model, method.ContainingType) is INamedTypeSymbol containingType &&
                 !SymbolEqualityComparer.Default.Equals(containingType, method.ContainingType))
             {
-                int containingExpansion = currentExpansion + (GetGenericTypeDepth(containingType) > currentTypeDepth ? 1 : 0);
-                if (containingExpansion <= MaxGenericTypeDepth)
+                if (CompilationContext.TryAdvanceGenericExpansionChain(
+                        currentChain,
+                        containingType,
+                        GetGenericTypeDepth(containingType),
+                        currentTypeDepth,
+                        out ImmutableDictionary<ISymbol, int> containingChain))
                 {
                     IMethodSymbol? rebound = (method.MethodKind == MethodKind.Constructor
                             ? containingType.Constructors
@@ -625,8 +690,8 @@ internal partial class MethodConvert
                     {
                         target = rebound;
                         containingChanged = true;
-                        _context.RecordGenericExpansionDepth(target, containingExpansion);
-                        _context.RecordGenericExpansionDepth(target.ContainingType, containingExpansion);
+                        _context.RecordGenericExpansionChain(target, containingChain);
+                        _context.RecordGenericExpansionChain(target.ContainingType, containingChain);
                     }
                 }
             }
@@ -648,11 +713,20 @@ internal partial class MethodConvert
             if (argsChanged)
             {
                 IMethodSymbol constructed = target.ConstructedFrom.Construct(arguments);
-                int nextExpansion = currentExpansion + (GetGenericDepth(constructed) > currentTypeDepth ? 1 : 0);
-                if (nextExpansion > MaxGenericTypeDepth)
+                if (!CompilationContext.TryAdvanceGenericExpansionChain(
+                        currentChain,
+                        constructed,
+                        GetGenericDepth(constructed),
+                        currentTypeDepth,
+                        out ImmutableDictionary<ISymbol, int> nextChain))
+                {
+                    if (MethodReachesOpenGenericStaticField(target, model.Compilation))
+                        throw new CompilationException(method, DiagnosticId.SyntaxNotSupported,
+                            $"Generic type instantiation depth exceeded the supported limit ({MaxGenericTypeDepth}) for '{constructed}'.");
                     return method;
-                _context.RecordGenericExpansionDepth(constructed, nextExpansion);
-                _context.RecordGenericExpansionDepth(constructed.ContainingType, nextExpansion);
+                }
+                _context.RecordGenericExpansionChain(constructed, nextChain);
+                _context.RecordGenericExpansionChain(constructed.ContainingType, nextChain);
                 return constructed;
             }
         }
