@@ -203,9 +203,9 @@ counter += 2;
 
 ### pattern_match_spanchar_or_readonlyspanchar_on_a_constant_string - Pattern matching on spans
 
-Status: supported
+Status: unsupported
 Scope: method
-Notes: Pattern matching `ReadOnlySpan<char>` against constant strings compiles successfully. Roslyn lowers span pattern matches into helper calls before Neo executes them.
+Notes: Converting `string` to `ReadOnlySpan<char>` and pattern matching `ReadOnlySpan<char>` against constant strings are not supported because NeoVM strings are UTF-8 `ByteString` values rather than UTF-16 `char` sequences.
 ```csharp
 System.ReadOnlySpan<char> span = "neo";
 bool isNeo = span is "neo";
