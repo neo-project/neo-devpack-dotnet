@@ -52,7 +52,6 @@ The versioned syntax checklists flag every feature the Neo compiler currently re
   - Pattern matching on spans (`pattern_match_spanchar_or_readonlyspanchar_on_a_constant_string`)
 
 - **C# 12 Syntax Checklist**  
-  - `ref readonly` parameters (`ref_readonly_parameters`)
   - Interceptors (`interceptors`)
 
 - **C# 13 Syntax Checklist**  

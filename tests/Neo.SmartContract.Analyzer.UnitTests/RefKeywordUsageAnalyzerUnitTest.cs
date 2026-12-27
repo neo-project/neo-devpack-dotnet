@@ -52,23 +52,42 @@ class TestClass
         }
 
         [TestMethod]
-        public async Task InArgumentInInvocation_ShouldReportDiagnostic()
+        public async Task InArgumentInInvocation_ShouldNotReportDiagnostic()
         {
             var test = @"
 class TestClass
 {
-    public void Callee(in int value) { }
+    public void CalleeIn(in int value) { }
+    public void CalleeRefReadonly(ref readonly int value) { }
     public void Caller()
     {
         int x = 5;
-        Callee(in x);
+        CalleeIn(in x);
+        CalleeRefReadonly(in x);
     }
 }";
 
-            var expected = VerifyCS.Diagnostic(RefKeywordUsageAnalyzer.DiagnosticId)
-                .WithLocation(8, 16)
-                .WithArguments("method invocation ('in' argument)");
-            await VerifyCS.VerifyAnalyzerAsync(test, expected);
+            await VerifyCS.VerifyAnalyzerAsync(test);
+        }
+
+        [TestMethod]
+        public async Task ArrayAndSpanElementRefReadonlyArgument_ShouldNotReportDiagnostic()
+        {
+            var test = @"
+using System;
+
+class TestClass
+{
+    private static int Read(ref readonly int value) => value;
+
+    public static int Caller(int[] values)
+    {
+        Span<int> span = values;
+        return Read(ref values[0]) + Read(ref span[0]);
+    }
+}";
+
+            await VerifyCS.VerifyAnalyzerAsync(test);
         }
 
         [TestMethod]
