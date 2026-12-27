@@ -681,6 +681,44 @@ public class UnitTest_FileLocalTypes
         Assert.AreEqual(new BigInteger(6810), contract.Run(5));
     }
 
+    [TestMethod]
+    public void FileLocalTypes_ConversionOverloads_DistinctDebugMethodIds()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            file struct Amount
+            {
+                public int Value;
+                public static implicit operator int(Amount amount) => amount.Value + 1;
+                public static implicit operator long(Amount amount) => amount.Value + 2L;
+            }
+
+            public class Sample : SmartContract
+            {
+                public static long Run(int x)
+                {
+                    var amount = new Amount { Value = x };
+                    int first = amount;
+                    long second = amount;
+                    return first + second;
+                }
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.None;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var debugInfo = context.CreateDebugInformation();
+        var ids = ((JArray)debugInfo["methods"]!).Select(m => m!["id"]!.GetString()!)
+            .Where(id => id.Contains(".op_Implicit(", StringComparison.Ordinal)).ToArray();
+        Assert.AreEqual(2, ids.Length);
+        Assert.AreNotEqual(ids[0], ids[1]);
+        Assert.IsNotNull(NeoDebugInfo.FromDebugInfoJson(debugInfo));
+    }
+
     public abstract class ByRefFileLocalContract(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {

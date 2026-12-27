@@ -665,6 +665,8 @@ namespace Neo.Compiler
                     : string.Empty;
                 string parameters = string.Join(", ", symbol.Parameters.Select(FormatDebugParameter));
                 methodId = $"{FormatDebugTypeName(symbol.ContainingType)}.{symbol.Name}{typeArgs}({parameters})";
+                if (symbol.MethodKind == MethodKind.Conversion)
+                    methodId += $" -> {FormatDebugTypeName(symbol.ReturnType)}";
             }
             else
             {
