@@ -36,6 +36,7 @@ namespace Neo.Compiler
         public JumpTarget? Target2;
         public int Offset;
         public LocationInformation? Location;
+        public IR.IrCallSignature? IndirectCallSignature;
 
         public int Size
         {
@@ -68,7 +69,8 @@ namespace Neo.Compiler
             {
                 OpCode = OpCode,
                 Operand = Operand,
-                Location = Location
+                Location = Location,
+                IndirectCallSignature = IndirectCallSignature
             };
         }
 

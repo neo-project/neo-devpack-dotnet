@@ -657,6 +657,10 @@ internal partial class MethodConvert
         var ulongDescriptor = GetDescriptor(typeof(ulong));
 
         // Static Methods
+        RegisterHandler((int value) => BitOperations.IsPow2(value), HandleBigIntegerIsPow2);
+        RegisterHandler((uint value) => BitOperations.IsPow2(value), HandleBigIntegerIsPow2);
+        RegisterHandler((long value) => BitOperations.IsPow2(value), HandleBigIntegerIsPow2);
+        RegisterHandler((ulong value) => BitOperations.IsPow2(value), HandleBigIntegerIsPow2);
         RegisterHandler((uint value) => BitOperations.Log2(value), HandleBigIntegerLog2);
         RegisterHandler((ulong value) => BitOperations.Log2(value), HandleBigIntegerLog2);
         RegisterHandler((uint value) => BitOperations.PopCount(value),

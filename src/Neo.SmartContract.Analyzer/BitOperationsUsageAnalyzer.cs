@@ -69,6 +69,11 @@ namespace Neo.SmartContract.Analyzer
         {
             return method.Name switch
             {
+                "IsPow2" =>
+                    HasParameters(method, SpecialType.System_Int32) ||
+                    HasParameters(method, SpecialType.System_UInt32) ||
+                    HasParameters(method, SpecialType.System_Int64) ||
+                    HasParameters(method, SpecialType.System_UInt64),
                 "Log2" or "PopCount" or "LeadingZeroCount" =>
                     HasParameters(method, SpecialType.System_UInt32) ||
                     HasParameters(method, SpecialType.System_UInt64),

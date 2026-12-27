@@ -676,7 +676,8 @@ public class Contract : SmartContract
 
     private static void B(BigInteger amount)
     {
-        A(amount);
+        // Keep the write reachable even when the compiler eliminates non-returning calls.
+        if (amount > 0) A(amount - 1);
         Storage.Put(Storage.CurrentContext, new byte[] { 0x01 }, amount);
     }";
 

@@ -35,6 +35,7 @@ namespace Neo.Compiler.CSharp.UnitTests.Peripheral
                 Debug = CompilationOptions.DebugType.Extended,
                 CompilerVersion = "TestingEngine",
                 Optimize = CompilationOptions.OptimizationType.None,
+                UseNeoIr = false,
                 Nullable = Microsoft.CodeAnalysis.NullableContextOptions.Enable
             })
             .CompileSources(testContractsPath);
@@ -44,6 +45,10 @@ namespace Neo.Compiler.CSharp.UnitTests.Peripheral
 
             var nef = results[0].CreateExecutable();
             Assert.IsTrue(Encoding.ASCII.GetString(nef.Script.AsMemory().Span).Contains("NEO3"));
+
+            results[0].OptimizeIr();
+            var optimized = results[0].CreateExecutable();
+            Assert.IsFalse(Encoding.ASCII.GetString(optimized.Script.AsMemory().Span).Contains("NEO3"));
         }
     }
 }

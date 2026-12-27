@@ -178,7 +178,17 @@ public class UnitTest_LocalFunctionSyntax
         var engine = new TestEngine(true);
         var contract = engine.Deploy<LocalFunctionContract>(context.CreateExecutable(), context.CreateManifest());
 
-        var debugMethods = (JArray)context.CreateDebugInformation()["methods"]!;
+        // Keep the executable optimized. Inspect the standalone helper signatures before inlining.
+        var debugContext = context;
+        if (context.LastIrOptimizationReport is { CallsInlined: > 0 })
+        {
+            var debugOptions = TestHelper.CreateDefaultOptions();
+            debugOptions.Optimize = optimization;
+            debugOptions.NoInline = true;
+            debugContext = TestHelper.CompileSingleContract(source, debugOptions);
+            Assert.IsTrue(debugContext.Success, string.Join(Environment.NewLine, debugContext.Diagnostics));
+        }
+        var debugMethods = (JArray)debugContext.CreateDebugInformation()["methods"]!;
         var addDebug = debugMethods.OfType<JObject>().Single(m => m["name"]!.AsString() == "Contract,Add");
         CollectionAssert.AreEqual(
             new[] { "a,Integer,0", "b,Integer,1" },

@@ -10,7 +10,9 @@
 // modifications are permitted.
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Optimizer;
 using Neo.SmartContract.Testing;
+using Neo.VM;
 using System;
 using System.Linq;
 using System.Text;
@@ -96,6 +98,34 @@ public class UnitTest_Utf8StringLiterals
                 }
                 [DisplayName("OriginalUnchanged")]
                 public static int OriginalUnchanged() => "neo"u8[0];
+
+                [DisplayName("Concat")]
+                public static byte[] Concat() => ("ne"u8 + "o"u8).ToArray();
+                [DisplayName("ConcatChained")]
+                public static byte[] ConcatChained() => ("n"u8 + "e"u8 + "o"u8).ToArray();
+                [DisplayName("ConcatParenthesized")]
+                public static byte[] ConcatParenthesized() => ((("n"u8)) + ("e"u8 + "o"u8)).ToArray();
+                [DisplayName("ConcatEmpty")]
+                public static byte[] ConcatEmpty() => (""u8 + "neo"u8 + ""u8).ToArray();
+                [DisplayName("ConcatMultiByte")]
+                public static byte[] ConcatMultiByte() => ("你好"u8 + "🚀"u8).ToArray();
+                [DisplayName("ConcatEmbeddedNull")]
+                public static byte[] ConcatEmbeddedNull() => ("a\0"u8 + "b"u8).ToArray();
+                [DisplayName("ConcatVerbatimAndRaw")]
+                public static byte[] ConcatVerbatimAndRaw() => (@"a\nb"u8 + """c"d"""u8).ToArray();
+                [DisplayName("ConcatLength")]
+                public static int ConcatLength() => ("ne"u8 + "o"u8).Length;
+                [DisplayName("ConcatByteAt")]
+                public static int ConcatByteAt(int index) => ("ne"u8 + "o"u8)[index];
+                [DisplayName("ConcatCopyIsIndependent")]
+                public static bool ConcatCopyIsIndependent()
+                {
+                    var label = "ne"u8 + "o"u8;
+                    byte[] first = label.ToArray();
+                    byte[] second = label.ToArray();
+                    first[0] = (byte)'N';
+                    return first[0] == 'N' && second[0] == 'n' && label[0] == 'n';
+                }
             }
             """";
 
@@ -131,6 +161,28 @@ public class UnitTest_Utf8StringLiterals
         Assert.AreEqual('A' + 'B' + 'C', (int)contract.SumBytes()!);
         CollectionAssert.AreEqual("Neo"u8.ToArray(), contract.CopyIsMutable());
         Assert.AreEqual('n', (int)contract.OriginalUnchanged()!);
+
+        CollectionAssert.AreEqual("neo"u8.ToArray(), contract.Concat());
+        CollectionAssert.AreEqual("neo"u8.ToArray(), contract.ConcatChained());
+        CollectionAssert.AreEqual("neo"u8.ToArray(), contract.ConcatParenthesized());
+        CollectionAssert.AreEqual("neo"u8.ToArray(), contract.ConcatEmpty());
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes("你好🚀"), contract.ConcatMultiByte());
+        CollectionAssert.AreEqual("a\0b"u8.ToArray(), contract.ConcatEmbeddedNull());
+        CollectionAssert.AreEqual((@"a\nb"u8 + """c"d"""u8).ToArray(), contract.ConcatVerbatimAndRaw());
+        Assert.AreEqual(3, (int)contract.ConcatLength()!);
+        Assert.AreEqual('o', (int)contract.ConcatByteAt(2)!);
+        Assert.IsTrue(contract.ConcatCopyIsIndependent());
+
+        // Concatenation is folded at compile time, so it matches the single literal.
+        var script = (Script)context.CreateExecutable().Script;
+        var manifest = context.CreateManifest();
+        string[] MethodBody(string name) => script.EnumerateInstructions()
+            .SkipWhile(p => p.address != manifest.Abi.GetMethod(name, 0)!.Offset)
+            .Select(p => p.instruction)
+            .TakeWhile(p => p.OpCode != OpCode.RET)
+            .Select(p => $"{p.OpCode} {Convert.ToHexString(p.Operand.Span)}")
+            .ToArray();
+        CollectionAssert.AreEqual(MethodBody("Ascii"), MethodBody("Concat"));
     }
 
     [TestMethod]
@@ -212,5 +264,15 @@ public class UnitTest_Utf8StringLiterals
         public abstract System.Numerics.BigInteger? SumBytes();
         public abstract byte[]? CopyIsMutable();
         public abstract System.Numerics.BigInteger? OriginalUnchanged();
+        public abstract byte[]? Concat();
+        public abstract byte[]? ConcatChained();
+        public abstract byte[]? ConcatParenthesized();
+        public abstract byte[]? ConcatEmpty();
+        public abstract byte[]? ConcatMultiByte();
+        public abstract byte[]? ConcatEmbeddedNull();
+        public abstract byte[]? ConcatVerbatimAndRaw();
+        public abstract System.Numerics.BigInteger? ConcatLength();
+        public abstract System.Numerics.BigInteger? ConcatByteAt(System.Numerics.BigInteger? index);
+        public abstract bool? ConcatCopyIsIndependent();
     }
 }

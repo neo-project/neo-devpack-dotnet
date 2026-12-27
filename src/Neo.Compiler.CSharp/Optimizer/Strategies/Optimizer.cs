@@ -45,7 +45,9 @@ namespace Neo.Optimizer
             manifest.Extra ??= new JObject();
             manifest.Extra["nef"] = new JObject();
             manifest.Extra["nef"]!["optimization"] = optimizationType.ToString();
-            return Strategies.Run(nef, manifest, debugInfo);
+            // Keep the size guard on adjacent constants exposed by NeoIR lowering.
+            return Strategies.Run(nef, manifest, debugInfo,
+                allowExpandingFolds: !optimizationType.HasFlag(CompilationOptions.OptimizationType.NeoIr));
         }
     }
 }

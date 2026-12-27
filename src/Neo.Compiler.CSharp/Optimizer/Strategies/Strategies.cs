@@ -17,9 +17,10 @@ namespace Neo.Optimizer
 {
     internal static class Strategies
     {
-        public static (NefFile, ContractManifest, JObject?) Run(NefFile nef, ContractManifest manifest, JObject? debugInfo = null)
+        public static (NefFile, ContractManifest, JObject?) Run(NefFile nef, ContractManifest manifest,
+            JObject? debugInfo = null, bool allowExpandingFolds = true)
         {
-            return PassManager.Run(nef, manifest, debugInfo);
+            return PassManager.Run(nef, manifest, debugInfo, allowExpandingFolds: allowExpandingFolds);
         }
 
         internal static (NefFile, ContractManifest, JObject?) ApplyStaticFields(NefFile nef, ContractManifest manifest, JObject? debugInfo)
