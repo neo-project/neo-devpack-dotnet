@@ -558,13 +558,41 @@ internal partial class MethodConvert
         }
     }
 
+    private int GetCurrentGenericExpansionDepth(out int currentTypeDepth)
+    {
+        if (_fieldInitializerContext is not null)
+        {
+            currentTypeDepth = GetGenericTypeDepth(_fieldInitializerContext);
+            return _context.GetGenericExpansionDepth(_fieldInitializerContext);
+        }
+
+        ISymbol scope = _inlineMethodSymbols.Count > 0 ? _inlineMethodSymbols.Peek() : _typeOfContext ?? Symbol;
+        currentTypeDepth = scope switch
+        {
+            IMethodSymbol methodScope => GetGenericDepth(methodScope),
+            ITypeSymbol typeScope => GetGenericTypeDepth(typeScope),
+            _ => 0
+        };
+        return _context.GetGenericExpansionDepth(scope);
+    }
+
     private IFieldSymbol ResolveFieldSymbol(IFieldSymbol field, Compilation? compilation = null)
     {
         if (ResolveTypeParameters(field.ContainingType, compilation) is not INamedTypeSymbol containingType ||
-            SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType) ||
-            GetGenericTypeDepth(containingType) > MaxGenericTypeDepth)
+            SymbolEqualityComparer.Default.Equals(containingType, field.ContainingType))
             return field;
 
+        int currentExpansion = GetCurrentGenericExpansionDepth(out int currentTypeDepth);
+        int nextExpansion = currentExpansion + (GetGenericTypeDepth(containingType) > currentTypeDepth ? 1 : 0);
+        if (nextExpansion > MaxGenericTypeDepth)
+        {
+            if (field.IsStatic && !field.IsConst)
+                throw new CompilationException(field, DiagnosticId.SyntaxNotSupported,
+                    $"Generic type instantiation depth exceeded the supported limit ({MaxGenericTypeDepth}) for '{containingType}'.");
+            return field;
+        }
+
+        _context.RecordGenericExpansionDepth(containingType, nextExpansion);
         return containingType.GetMembers(field.Name)
             .OfType<IFieldSymbol>()
             .FirstOrDefault(f => SymbolEqualityComparer.Default.Equals(f.OriginalDefinition, field.OriginalDefinition))
@@ -578,22 +606,28 @@ internal partial class MethodConvert
     {
         IMethodSymbol target = method;
         bool containingChanged = false;
+        int currentExpansion = GetCurrentGenericExpansionDepth(out int currentTypeDepth);
         if (method.ReducedFrom is null &&
             method.MethodKind is not (MethodKind.LocalFunction or MethodKind.AnonymousFunction) &&
             method.ContainingType is not null)
         {
             if (ResolveTypeParameters(model, method.ContainingType) is INamedTypeSymbol containingType &&
-                !SymbolEqualityComparer.Default.Equals(containingType, method.ContainingType) &&
-                GetGenericTypeDepth(containingType) <= MaxGenericTypeDepth)
+                !SymbolEqualityComparer.Default.Equals(containingType, method.ContainingType))
             {
-                IMethodSymbol? rebound = (method.MethodKind == MethodKind.Constructor
-                        ? containingType.Constructors
-                        : containingType.GetMembers(method.Name).OfType<IMethodSymbol>())
-                    .FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition));
-                if (rebound is not null)
+                int containingExpansion = currentExpansion + (GetGenericTypeDepth(containingType) > currentTypeDepth ? 1 : 0);
+                if (containingExpansion <= MaxGenericTypeDepth)
                 {
-                    target = rebound;
-                    containingChanged = true;
+                    IMethodSymbol? rebound = (method.MethodKind == MethodKind.Constructor
+                            ? containingType.Constructors
+                            : containingType.GetMembers(method.Name).OfType<IMethodSymbol>())
+                        .FirstOrDefault(m => SymbolEqualityComparer.Default.Equals(m.OriginalDefinition, method.OriginalDefinition));
+                    if (rebound is not null)
+                    {
+                        target = rebound;
+                        containingChanged = true;
+                        _context.RecordGenericExpansionDepth(target, containingExpansion);
+                        _context.RecordGenericExpansionDepth(target.ContainingType, containingExpansion);
+                    }
                 }
             }
         }
@@ -614,7 +648,12 @@ internal partial class MethodConvert
             if (argsChanged)
             {
                 IMethodSymbol constructed = target.ConstructedFrom.Construct(arguments);
-                return GetGenericDepth(constructed) <= MaxGenericTypeDepth ? constructed : method;
+                int nextExpansion = currentExpansion + (GetGenericDepth(constructed) > currentTypeDepth ? 1 : 0);
+                if (nextExpansion > MaxGenericTypeDepth)
+                    return method;
+                _context.RecordGenericExpansionDepth(constructed, nextExpansion);
+                _context.RecordGenericExpansionDepth(constructed.ContainingType, nextExpansion);
+                return constructed;
             }
         }
 

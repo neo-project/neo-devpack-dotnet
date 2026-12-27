@@ -105,6 +105,7 @@ namespace Neo.Compiler
         private readonly Dictionary<byte, byte> _recursiveShadowSlots = new();
         private bool _hasRecursiveShadowSlots;
         private readonly ConcurrentDictionary<IMethodSymbol, bool> _needInstanceConstructorCache = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<ISymbol, int> _genericExpansionDepths = new(SymbolEqualityComparer.Default);
         internal readonly struct OutSyncTarget
         {
             public OutSyncTarget(ISymbol symbol, byte? instanceSlot = null, bool instanceSlotIsLocal = false)
@@ -141,6 +142,21 @@ namespace Neo.Compiler
         internal IEnumerable<(byte, ITypeSymbol)> VTables => _vtables.OrderBy(p => p.Value).Select(p => (p.Value, p.Key));
         internal IReadOnlyList<IReadOnlyDictionary<byte, byte>> ByRefAliasSignatures => _byRefAliasSignatures;
         internal int StaticFieldCount => _staticFields.Count + _anonymousStaticFields.Count + _vtables.Count;
+        internal int GetGenericExpansionDepth(ISymbol? symbol)
+            => symbol is not null && _genericExpansionDepths.TryGetValue(symbol, out int depth) ? depth : 0;
+
+        internal void RecordGenericExpansionDepth(ISymbol symbol, int depth)
+        {
+            if (_genericExpansionDepths.TryGetValue(symbol, out int existing))
+            {
+                if (depth < existing)
+                    _genericExpansionDepths[symbol] = depth;
+            }
+            else
+            {
+                _genericExpansionDepths[symbol] = depth;
+            }
+        }
         private byte[] Script => _script ??= GetInstructions().Select(p => p.ToArray()).SelectMany(p => p).ToArray();
 
         /// <summary>

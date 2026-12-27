@@ -4275,6 +4275,110 @@ public class UnitTest_StaticInitializerOptimization
         Assert.IsFalse(contractFalse.Storage.Contains("flag3"));
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "int[][][][][][][]")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "int[][][][][][][]")]
+    [DataRow(CompilationOptions.OptimizationType.All, "int[][][][][][][]")]
+    [DataRow(CompilationOptions.OptimizationType.None, "int[][][][][][][][]")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "int[][][][][][][][]")]
+    [DataRow(CompilationOptions.OptimizationType.All, "int[][][][][][][][]")]
+    public void DeepClosedGenericStaticFieldInitializes(CompilationOptions.OptimizationType optimization, string typeArg)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract($$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper<T>
+            {
+                public static readonly int Boot = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Get() => Helper<{{typeArg}}>.Boot;
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization} {typeArg}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(99), contract.Get());
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void DeepGenericStaticFieldForwardedThroughGenericMethodInitializes(CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public static class Helper<T>
+            {
+                public static readonly int Boot = Mark();
+
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int Read<T>() => Helper<T>.Boot;
+                public static BigInteger Get() => Read<int[][][][][][][][]>();
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(99), contract.Get());
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span));
+    }
+
+    [TestMethod]
+    public void PolymorphicRecursiveStaticInitializerReportsDiagnostic()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public static class Loop<T>
+            {
+                public static readonly int Boot = Loop<T[]>.Boot;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static BigInteger Get() => Loop<int>.Boot;
+            }
+            """, options);
+        Assert.IsFalse(context.Success);
+        Assert.IsTrue(
+            context.Diagnostics.Any(d => d.Id == DiagnosticId.SyntaxNotSupported),
+            $"Expected {DiagnosticId.SyntaxNotSupported}, got: {string.Join(Environment.NewLine, context.Diagnostics)}");
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {
