@@ -361,8 +361,9 @@ internal partial class MethodConvert
         }
     }
 
-    private sealed class JumpExitTarget
+    private sealed class JumpExitTarget(SyntaxNode statement)
     {
+        public SyntaxNode Statement { get; } = statement;
         public DelegateEnv Env { get; } = DelegateEnv.CreateUnreachable();
     }
 
@@ -372,10 +373,11 @@ internal partial class MethodConvert
         public Dictionary<SwitchSectionSyntax, DelegateEnv> SectionEnvs { get; } = new();
     }
 
-    private sealed class LabelGotoInterceptor(TryStatementSyntax tryStatement)
+    private sealed class FinallyJumpInterceptor(TryStatementSyntax tryStatement)
     {
         public TryStatementSyntax TryStatement { get; } = tryStatement;
         public Dictionary<ILabelSymbol, DelegateEnv> PendingLabels { get; } = new(SymbolEqualityComparer.Default);
+        public Dictionary<JumpExitTarget, DelegateEnv> PendingJumps { get; } = new();
     }
 
     private void ProcessStaticFields(SemanticModel model)
@@ -786,7 +788,10 @@ internal partial class MethodConvert
             Stack<JumpExitTarget> breakTargetStack = new();
             Stack<JumpExitTarget> continueTargetStack = new();
             Stack<SwitchJumpTarget> switchGotoStack = new();
-            Stack<LabelGotoInterceptor> labelGotoStack = new();
+            Stack<FinallyJumpInterceptor> finallyJumpStack = new();
+            JumpExitTarget? returnTarget = null;
+            // Reuse the walk's fallthrough and continue paths when checking catch reachability.
+            HashSet<SyntaxNode>? reachableLoopTails = null;
             Stack<DelegateEnv> tryThrowEnvStack = new();
             bool isAnonymousScope = syntax is AnonymousFunctionExpressionSyntax;
 
@@ -2076,6 +2081,8 @@ internal partial class MethodConvert
                                     contEnv.MergeFrom(bodyEnv);
                                     if (contEnv.IsReachable)
                                     {
+                                        if (tryThrowEnvStack.Count > 0)
+                                            (reachableLoopTails ??= []).Add(doStmt);
                                         WalkNode(doStmt.Condition, contEnv, valueConsumed: false);
                                         if (condConst != true)
                                             exitEnv.MergeFrom(contEnv);
@@ -2111,8 +2118,10 @@ internal partial class MethodConvert
                                     var bodyEnv = headerEnv.Clone();
                                     WalkNode(forStmt.Statement, bodyEnv, valueConsumed: false);
                                     contEnv.MergeFrom(bodyEnv);
-                                    if (contEnv.IsReachable)
+                                    if (contEnv.IsReachable && forStmt.Incrementors.Count > 0)
                                     {
+                                        if (tryThrowEnvStack.Count > 0)
+                                            (reachableLoopTails ??= []).Add(forStmt);
                                         foreach (ExpressionSyntax incrementor in forStmt.Incrementors)
                                             WalkNode(incrementor, contEnv, valueConsumed: false);
                                     }
@@ -2156,27 +2165,15 @@ internal partial class MethodConvert
                         {
                             var throwEnv = env.Clone();
                             var tryEnv = env.Clone();
-                            JumpExitTarget? localBreak = tryStmt.Finally is not null && breakTargetStack.Count > 0
-                                ? new JumpExitTarget()
-                                : null;
-                            JumpExitTarget? localContinue = tryStmt.Finally is not null && continueTargetStack.Count > 0
-                                ? new JumpExitTarget()
-                                : null;
                             SwitchJumpTarget? localSwitchGoto = tryStmt.Finally is not null && switchGotoStack.Count > 0
                                 ? new SwitchJumpTarget(switchGotoStack.Peek().SwitchStatement)
                                 : null;
-                            LabelGotoInterceptor? localLabelGoto = tryStmt.Finally is not null && hasLabeledJump
-                                ? new LabelGotoInterceptor(tryStmt)
-                                : null;
+                            var localJumps = tryStmt.Finally is null ? null : new FinallyJumpInterceptor(tryStmt);
 
-                            if (localBreak is not null)
-                                breakTargetStack.Push(localBreak);
-                            if (localContinue is not null)
-                                continueTargetStack.Push(localContinue);
                             if (localSwitchGoto is not null)
                                 switchGotoStack.Push(localSwitchGoto);
-                            if (localLabelGoto is not null)
-                                labelGotoStack.Push(localLabelGoto);
+                            if (localJumps is not null)
+                                finallyJumpStack.Push(localJumps);
 
                             var afterTryCatch = DelegateEnv.CreateUnreachable();
                             DelegateEnv? finallyThrowEnv = null;
@@ -2197,7 +2194,7 @@ internal partial class MethodConvert
                                 if (tryStmt.Finally is not null)
                                     finallyThrowEnv = throwEnv.Clone();
 
-                                bool tryMayThrow = BlockMayThrow(tryStmt.Block, semanticModel, constantParamValues);
+                                bool tryMayThrow = BlockMayThrow(tryStmt.Block, semanticModel, constantParamValues, reachableLoopTails);
                                 if (tryMayThrow)
                                 {
                                     if (finallyThrowEnv is not null)
@@ -2230,14 +2227,10 @@ internal partial class MethodConvert
                             }
                             finally
                             {
-                                if (localLabelGoto is not null)
-                                    labelGotoStack.Pop();
+                                if (localJumps is not null)
+                                    finallyJumpStack.Pop();
                                 if (localSwitchGoto is not null)
                                     switchGotoStack.Pop();
-                                if (localContinue is not null)
-                                    continueTargetStack.Pop();
-                                if (localBreak is not null)
-                                    breakTargetStack.Pop();
                             }
 
                             if (tryStmt.Finally is not null)
@@ -2255,18 +2248,14 @@ internal partial class MethodConvert
                                     env.SetUnreachable();
                                 }
 
-                                if (localBreak is { Env.IsReachable: true })
+                                if (localJumps is { PendingJumps.Count: > 0 })
                                 {
-                                    WalkNode(tryStmt.Finally.Block, localBreak.Env, valueConsumed: false);
-                                    if (localBreak.Env.IsReachable)
-                                        breakTargetStack.Peek().Env.MergeFrom(localBreak.Env);
-                                }
-
-                                if (localContinue is { Env.IsReachable: true })
-                                {
-                                    WalkNode(tryStmt.Finally.Block, localContinue.Env, valueConsumed: false);
-                                    if (localContinue.Env.IsReachable)
-                                        continueTargetStack.Peek().Env.MergeFrom(localContinue.Env);
+                                    foreach (var (target, targetEnv) in localJumps.PendingJumps)
+                                    {
+                                        WalkNode(tryStmt.Finally.Block, targetEnv, valueConsumed: false);
+                                        if (targetEnv.IsReachable)
+                                            RecordJump(target, targetEnv);
+                                    }
                                 }
 
                                 if (localSwitchGoto is { SectionEnvs.Count: > 0 })
@@ -2280,9 +2269,9 @@ internal partial class MethodConvert
                                     }
                                 }
 
-                                if (localLabelGoto is { PendingLabels.Count: > 0 })
+                                if (localJumps is { PendingLabels.Count: > 0 })
                                 {
-                                    foreach (var (targetLabel, targetEnv) in localLabelGoto.PendingLabels)
+                                    foreach (var (targetLabel, targetEnv) in localJumps.PendingLabels)
                                     {
                                         WalkNode(tryStmt.Finally.Block, targetEnv, valueConsumed: false);
                                         if (targetEnv.IsReachable)
@@ -2306,6 +2295,9 @@ internal partial class MethodConvert
                     case ReturnStatementSyntax returnStmt:
                         if (returnStmt.Expression is not null)
                             WalkReturnExpression(returnStmt.Expression, env);
+                        // A return leaves every enclosing try without reaching the next statement.
+                        if (finallyJumpStack.Count > 0)
+                            RecordJump(returnTarget ??= new JumpExitTarget(syntax), env);
                         env.SetUnreachable();
                         return null;
 
@@ -2316,16 +2308,20 @@ internal partial class MethodConvert
                         return null;
 
                     case BreakStatementSyntax:
-                        if (breakTargetStack.Count > 0)
-                            breakTargetStack.Peek().Env.MergeFrom(env);
-                        env.SetUnreachable();
-                        return null;
-
                     case ContinueStatementSyntax:
-                        if (continueTargetStack.Count > 0)
-                            continueTargetStack.Peek().Env.MergeFrom(env);
-                        env.SetUnreachable();
-                        return null;
+                        {
+                            var targets = node is BreakStatementSyntax ? breakTargetStack : continueTargetStack;
+                            targets.TryPeek(out var target);
+                            if (node.ChildNodes().OfType<IdentifierNameSyntax>().FirstOrDefault() is { } label)
+                            {
+                                var statement = GetLabeledJumpStatement(label);
+                                target = targets.FirstOrDefault(t => t.Statement == statement);
+                            }
+                            if (target is not null)
+                                RecordJump(target, env);
+                            env.SetUnreachable();
+                            return null;
+                        }
 
                     case LabeledStatementSyntax labeled:
                         if (semanticModel.GetDeclaredSymbol(labeled) is ILabelSymbol labelSym &&
@@ -2546,21 +2542,28 @@ internal partial class MethodConvert
                 }
             }
 
+            void RecordJump(JumpExitTarget target, DelegateEnv sourceEnv)
+            {
+                // Keep the destination across finally, including jumps that skip an enclosing loop.
+                if (finallyJumpStack.TryPeek(out var interceptor) &&
+                    !interceptor.TryStatement.Span.Contains(target.Statement.Span))
+                {
+                    if (!interceptor.PendingJumps.TryGetValue(target, out var pending))
+                        interceptor.PendingJumps[target] = pending = DelegateEnv.CreateUnreachable();
+                    pending.MergeFrom(sourceEnv);
+                    return;
+                }
+                target.Env.MergeFrom(sourceEnv);
+            }
+
             void RecordLabelGoto(ILabelSymbol targetLabel, DelegateEnv sourceEnv)
             {
-                if (labelGotoStack.Count > 0)
+                if (finallyJumpStack.TryPeek(out var interceptor) && !IsLabelInsideNode(targetLabel, interceptor.TryStatement))
                 {
-                    LabelGotoInterceptor interceptor = labelGotoStack.Peek();
-                    if (!IsLabelInsideNode(targetLabel, interceptor.TryStatement))
-                    {
-                        if (!interceptor.PendingLabels.TryGetValue(targetLabel, out var pendingEnv))
-                        {
-                            pendingEnv = DelegateEnv.CreateUnreachable();
-                            interceptor.PendingLabels[targetLabel] = pendingEnv;
-                        }
-                        pendingEnv.MergeFrom(sourceEnv);
-                        return;
-                    }
+                    if (!interceptor.PendingLabels.TryGetValue(targetLabel, out var pendingEnv))
+                        interceptor.PendingLabels[targetLabel] = pendingEnv = DelegateEnv.CreateUnreachable();
+                    pendingEnv.MergeFrom(sourceEnv);
+                    return;
                 }
 
                 if (!labelEnvs.TryGetValue(targetLabel, out var labelEnv))
@@ -2677,8 +2680,8 @@ internal partial class MethodConvert
 
                 void RunPass(out DelegateEnv contEnv)
                 {
-                    var contTarget = new JumpExitTarget();
-                    var breakTarget = new JumpExitTarget();
+                    var contTarget = new JumpExitTarget(loopNode);
+                    var breakTarget = new JumpExitTarget(loopNode);
                     var iterEnv = headerEnv.Clone();
                     breakTargetStack.Push(breakTarget);
                     continueTargetStack.Push(contTarget);
@@ -2858,7 +2861,7 @@ internal partial class MethodConvert
                     bool RunSwitchPass()
                     {
                         var jumpTarget = new SwitchJumpTarget(switchStmt);
-                        var breakTarget = new JumpExitTarget();
+                        var breakTarget = new JumpExitTarget(switchStmt);
                         breakTargetStack.Push(breakTarget);
                         switchGotoStack.Push(jumpTarget);
                         try
@@ -2910,7 +2913,7 @@ internal partial class MethodConvert
                 SwitchSectionSyntax? defaultSection = null;
                 bool defaultWalked = false;
                 bool definitelyMatched = false;
-                var exitTarget = new JumpExitTarget();
+                var exitTarget = new JumpExitTarget(switchStmt);
                 breakTargetStack.Push(exitTarget);
                 try
                 {
@@ -4183,9 +4186,9 @@ internal partial class MethodConvert
         }
 
         static bool BlockMayThrow(SyntaxNode node, SemanticModel semanticModel,
-            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues)
+            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues, IReadOnlySet<SyntaxNode>? reachableLoopTails)
         {
-            bool MayThrow(SyntaxNode child) => BlockMayThrow(child, semanticModel, constantParamValues);
+            bool MayThrow(SyntaxNode child) => BlockMayThrow(child, semanticModel, constantParamValues, reachableLoopTails);
 
             bool? EvalStaticBool(ExpressionSyntax condition) => TryGetStaticBoolWithParams(semanticModel, condition, constantParamValues);
 
@@ -4228,14 +4231,24 @@ internal partial class MethodConvert
                     return MayThrow(localDecl.Declaration);
                 case VariableDeclarationSyntax declaration:
                     return declaration.Variables.Any(v => v.Initializer is not null && MayThrow(v.Initializer.Value));
-                // A false pre-test skips the body and incrementors, but still evaluates the loop header.
-                case WhileStatementSyntax whileStmt when EvalStaticBool(whileStmt.Condition) == false:
-                    return MayThrow(whileStmt.Condition);
-                case ForStatementSyntax forStmt when forStmt.Condition is { } condition && EvalStaticBool(condition) == false:
-                    return (forStmt.Declaration is not null && MayThrow(forStmt.Declaration)) ||
-                           forStmt.Initializers.Any(MayThrow) || MayThrow(condition);
-                case DoStatementSyntax doStmt when EvalStaticBool(doStmt.Condition) == false:
-                    return MayThrow(doStmt.Statement) || MayThrow(doStmt.Condition);
+                case WhileStatementSyntax whileStmt:
+                    return ConditionalMayThrow(whileStmt.Condition, whileStmt.Statement, null);
+                case ForStatementSyntax forStmt:
+                    if ((forStmt.Declaration is not null && MayThrow(forStmt.Declaration)) ||
+                        forStmt.Initializers.Any(MayThrow))
+                        return true;
+                    if (forStmt.Condition is { } condition)
+                    {
+                        if (MayThrow(condition))
+                            return true;
+                        if (EvalStaticBool(condition) == false)
+                            return false;
+                    }
+                    return MayThrow(forStmt.Statement) ||
+                           (reachableLoopTails?.Contains(forStmt) == true && forStmt.Incrementors.Any(MayThrow));
+                case DoStatementSyntax doStmt:
+                    return MayThrow(doStmt.Statement) ||
+                           (reachableLoopTails?.Contains(doStmt) == true && MayThrow(doStmt.Condition));
                 case IfStatementSyntax ifStmt:
                     return ConditionalMayThrow(ifStmt.Condition, ifStmt.Statement, ifStmt.Else?.Statement);
                 case ConditionalExpressionSyntax conditional:
