@@ -22,7 +22,6 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -32,7 +31,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
-using BigInteger = System.Numerics.BigInteger;
 
 namespace Neo.Compiler
 {
@@ -341,7 +339,7 @@ namespace Neo.Compiler
                     return false;
                 }
 
-                string fullProjectPath = Path.GetFullPath(project);
+                string fullProjectPath = ResolveProjectPath(project);
                 if (!seenProjects.Add(fullProjectPath))
                 {
                     continue;
@@ -393,14 +391,15 @@ namespace Neo.Compiler
 
         private Compilation LoadProjectCompilation(string csproj, bool forceReload)
         {
-            string projectPath = Path.GetFullPath(csproj);
+            string requestedProjectPath = Path.GetFullPath(csproj);
+            string projectPath = ResolveProjectPath(requestedProjectPath);
             if (!forceReload && Compilation is not null && string.Equals(ProjectPath, projectPath, ProjectPathComparison))
             {
                 return Compilation;
             }
 
             ResetProjectState();
-            Compilation = GetCompilation(projectPath);
+            Compilation = GetCompilation(requestedProjectPath);
             FrameworkReference = ResolveProjectFrameworkReference(Compilation);
             AnalyzeCompilation();
             ProjectPath = projectPath;
@@ -485,7 +484,7 @@ namespace Neo.Compiler
                 throw new InvalidOperationException("Please call PrepareProjectContracts before calling CompileProject with sortedClasses, classDependencies and allClassSymbols parameters.");
             }
 
-            string projectPath = Path.GetFullPath(csproj);
+            string projectPath = ResolveProjectPath(csproj);
             if (Compilation is null || PreparedProjectPath is null || !string.Equals(PreparedProjectPath, projectPath, ProjectPathComparison))
             {
                 throw new InvalidOperationException($"Project '{projectPath}' is not the project currently prepared by this compilation engine. Call {nameof(PrepareProjectContracts)} for this project before calling the prepared {nameof(CompileProject)} overload.");
@@ -753,13 +752,27 @@ namespace Neo.Compiler
             }
             CSharpParseOptions parseOptions = Options.GetParseOptions().WithPreprocessorSymbols(
                 Options.GetParseOptions().PreprocessorSymbolNames.Concat(preprocessorSymbols).Distinct(StringComparer.Ordinal));
-            IEnumerable<SyntaxTree> syntaxTrees = sourceFiles.OrderBy(p => p).Select(p => CSharpSyntaxTree.ParseText(File.ReadAllText(p), options: parseOptions, path: p));
+            var syntaxTrees = sourceFiles.OrderBy(p => p).Select(p => CSharpSyntaxTree.ParseText(File.ReadAllText(p), options: parseOptions, path: p));
             assemblyName = assets["project"]!["restore"]!["projectName"]!.GetString();
             evaluatedSourceFiles = sourceFiles;
             return CSharpCompilation.Create(assemblyName, syntaxTrees, references, compilationOptions);
         }
 
         private static (string[] SourceFiles, string[] PreprocessorSymbols) EvaluateProject(string csproj, string folder, bool restore)
+        {
+            string requestedProjectPath = Path.GetFullPath(csproj);
+            string physicalProjectPath = ResolveProjectPath(requestedProjectPath);
+            if (restore && !string.Equals(physicalProjectPath, requestedProjectPath, ProjectPathComparison))
+            {
+                // NuGet loses project-reference edges when restore enters through a symlinked path.
+                RunMsBuildEvaluation(physicalProjectPath, Path.GetDirectoryName(physicalProjectPath)!, restore: true);
+                restore = false;
+            }
+
+            return RunMsBuildEvaluation(requestedProjectPath, folder, restore);
+        }
+
+        private static (string[] SourceFiles, string[] PreprocessorSymbols) RunMsBuildEvaluation(string csproj, string folder, bool restore)
         {
             string resultFile = Path.Combine(Path.GetTempPath(), $"neo-msbuild-eval-{Guid.NewGuid():N}.json");
             var startInfo = new ProcessStartInfo
@@ -1050,7 +1063,7 @@ namespace Neo.Compiler
 
         private bool TryGetCachedReferencedProject(string csproj, bool requireRestoreVerified, out CachedReferencedProject cached)
         {
-            string fullProjectPath = Path.GetFullPath(csproj);
+            string fullProjectPath = ResolveProjectPath(csproj);
             string key = CreateReferencedProjectCacheKey(fullProjectPath);
             return ReferencedProjectCache.TryGetFresh(key, fullProjectPath, requireRestoreVerified, out cached);
         }
@@ -1065,10 +1078,11 @@ namespace Neo.Compiler
             string[] evaluatedSourceFiles,
             bool restoreVerified)
         {
-            string fullProjectPath = Path.GetFullPath(csproj);
+            string fullProjectPath = ResolveProjectPath(csproj);
+            string[] physicalSourceFiles = evaluatedSourceFiles.Select(ResolveProjectPath).ToArray();
             if (!TryCollectReferencedProjectInputs(
                 fullProjectPath,
-                evaluatedSourceFiles,
+                physicalSourceFiles,
                 out var trackedFiles,
                 out var directoryBuildFiles,
                 out var projectDirectorySources,
@@ -1098,7 +1112,7 @@ namespace Neo.Compiler
 
         private string CreateReferencedProjectCacheKey(string csproj)
         {
-            return $"{csproj}\0{(int)Options.Nullable}\0{Options.Debug != CompilationOptions.DebugType.None}";
+            return $"{ResolveProjectPath(csproj)}\0{(int)Options.Nullable}\0{Options.Debug != CompilationOptions.DebugType.None}";
         }
 
         internal static bool TryCollectReferencedProjectInputs(
@@ -1470,6 +1484,7 @@ namespace Neo.Compiler
 
         internal static bool IsReferencedProjectCacheFresh(string csproj, CachedReferencedProject cached)
         {
+            csproj = ResolveProjectPath(csproj);
             string folder = Path.GetDirectoryName(csproj)!;
             if (!Directory.Exists(folder))
             {
@@ -1903,6 +1918,50 @@ namespace Neo.Compiler
             {
                 // Handle any exceptions that might occur during directory traversal
                 return null;
+            }
+        }
+
+        /// <summary>
+        /// Resolves symbolic links in a project path to the physical filesystem path.
+        /// </summary>
+        /// <remarks>
+        /// NuGet restore can omit project references when the restore entry point and the
+        /// referenced projects are reached through different aliases of the same directory
+        /// (for example, /var and /private/var on macOS). Use the physical path as the restore
+        /// entry and for internal identities while preserving the caller's path for source trees
+        /// and diagnostics.
+        /// </remarks>
+        internal static string ResolveProjectPath(string path)
+        {
+            string fullPath = Path.GetFullPath(path);
+            string root = Path.GetPathRoot(fullPath)!;
+            string current = root;
+            string[] segments = fullPath[root.Length..].Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            try
+            {
+                for (int i = 0; i < segments.Length; i++)
+                {
+                    current = Path.Combine(current, segments[i]);
+                    try
+                    {
+                        FileSystemInfo entry = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+                        var target = entry.ResolveLinkTarget(returnFinalTarget: true);
+                        if (target is not null) current = target.FullName;
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                    {
+                        for (i++; i < segments.Length; i++)
+                            current = Path.Combine(current, segments[i]);
+                        break;
+                    }
+                }
+
+                return Path.GetFullPath(current);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return fullPath;
             }
         }
     }

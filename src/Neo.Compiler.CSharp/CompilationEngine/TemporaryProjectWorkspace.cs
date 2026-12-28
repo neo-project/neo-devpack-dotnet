@@ -31,7 +31,7 @@ namespace Neo.Compiler
         internal void PrepareTransient()
         {
             Cleanup();
-            _directory = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+            _directory = CompilationEngine.ResolveProjectPath(Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
             Directory.CreateDirectory(_directory);
             _projectPath = Path.Combine(_directory, "TempProject.csproj");
             _nugetConfigPath = Path.Combine(_directory, "nuget.config");
@@ -45,7 +45,7 @@ namespace Neo.Compiler
             if (!directoryExists || _referencesKey != referencesKey)
             {
                 Cleanup();
-                _directory = Path.Combine(Path.GetTempPath(), "Neo.Compiler", "CompileSources", Guid.NewGuid().ToString("N"));
+                _directory = CompilationEngine.ResolveProjectPath(Path.Combine(Path.GetTempPath(), "Neo.Compiler", "CompileSources", Guid.NewGuid().ToString("N")));
                 Directory.CreateDirectory(_directory);
                 _projectPath = Path.Combine(_directory, "TempProject.csproj");
                 _nugetConfigPath = Path.Combine(_directory, "nuget.config");
@@ -109,7 +109,7 @@ namespace Neo.Compiler
                 ? string.Empty
                 : $@"
     <ItemGroup>
-        {string.Join(Environment.NewLine, projects.Select(u => $" <ProjectReference Include =\"{EscapeXmlAttributeValue(u)}\"/>"))}
+        {string.Join(Environment.NewLine, projects.Select(u => $" <ProjectReference Include =\"{EscapeXmlAttributeValue(CompilationEngine.ResolveProjectPath(u))}\"/>"))}
     </ItemGroup>";
 
             return $@"
@@ -171,7 +171,7 @@ namespace Neo.Compiler
             if (references.Projects is { Length: > 0 })
             {
                 foreach (var project in references.Projects
-                             .Select(Path.GetFullPath)
+                             .Select(CompilationEngine.ResolveProjectPath)
                              .OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
                 {
                     builder.Append("proj:")

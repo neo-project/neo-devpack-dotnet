@@ -15,6 +15,35 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_CompilationEngineReuse
 {
     [TestMethod]
+    public void Resolve_FollowsSymlinkedDirectoriesInProjectPath()
+    {
+        if (OperatingSystem.IsWindows())
+            Assert.Inconclusive("Creating symbolic links on Windows requires privileges that the test host may not have.");
+
+        string tempDir = CompilationEngine.ResolveProjectPath(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+        string realProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Real", "Project")).FullName;
+        string linkDir = Path.Combine(tempDir, "Link");
+        string projectFile = Path.Combine(realProjectDir, "Project.csproj");
+        try
+        {
+            Directory.CreateSymbolicLink(linkDir, Path.Combine(tempDir, "Real"));
+            File.WriteAllText(projectFile, "<Project />");
+
+            string resolved = CompilationEngine.ResolveProjectPath(Path.Combine(linkDir, "Project", "Project.csproj"));
+            Assert.AreEqual(projectFile, resolved);
+
+            string missingProject = Path.Combine(linkDir, "Missing", "Project.csproj");
+            string resolvedMissing = CompilationEngine.ResolveProjectPath(missingProject);
+            Assert.AreEqual(Path.Combine(tempDir, "Real", "Missing", "Project.csproj"), resolvedMissing);
+            Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(resolvedMissing)));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void CompileProject_ReusedEngineCompilesEachProjectSources()
     {
         using var firstProject = TempContractProject.Create("FirstContract", 1);
@@ -460,6 +489,7 @@ public class Contract : SmartContract
             Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
 
             // Compare against a fresh project compilation.
+            // The standalone project must spell its absolute reference the same way the SDK restores it.
             var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
             File.WriteAllText(freshProject, $$"""
 <Project Sdk="Microsoft.NET.Sdk">
@@ -470,7 +500,7 @@ public class Contract : SmartContract
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{libProject}}" />
+    <ProjectReference Include="{{CompilationEngine.ResolveProjectPath(libProject)}}" />
     <Compile Include="{{contractSource}}" />
   </ItemGroup>
 </Project>
