@@ -4697,6 +4697,17 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow("(test, _) = (true, false); while (test) return Helper.Ping(); return 1;", 42)]
     [DataRow("SetTrue(ref (test)); while (test) return Helper.Ping(); return 1;", 42)]
     [DataRow("ref bool alias = ref test; alias = true; for (; test;) return Helper.Ping(); return 1;", 42)]
+    [DataRow("if (text != null) return Helper.Ping(); return 1;", 1)]
+    [DataRow("if (null == text) return 1; return Helper.Ping();", 1)]
+    [DataRow("return text is null ? 1 : Helper.Ping();", 1)]
+    [DataRow("return text is not null ? Helper.Ping() : 1;", 1)]
+    [DataRow("try { if (text != null) throw new Exception(); return 1; } catch { return Helper.Ping(); }", 1)]
+    [DataRow("return text != null && Helper.Ping() == 42 ? 42 : 1;", 1)]
+    [DataRow("text = \"yes\"; if (text != null) return Helper.Ping(); return 1;", 42)]
+    [DataRow("ref bool alias = ref test; alias = true; return test switch { true => Helper.Ping(), _ => 1 };", 42)]
+    [DataRow("try { if (text is not null) throw new Exception(); return 1; } catch { return Helper.Ping(); }", 1)]
+    [DataRow("return Forward(text);", 1)]
+    [DataRow("return Check(test);", 42)]
     public void ReachabilityUsesOnlyUnmodifiedConstantArguments(string body, int expected)
     {
         var options = TestHelper.CreateDefaultOptions();
@@ -4713,8 +4724,16 @@ public class UnitTest_StaticInitializerOptimization
                 public static int Ping() => 42;
             }
 
+            public struct Flag
+            {
+                public static implicit operator Flag(bool b) => new Flag();
+                public static implicit operator bool(Flag flag) => true;
+            }
+
             public class Contract : SmartContract
             {
+                private static int Forward(string? value) => value == null ? 1 : Helper.Ping();
+                private static int Check(Flag b) { if (b) return Helper.Ping(); return 1; }
                 private static void SetTrue(ref bool target) => target = true;
                 private static int Probe(bool test, string? text) { {{body}} }
                 public static int Get() => Probe(false, null);

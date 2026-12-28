@@ -1256,8 +1256,8 @@ internal partial class MethodConvert
                 index = -1;
                 if (argList.Arguments.Count != 1)
                     return false;
-                object? val = TryGetConstantValueWithParams(semanticModel, argList.Arguments[0].Expression, constantParamValues);
-                if (val is null)
+                if (GetConstantValueWithParams(semanticModel, argList.Arguments[0].Expression, constantParamValues)
+                    is not { HasValue: true, Value: { } val })
                     return false;
                 if (val is int i) { index = i; return true; }
                 if (val is long l && l >= int.MinValue && l <= int.MaxValue) { index = (int)l; return true; }
@@ -3928,13 +3928,7 @@ internal partial class MethodConvert
             }
         }
 
-        static object? TryGetConstantValueWithParams(
-            SemanticModel semanticModel,
-            ExpressionSyntax expression,
-            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues) =>
-            GetConstantValueWithParams(semanticModel, expression, constantParamValues) is { HasValue: true } value ? value.Value : null;
-
-        // A known null can match a switch label, while an unknown input must keep all possible paths.
+        // A known null can determine a branch, while an unknown input must keep all possible paths.
         static Optional<object?> GetConstantValueWithParams(
             SemanticModel semanticModel,
             ExpressionSyntax expression,
@@ -3992,6 +3986,10 @@ internal partial class MethodConvert
                 return TryGetStaticBoolWithParams(semanticModel, prefix.Operand, constantParamValues) is bool operand ? !operand : null;
             }
 
+            if (expression is IsPatternExpressionSyntax isPattern &&
+                GetConstantValueWithParams(semanticModel, isPattern.Expression, constantParamValues) is { HasValue: true } input)
+                return TryEvaluateConstantPattern(semanticModel, isPattern.Pattern, input.Value);
+
             if (expression is BinaryExpressionSyntax binary &&
                 semanticModel.GetSymbolInfo(binary).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
             {
@@ -4004,11 +4002,11 @@ internal partial class MethodConvert
                 }
                 if (binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression))
                 {
-                    object? lVal = TryGetConstantValueWithParams(semanticModel, binary.Left, constantParamValues);
-                    object? rVal = TryGetConstantValueWithParams(semanticModel, binary.Right, constantParamValues);
-                    if (lVal is not null && rVal is not null)
+                    var left = GetConstantValueWithParams(semanticModel, binary.Left, constantParamValues);
+                    var right = GetConstantValueWithParams(semanticModel, binary.Right, constantParamValues);
+                    if (left.HasValue && right.HasValue)
                     {
-                        bool eq = ConstantValuesEqual(lVal, rVal);
+                        bool eq = ConstantValuesEqual(left.Value, right.Value);
                         return binary.IsKind(SyntaxKind.EqualsExpression) ? eq : !eq;
                     }
                 }
@@ -4169,13 +4167,16 @@ internal partial class MethodConvert
                 if (IsDelegateType(origParam.Type) || mutated.Contains(origParam))
                     continue;
 
-                object? constVal = TryGetConstantValueWithParams(callerSemanticModel, arg.Expression, callerConstParams);
+                // A conversion operator can change the argument before the callee sees it.
+                if (callerSemanticModel.GetConversion(arg.Expression).IsUserDefined ||
+                    GetConstantValueWithParams(callerSemanticModel, arg.Expression, callerConstParams) is not { HasValue: true, Value: var constVal })
+                    continue;
                 if (constVal is bool or int or long or short or sbyte or byte or ushort or uint or string)
                 {
                     binding[origParam] = constVal;
                     keyParts.Add($"{ordinal}={constVal.GetType().Name}:{constVal}");
                 }
-                else if (UnwrapDelegateReceiver(arg.Expression).IsKind(SyntaxKind.NullLiteralExpression))
+                else if (constVal is null)
                 {
                     binding[origParam] = null;
                     keyParts.Add($"{ordinal}=null");
@@ -4389,6 +4390,8 @@ internal partial class MethodConvert
                     }
                 case ConditionalExpressionSyntax conditional:
                     return ConditionalMayThrow(conditional.Condition, conditional.WhenTrue, conditional.WhenFalse);
+                case IsPatternExpressionSyntax { Pattern: ConstantPatternSyntax or UnaryPatternSyntax { Pattern: ConstantPatternSyntax } } pattern:
+                    return MayThrow(pattern.Expression);
                 case LiteralExpressionSyntax:
                 case DefaultExpressionSyntax:
                 case TypeOfExpressionSyntax:
