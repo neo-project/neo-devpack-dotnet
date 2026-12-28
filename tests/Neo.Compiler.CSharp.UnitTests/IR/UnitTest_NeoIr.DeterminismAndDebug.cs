@@ -9,10 +9,14 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler.IR;
 using Neo.Json;
 using Neo.Optimizer;
+using Neo.SmartContract;
+using Neo.VM;
 using System;
 using System.IO;
 using System.Linq;
@@ -22,6 +26,51 @@ namespace Neo.Compiler.CSharp.UnitTests.IR;
 [TestClass]
 public class UnitTest_NeoIr_DeterminismAndDebug
 {
+    private static LocationInformation LocationAt(int line) =>
+        new(Location.Create("Sample.cs", new TextSpan(line, 1),
+            new LinePositionSpan(new LinePosition(line, 0), new LinePosition(line, 1))), null);
+
+    [TestMethod]
+    public void TestRemovedInitSlotPreservesLocationOnEmptyBlock()
+    {
+        var location = LocationAt(1);
+        IrBasicBlock entry = new(0, 0, 0,
+            [new(0, 0, OpCode.INITSLOT, new byte[] { 0, 0 }) { SourceLocation = location }], isEntryBlock: true);
+        IrBasicBlock exit = new(1, 3, 3, [new(1, 3, OpCode.RET)]);
+        entry.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.FallThrough));
+        IrFunction fn = new("Empty", IrFunctionKind.Ordinary, 0, true, 0, 0, 0, false,
+            ContractParameterType.Void, [entry, exit]);
+
+        var (result, report) = IrSlotAllocator.Allocate(fn, fn.AnalyzeDataFlow(), fn.BuildLoopInfo());
+        Assert.AreEqual(1, report.InitSlotsEliminated);
+        var nop = result.BasicBlocks[0].Instructions.Single();
+        Assert.AreEqual(OpCode.NOP, nop.OpCode);
+        Assert.AreSame(location, nop.SourceLocation);
+        Assert.IsEmpty(IrStackVerifier.Verify(result));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TestCoalescedNopKeepsOwnLocationOrFallsBackToJump(bool located)
+    {
+        var origin = LocationAt(1);
+        var destination = located ? LocationAt(2) : null;
+        IrBasicBlock entry = new(0, 0, 0,
+            [new(0, 0, OpCode.JMP_L, branchTargetOffset: 5) { SourceLocation = origin }], isEntryBlock: true);
+        IrBasicBlock exit = new(1, 5, 7,
+            [new(1, 5, OpCode.NOP) { SourceLocation = destination }, new(2, 6, OpCode.PUSH1), new(3, 7, OpCode.RET)]);
+        entry.AddEdge(new IrControlFlowEdge(1, IrEdgeKind.UnconditionalBranch));
+        IrFunction fn = new("Coalesce", IrFunctionKind.Ordinary, 0, false, 0, 0, 0, true,
+            ContractParameterType.Integer, [entry, exit]);
+
+        var (result, _) = IrControlFlowSimplifier.SimplifyControlFlow(fn, static f => f.AnalyzeDataFlow(), null);
+        var instructions = result.BasicBlocks.Single().Instructions;
+        Assert.AreEqual(OpCode.NOP, instructions[0].OpCode);
+        Assert.AreSame(destination ?? origin, instructions[0].SourceLocation);
+        Assert.IsEmpty(IrStackVerifier.Verify(result));
+    }
+
     [TestMethod]
     public void TestSourceSpans()
     {

@@ -268,14 +268,14 @@ internal static partial class IrOutliner
         if (exemplar.SecondInstructions is null)
         {
             List<IrInstruction> body = exemplar.EntryInstructions.Select(static i => i.CloneWith()).ToList();
-            body.Add(new IrInstruction(0, 0, OpCode.RET) { SourceLocation = body.LastOrDefault()?.SourceLocation });
+            body.Add(new IrInstruction(0, 0, OpCode.RET) { SourceLocation = body[^1].SourceLocation });
             mbs.Add(new IrOptimizer.MutableBlock { Id = 0, Instructions = body });
         }
         else
         {
             List<IrInstruction> b0 = exemplar.EntryInstructions.Select(static i => i.CloneWith()).ToList();
             List<IrInstruction> b1 = exemplar.SecondInstructions.Select(static i => i.CloneWith()).ToList();
-            LocationInformation? retLoc = b1.LastOrDefault()?.SourceLocation ?? b0.LastOrDefault()?.SourceLocation;
+            LocationInformation? retLoc = b1[^1].SourceLocation ?? b0[^1].SourceLocation;
             List<IrInstruction> bRet = [new IrInstruction(0, 0, OpCode.RET) { SourceLocation = retLoc }];
 
             mbs.Add(new IrOptimizer.MutableBlock
