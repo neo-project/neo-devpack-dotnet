@@ -18,7 +18,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 //  - The shared static compilation engine and coverage bookkeeping in TestCleanup are only
 //    mutated under that lock or during the sequential AssemblyInitialize/AssemblyCleanup hooks.
 //
-// A small set of classes are excluded via [DoNotParallelize] because they mutate process-wide
+// A small set of classes and methods are excluded via [DoNotParallelize] because they mutate process-wide
 // state that cannot be safely shared across concurrent workers:
 //  - Classes that swap Console.Out/Console.Error (a static, process-global resource):
 //    UnitTest_PrintAbi, UnitTest_ArtifactDiff, UnitTest_AnalyzerExecution, UnitTest_NewCommand,
@@ -28,9 +28,9 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 //    working directory: Peripheral.UnitTest_Parameters, Peripheral.UnitTest_OutputNameSecurity.
 //  - UnitTest_OptimizerAutomation, which deliberately mutates the optimizer's process-wide
 //    strategy registry to exercise registration and failure paths.
-//  - Multi-hardfork TestEngine tests (ArithmeticStrengthReductionTests, EmptyCollectionOpcodesTests,
-//    UnitTest_NeoIr.Test_OutlinerSkipsLoopOverflowGuards) because Neo 3.11.6
-//    NativeContract.GetContractState mutates shared method descriptor offsets across hardforks.
+//  - ReducesFeesAcrossHardforks, Gas_IsReduced_ForEveryHardfork and Test_OutlinerSkipsLoopOverflowGuards
+//    initialize TestEngine with different hardfork settings. Neo 3.11.6 updates shared native method
+//    offsets when building each contract state.
 // Workers is capped (rather than 0/auto) because this project's tests are heavier than
 // Neo.SmartContract.Framework.UnitTests: each test constructs a full TestEngine (which
 // initializes native contracts) and/or spawns dotnet/MSBuild subprocesses (UnitTest_NewCommand,

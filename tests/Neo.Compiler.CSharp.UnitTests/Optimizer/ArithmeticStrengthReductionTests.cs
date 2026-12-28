@@ -23,7 +23,6 @@ using System.Linq;
 namespace Neo.Compiler.CSharp.UnitTests.Optimizer;
 
 [TestClass]
-[DoNotParallelize]
 public class ArithmeticStrengthReductionTests
 {
     [TestMethod]
@@ -90,6 +89,7 @@ public class ArithmeticStrengthReductionTests
     }
 
     [TestMethod]
+    [DoNotParallelize]
     [DataRow(OpCode.PUSH1, OpCode.ADD)]
     [DataRow(OpCode.PUSH1, OpCode.SUB)]
     [DataRow(OpCode.PUSHM1, OpCode.ADD)]

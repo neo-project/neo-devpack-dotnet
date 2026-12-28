@@ -27,7 +27,6 @@ using VmMap = Neo.VM.Types.Map;
 namespace Neo.Compiler.CSharp.UnitTests.Optimizer
 {
     [TestClass]
-    [DoNotParallelize]
     public class EmptyCollectionOpcodesTests
     {
         public TestContext TestContext { get; set; } = null!;
@@ -348,6 +347,7 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
         }
 
         [TestMethod]
+        [DoNotParallelize]
         [DataRow(OpCode.PACK, OpCode.NEWARRAY0)]
         [DataRow(OpCode.NEWARRAY, OpCode.NEWARRAY0)]
         [DataRow(OpCode.PACKSTRUCT, OpCode.NEWSTRUCT0)]
