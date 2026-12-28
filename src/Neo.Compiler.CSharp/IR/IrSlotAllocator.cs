@@ -38,11 +38,12 @@ internal static class IrSlotAllocator
             int removed = 0;
             foreach (IrOptimizer.MutableBlock b in stripBlocks)
             {
+                LocationInformation? anchorLoc = b.Instructions.FirstOrDefault()?.SourceLocation;
                 int prevCount = b.Instructions.Count;
                 b.Instructions.RemoveAll(static ins => ins.OpCode == OpCode.INITSLOT);
                 removed += prevCount - b.Instructions.Count;
                 if (b.Instructions.Count == 0)
-                    b.Instructions.Add(new IrInstruction(0, function.EntryOffset, OpCode.NOP));
+                    b.Instructions.Add(new IrInstruction(0, function.EntryOffset, OpCode.NOP) { SourceLocation = anchorLoc });
             }
             if (removed == 0)
                 return (function, default);

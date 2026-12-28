@@ -345,6 +345,7 @@ internal static class IrControlFlowSimplifier
                 !next.IsCatchEntry && !next.IsFinallyEntry &&
                 !LooksLikeDepthRestoreHeader(next))
             {
+                LocationInformation? anchorLoc = curTerm.SourceLocation ?? next.Instructions.FirstOrDefault(static i => i.SourceLocation is not null)?.SourceLocation;
                 if (IrOpStackEffect.IsUnconditionalBranch(curTerm.OpCode))
                 {
                     cur.Instructions.RemoveAt(cur.Instructions.Count - 1);
@@ -362,7 +363,7 @@ internal static class IrControlFlowSimplifier
                 }
 
                 if (cur.Instructions.Count == 0)
-                    cur.Instructions.Add(new IrInstruction(0, 0, OpCode.NOP));
+                    cur.Instructions.Add(new IrInstruction(0, 0, OpCode.NOP) { SourceLocation = anchorLoc });
 
                 cur.PrimaryTargetBlockId = next.PrimaryTargetBlockId;
                 cur.SecondaryTargetBlockId = next.SecondaryTargetBlockId;
