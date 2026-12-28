@@ -270,6 +270,23 @@ internal sealed class MirBuilder
         Location = Loc(node),
     });
 
+    private int EmitDefault(MirType type, SyntaxNode node)
+    {
+        if (!type.IsAggregate)
+            return EmitConst(MirConst.DefaultFor(type), node);
+
+        MirInst alloc = new()
+        {
+            Op = MirOp.AllocAggregate,
+            Result = _fn.NewValue(),
+            Type = type,
+            Location = Loc(node),
+        };
+        foreach (MirType field in type.Fields)
+            alloc.Args.Add(EmitConst(MirConst.DefaultFor(field), node));
+        return Emit(alloc);
+    }
+
     private void SwitchBlock(MirBlock next) => _current = next;
 
     private bool VisitStmt(IOperation op)
@@ -334,7 +351,8 @@ internal sealed class MirBuilder
                     }
                     else if (lt.IsAggregate)
                     {
-                        int def = EmitConst(MirConst.Null, declarator.Syntax);
+                        // Field assignments need a backing struct if the local escapes scalar replacement.
+                        int def = EmitDefault(lt, declarator.Syntax);
                         Emit(new MirInst
                         {
                             Op = MirOp.StoreLocal,
@@ -716,23 +734,7 @@ internal sealed class MirBuilder
             case IDefaultValueOperation def:
                 if (!MirType.TryFromRoslyn(def.Type, out MirType defType))
                     return false;
-                if (defType.IsAggregate)
-                {
-                    int[] fieldVals = new int[defType.Fields.Count];
-                    for (int i = 0; i < fieldVals.Length; i++)
-                        fieldVals[i] = EmitConst(MirConst.DefaultFor(defType.Fields[i]), def.Syntax);
-                    MirInst alloc = new()
-                    {
-                        Op = MirOp.AllocAggregate,
-                        Result = _fn.NewValue(),
-                        Type = defType,
-                        Location = Loc(def.Syntax),
-                    };
-                    alloc.Args.AddRange(fieldVals);
-                    result = Emit(alloc);
-                    return true;
-                }
-                result = EmitConst(MirConst.DefaultFor(defType), def.Syntax);
+                result = EmitDefault(defType, def.Syntax);
                 return true;
 
             case IParameterReferenceOperation pr:

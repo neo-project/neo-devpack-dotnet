@@ -411,6 +411,8 @@ internal static class MirSccp
         result = default;
         if (width == MirIntWidth.BigInt)
         {
+            if (!IR.IrOpStackEffect.FitsNeoVmInteger(value))
+                return false;
             result = MirConst.FromInt(value, width);
             return true;
         }

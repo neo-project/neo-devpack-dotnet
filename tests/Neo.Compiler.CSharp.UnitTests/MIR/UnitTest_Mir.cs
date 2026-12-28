@@ -243,7 +243,7 @@ public class UnitTest_Mir
             {
                 public static BigInteger Calc(BigInteger a, BigInteger b)
                 {
-                    BigInteger dead = (a + 1) * (b + 2);
+                    int dead = unchecked(((int)a + 1) * ((int)b + 2));
                     BigInteger x = 2;
                     BigInteger y = x + 3;
                     BigInteger z = y > 4 ? y * 10 : a / 0;
@@ -617,6 +617,9 @@ public class UnitTest_Mir
     [DataRow("int i = 0; while (i < a) { if (i++ == b) break; } return i;", 5, 2, 3)]
     [DataRow("int x = a > b ? (a += 1) : (b += 2); return a + b + x;", 3, 8, 23)]
     [DataRow("Pair p = new Pair { X = a, Y = b }; Pair q = default; q = p; p = q; p.X %= q.Y; return p.X + q.Y;", 7, 3, 4)]
+    [DataRow("Pair p; p.X = a; p.Y = b; return Sum(p);", 5, 7, 12)]
+    [DataRow("Pair p; p.X = a; p.Y = b; Pair q = p; p.X++; return Sum(q) + p.X;", 5, 7, 18)]
+    [DataRow("Pair p = default; p.X = a; p.Y = b; return Sum(p);", 5, 7, 12)]
     public void TestMirEvaluation(string body, int a, int b, int expected)
     {
         string source = $$"""
@@ -987,5 +990,69 @@ public class UnitTest_Mir
         var throwEx = Assert.ThrowsExactly<TestException>(() => contract.ThrowMsg());
         Assert.AreEqual("boom", ((VMUnhandledException)throwEx.InnerException!).ExceptionObject.GetString());
         Assert.ThrowsExactly<TestException>(() => contract.AbortMsg());
+    }
+
+    [TestMethod]
+    [DataRow("a + 1", false)]
+    [DataRow("a - 1", true)]
+    [DataRow("a * 2", false)]
+    [DataRow("-a", true)]
+    [DataRow("a / -1", true)]
+    [DataRow("a << 1", false)]
+    public void TestUnusedBigIntegerOverflow(string expression, bool useMin)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class Sample : SmartContract
+            {
+                public static BigInteger Calc(BigInteger a, BigInteger b)
+                {
+                    BigInteger ignored = {{expression}};
+                    return b;
+                }
+            }
+            """;
+        BigInteger bound = BigInteger.One << 255;
+        foreach (bool enabled in new[] { false, true })
+        {
+            var res = Compile(source, useMir: enabled, emitDump: true);
+            if (enabled)
+                StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+            var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+            Assert.AreEqual(new BigInteger(42), contract.Calc(1, 42));
+            var error = Assert.ThrowsExactly<TestException>(() => contract.Calc(useMin ? -bound : bound - 1, 42));
+            Assert.IsInstanceOfType<ArgumentException>(error.GetBaseException());
+        }
+    }
+
+    [TestMethod]
+    [DataRow(62)]
+    [DataRow(63)]
+    public void TestBigIntegerIntermediateOverflow(int shift)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class Sample : SmartContract
+            {
+                public static BigInteger Calc(BigInteger a, BigInteger b)
+                {
+                    BigInteger x = 1;
+                    x <<= {{shift}};
+                    x <<= 64;
+                    x <<= 64;
+                    x <<= 64;
+                    return x >> 64;
+                }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        if (shift == 62)
+            Assert.AreEqual(BigInteger.One << 190, contract.Calc(0, 0));
+        else
+            Assert.ThrowsExactly<TestException>(() => contract.Calc(0, 0));
     }
 }

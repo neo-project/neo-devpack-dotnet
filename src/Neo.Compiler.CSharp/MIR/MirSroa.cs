@@ -113,7 +113,7 @@ internal static class MirSroa
                                 changed = true;
                             }
                         }
-                        else if (srcDef.Op != MirOp.Const || srcDef.ConstValue?.Value is not null)
+                        else
                         {
                             candidates.Remove(ins.LocalId);
                             changed = true;
@@ -218,7 +218,7 @@ internal static class MirSroa
                             });
                         }
                     }
-                    else if (srcDef.Op == MirOp.CopyAggregate)
+                    else
                     {
                         MirInst copySrcLoad = defByVal[srcDef.Args[0]];
                         int[] srcSlots = fieldLocals[copySrcLoad.LocalId];
@@ -243,29 +243,6 @@ internal static class MirSroa
                                 Type = MirType.Void,
                                 LocalId = dstSlots[f],
                                 Args = { temps[f] },
-                                Location = ins.Location,
-                            });
-                        }
-                    }
-                    else
-                    {
-                        for (int f = 0; f < dstSlots.Length; f++)
-                        {
-                            int defVal = fn.NewValue();
-                            rewritten.Add(new MirInst
-                            {
-                                Op = MirOp.Const,
-                                Result = defVal,
-                                Type = aggType.Fields[f],
-                                ConstValue = MirConst.DefaultFor(aggType.Fields[f]),
-                                Location = ins.Location,
-                            });
-                            rewritten.Add(new MirInst
-                            {
-                                Op = MirOp.StoreLocal,
-                                Type = MirType.Void,
-                                LocalId = dstSlots[f],
-                                Args = { defVal },
                                 Location = ins.Location,
                             });
                         }

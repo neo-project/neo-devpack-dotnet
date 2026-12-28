@@ -75,7 +75,10 @@ internal static class MirDce
         {
             foreach (MirInst ins in b.Insts)
             {
-                bool mustKeep = ins.IsTerminator ||
+                // Even unchecked BigInteger operations can exceed the VM integer limit.
+                bool mayOverflow = ins.Type.IntWidth == MirIntWidth.BigInt &&
+                    ins.Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg or MirOp.Div or MirOp.Shl;
+                bool mustKeep = ins.IsTerminator || mayOverflow ||
                     ins.Op is MirOp.StoreLocal or MirOp.FieldSet or MirOp.CallDirect or MirOp.Throw ||
                     ins.IsChecked ||
                     (ins.Op is MirOp.Div or MirOp.Mod && !IsSafeDivMod(ins)) ||
