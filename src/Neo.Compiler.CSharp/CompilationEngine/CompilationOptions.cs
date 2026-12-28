@@ -79,12 +79,13 @@ namespace Neo.Compiler
         /// <summary>
         /// Gets or sets whether the one-click NeoIR compilation pipeline is enabled
         /// (runs multi-pass NeoIR optimization and compile-time <c>NC5002</c> stack verification).
-        /// Defaults to <see langword="true"/> when <see cref="Optimize"/> is not <see cref="OptimizationType.None"/>.
+        /// Defaults to <see langword="true"/> when <see cref="Optimize"/> is not <see cref="OptimizationType.None"/>
+        /// and <see cref="UseNeoIrEnvironmentVariable"/> does not override it.
         /// Setting this explicitly overrides <see cref="UseNeoIrEnvironmentVariable"/>.
         /// </summary>
         public bool UseNeoIr
         {
-            get => _useNeoIr ?? (Optimize != OptimizationType.None);
+            get => ResolveDefaultNeoIrEnabled();
             set => _useNeoIr = value;
         }
 
@@ -94,7 +95,7 @@ namespace Neo.Compiler
         /// </summary>
         public bool VerifyIr
         {
-            get => _verifyIr ?? false;
+            get => _verifyIr ?? ResolveDefaultNeoIrEnabled();
             set => _verifyIr = value;
         }
 
@@ -104,42 +105,25 @@ namespace Neo.Compiler
         /// </summary>
         public bool OptimizeIr
         {
-            get => _optimizeIr ?? false;
+            get => _optimizeIr ?? ResolveDefaultNeoIrEnabled();
             set => _optimizeIr = value;
         }
 
         internal bool HasExplicitNeoIrOption => _useNeoIr.HasValue || _verifyIr.HasValue || _optimizeIr.HasValue;
 
-        internal bool IsNeoIrOptimizationEnabled
-        {
-            get
-            {
-                if (_optimizeIr.HasValue)
-                    return _optimizeIr.Value;
-                if (_useNeoIr.HasValue)
-                    return _useNeoIr.Value;
-                if (Optimize.HasFlag(OptimizationType.NeoIr))
-                    return true;
-                if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
-                    return envEnabled;
-                return Optimize != OptimizationType.None;
-            }
-        }
+        internal bool IsNeoIrOptimizationEnabled => _optimizeIr ?? ResolveDefaultNeoIrEnabled();
 
-        internal bool IsNeoIrVerificationEnabled
+        internal bool IsNeoIrVerificationEnabled => _verifyIr ?? ResolveDefaultNeoIrEnabled();
+
+        private bool ResolveDefaultNeoIrEnabled()
         {
-            get
-            {
-                if (_verifyIr.HasValue)
-                    return _verifyIr.Value;
-                if (_useNeoIr.HasValue)
-                    return _useNeoIr.Value;
-                if (Optimize.HasFlag(OptimizationType.NeoIr))
-                    return true;
-                if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
-                    return envEnabled;
-                return Optimize != OptimizationType.None;
-            }
+            if (_useNeoIr.HasValue)
+                return _useNeoIr.Value;
+            if (Optimize.HasFlag(OptimizationType.NeoIr))
+                return true;
+            if (TryParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseNeoIrEnvironmentVariable), out bool envEnabled))
+                return envEnabled;
+            return Optimize != OptimizationType.None;
         }
 
         internal static bool ParseBooleanEnvironmentFlag(string? value)

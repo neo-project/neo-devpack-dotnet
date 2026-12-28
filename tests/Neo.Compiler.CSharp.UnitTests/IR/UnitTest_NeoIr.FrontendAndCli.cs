@@ -520,18 +520,75 @@ public partial class UnitTest_NeoIr
             var disabled = TestHelper.CompileSingleContract(Source, new CompilationOptions());
             Assert.IsTrue(disabled.Success, string.Join(Environment.NewLine, disabled.Diagnostics));
             Assert.IsNull(disabled.LastIrOptimizationReport);
+            CompilationOptions disabledOrig = new();
+            Assert.IsFalse(disabledOrig.UseNeoIr);
+            Assert.IsFalse(disabledOrig.OptimizeIr);
+            Assert.IsFalse(disabledOrig.VerifyIr);
+            CompilationOptions disabledCopy = new()
+            {
+                Optimize = disabledOrig.Optimize,
+                UseNeoIr = disabledOrig.UseNeoIr,
+                OptimizeIr = disabledOrig.OptimizeIr,
+                VerifyIr = disabledOrig.VerifyIr
+            };
             Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, "1");
             Assert.AreEqual("Basic", disabled.CreateResults().manifest.Extra!["nef"]!["optimization"]!.AsString());
+            Assert.IsFalse(disabledCopy.UseNeoIr);
+            Assert.IsFalse(disabledCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(disabledCopy.IsNeoIrVerificationEnabled);
+            var disabledCopyCtx = TestHelper.CompileSingleContract(Source, disabledCopy);
+            Assert.IsTrue(disabledCopyCtx.Success, string.Join(Environment.NewLine, disabledCopyCtx.Diagnostics));
+            Assert.IsNull(disabledCopyCtx.LastIrOptimizationReport);
 
             // With env unset, Basic/All enable NeoIR by default while None keeps NeoIR off.
             Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, null);
             CompilationOptions defaultBasic = new();
             Assert.IsTrue(defaultBasic.UseNeoIr);
+            Assert.IsTrue(defaultBasic.OptimizeIr);
+            Assert.IsTrue(defaultBasic.VerifyIr);
             Assert.IsTrue(defaultBasic.IsNeoIrOptimizationEnabled);
             Assert.IsTrue(defaultBasic.IsNeoIrVerificationEnabled);
+            CompilationOptions defaultCopy = new()
+            {
+                Optimize = defaultBasic.Optimize,
+                UseNeoIr = defaultBasic.UseNeoIr,
+                OptimizeIr = defaultBasic.OptimizeIr,
+                VerifyIr = defaultBasic.VerifyIr
+            };
+            Assert.IsTrue(defaultCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(defaultCopy.IsNeoIrVerificationEnabled);
+            var defaultCopyCtx = TestHelper.CompileSingleContract(Source, defaultCopy);
+            Assert.IsTrue(defaultCopyCtx.Success, string.Join(Environment.NewLine, defaultCopyCtx.Diagnostics));
+            Assert.IsNotNull(defaultCopyCtx.LastIrOptimizationReport);
+
+            CompilationOptions optOffCopy = new()
+            {
+                Optimize = optOff.Optimize,
+                UseNeoIr = optOff.UseNeoIr,
+                OptimizeIr = optOff.OptimizeIr,
+                VerifyIr = optOff.VerifyIr
+            };
+            Assert.IsFalse(optOffCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(optOffCopy.IsNeoIrVerificationEnabled);
+
+            CompilationOptions verifyOnly = new() { UseNeoIr = false, VerifyIr = true };
+            Assert.IsFalse(verifyOnly.UseNeoIr);
+            Assert.IsFalse(verifyOnly.OptimizeIr);
+            Assert.IsTrue(verifyOnly.VerifyIr);
+            CompilationOptions verifyOnlyCopy = new()
+            {
+                Optimize = verifyOnly.Optimize,
+                UseNeoIr = verifyOnly.UseNeoIr,
+                OptimizeIr = verifyOnly.OptimizeIr,
+                VerifyIr = verifyOnly.VerifyIr
+            };
+            Assert.IsFalse(verifyOnlyCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(verifyOnlyCopy.IsNeoIrVerificationEnabled);
 
             CompilationOptions defaultNone = new() { Optimize = CompilationOptions.OptimizationType.None };
             Assert.IsFalse(defaultNone.UseNeoIr);
+            Assert.IsFalse(defaultNone.OptimizeIr);
+            Assert.IsFalse(defaultNone.VerifyIr);
             Assert.IsFalse(defaultNone.IsNeoIrOptimizationEnabled);
             Assert.IsFalse(defaultNone.IsNeoIrVerificationEnabled);
             var noneCtx = TestHelper.CompileSingleContract(Source, defaultNone);
