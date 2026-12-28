@@ -323,9 +323,7 @@ internal static partial class IrOutliner
                     offset: blockStartOffsets[i] + j * 8,
                     branchTargetOffset: primaryTargetOffset,
                     clearBranchTarget: !primaryTargetOffset.HasValue,
-                    clearSecondaryBranchTarget: true,
-                    sourceLocation: null,
-                    overrideSourceLocation: true));
+                    clearSecondaryBranchTarget: true));
             }
             builtBlocks.Add(new IrBasicBlock(i, insList[0].Offset, insList[^1].Offset, insList, isEntryBlock: i == 0));
         }

@@ -98,6 +98,41 @@ public class UnitTest_NeoIr_DeterminismAndDebug
     }
 
     [TestMethod]
+    public void TestOutlinedHelperSpans()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class OutlineSample : SmartContract
+            {
+                public static int A(int x, int y) => unchecked(x + y);
+                public static int B(int x, int y) => unchecked(x + y);
+                public static int C(int x, int y) => unchecked(x + y);
+                public static int D(int x, int y) => unchecked(x + y);
+            }
+            """;
+
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.All;
+        options.Debug = CompilationOptions.DebugType.Extended;
+        var ctx = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+
+        var helpers = ctx.CreateIrModule().Functions
+            .Where(static f => f.Kind == IrFunctionKind.OutlinedHelper)
+            .ToArray();
+        Assert.IsGreaterThan(0, helpers.Length, "Expected IrOutliner to synthesize at least one helper.");
+        foreach (var helper in helpers)
+        {
+            var insts = helper.BasicBlocks.SelectMany(static b => b.Instructions).ToArray();
+            Assert.IsGreaterThan(0, insts.Length);
+            Assert.IsTrue(insts.All(static i => i.SourceLocation is not null),
+                $"Expected all instructions (including RET) in {helper.Name} to preserve SourceLocation.");
+            Assert.IsTrue(insts.Any(static i => i.OpCode == Neo.VM.OpCode.RET && i.SourceLocation is not null));
+        }
+    }
+
+    [TestMethod]
     public void TestDeterministicOutput()
     {
         const string partA = """
