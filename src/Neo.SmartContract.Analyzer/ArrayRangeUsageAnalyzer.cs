@@ -21,7 +21,7 @@ namespace Neo.SmartContract.Analyzer;
 public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
 {
     public const string DiagnosticId = "NC2010";
-    public const string Message = "Range access is not supported for '{0}'. Use ranges only with byte[] or string receivers.";
+    public const string Message = "Range access is not supported for '{0}'. Use ranges only with one-dimensional array or string receivers.";
 
     private static readonly DiagnosticDescriptor Rule = DiagnosticDescriptorFactory.Create(
         DiagnosticId,
@@ -30,7 +30,7 @@ public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
         "Syntax",
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,
-        description: "Neo supports range access only for byte arrays and strings.",
+        description: "Neo supports range access only for one-dimensional arrays and strings.",
         helpLinkUri: "https://github.com/neo-project/neo-devpack-dotnet/blob/master-n3/docs/diagnostics/NC2010.md");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
@@ -40,19 +40,62 @@ public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
         context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
         context.EnableConcurrentExecution();
         context.RegisterSyntaxNodeAction(AnalyzeElementAccess, SyntaxKind.ElementAccessExpression);
+        context.RegisterSyntaxNodeAction(AnalyzeElementBinding, SyntaxKind.ElementBindingExpression);
     }
 
     private static void AnalyzeElementAccess(SyntaxNodeAnalysisContext context)
     {
         if (context.Node is not ElementAccessExpressionSyntax elementAccess ||
             elementAccess.ArgumentList.Arguments.Count != 1 ||
-            elementAccess.ArgumentList.Arguments[0].Expression is not RangeExpressionSyntax range)
+            UnwrapParentheses(elementAccess.ArgumentList.Arguments[0].Expression) is not RangeExpressionSyntax range)
         {
             return;
         }
 
-        if (context.SemanticModel.GetTypeInfo(elementAccess.Expression, context.CancellationToken).Type is not IArrayTypeSymbol arrayType ||
-            arrayType.ElementType.SpecialType == SpecialType.System_Byte)
+        if (context.SemanticModel.GetSymbolInfo(elementAccess, context.CancellationToken).Symbol is IPropertySymbol)
+        {
+            return;
+        }
+
+        AnalyzeReceiverType(
+            context,
+            context.SemanticModel.GetTypeInfo(elementAccess.Expression, context.CancellationToken).Type,
+            range);
+    }
+
+    private static void AnalyzeElementBinding(SyntaxNodeAnalysisContext context)
+    {
+        if (context.Node is not ElementBindingExpressionSyntax elementBinding ||
+            elementBinding.ArgumentList.Arguments.Count != 1 ||
+            UnwrapParentheses(elementBinding.ArgumentList.Arguments[0].Expression) is not RangeExpressionSyntax range ||
+            elementBinding.Parent is not ConditionalAccessExpressionSyntax conditionalAccess)
+        {
+            return;
+        }
+
+        if (context.SemanticModel.GetSymbolInfo(elementBinding, context.CancellationToken).Symbol is IPropertySymbol)
+        {
+            return;
+        }
+
+        AnalyzeReceiverType(
+            context,
+            context.SemanticModel.GetTypeInfo(conditionalAccess.Expression, context.CancellationToken).Type,
+            range);
+    }
+
+    private static void AnalyzeReceiverType(
+        SyntaxNodeAnalysisContext context,
+        ITypeSymbol? receiverType,
+        RangeExpressionSyntax range)
+    {
+        if (receiverType is null or IErrorTypeSymbol)
+        {
+            return;
+        }
+
+        if (receiverType.SpecialType == SpecialType.System_String ||
+            receiverType is IArrayTypeSymbol { Rank: 1 })
         {
             return;
         }
@@ -60,6 +103,13 @@ public sealed class ArrayRangeUsageAnalyzer : DiagnosticAnalyzer
         context.ReportDiagnostic(Diagnostic.Create(
             Rule,
             range.GetLocation(),
-            arrayType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+            receiverType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+    }
+
+    private static ExpressionSyntax UnwrapParentheses(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        return expression;
     }
 }

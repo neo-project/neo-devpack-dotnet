@@ -34,7 +34,6 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["ref_return"] = ["NC4042"],
             ["ref_argument_array_element"] = ["NC4010"],
             ["ref_argument_span_element"] = ["NC4010"],
-            ["range_on_general_arrays"] = ["NC2010"],
             ["using_declaration"] = ["NC4059"],
             ["async_streams"] = ["NC4045"],
             ["native_int"] = ["NC4046"],
@@ -51,7 +50,9 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["lambda_default_parameters"] = ["CS1746"],
             ["span_arraysegment_conversions"] = ["NC4013"],
             ["lambda_parameter_modifiers"] = ["CS8171"],
-            ["partial_events_constructors"] = ["CS0079"]
+            ["partial_events_constructors"] = ["CS0079"],
+            ["collection_expression_arguments"] = ["NC4066"],
+            ["union_types"] = ["NC4067"]
         };
 
     internal static IEnumerable<string> ProbeIds => ExpectedByProbe.Keys;

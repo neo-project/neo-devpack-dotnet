@@ -17,10 +17,10 @@
       "datatype": "choice",
       "choices": [
         {
-          "choice": "3.11.3"
+          "choice": "3.11.6"
         }
       ],
-      "defaultValue": "3.11.3",
+      "defaultValue": "3.11.6",
       "replaces": "TemplateNeoVersion"
     }
   }
