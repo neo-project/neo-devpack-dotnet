@@ -170,6 +170,7 @@ internal partial class MethodConvert
         {
             RefBindingKind.LocalSlot => LoadLocalSlotRoot(binding.LocalSymbol!, binding.LocalSlot),
             RefBindingKind.Parameter => LdArgSlot(binding.ParameterSymbol!),
+            RefBindingKind.StaticField when binding.StaticFieldSymbol is { } field => LoadStaticField(field),
             RefBindingKind.StaticField => AccessSlot(OpCode.LDSFLD, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => LoadInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => LoadArrayElementBinding(binding),
@@ -210,6 +211,7 @@ internal partial class MethodConvert
         {
             RefBindingKind.LocalSlot => StoreLocalSlotRoot(binding.LocalSymbol!, binding.LocalSlot),
             RefBindingKind.Parameter => StArgSlot(binding.ParameterSymbol!),
+            RefBindingKind.StaticField when binding.StaticFieldSymbol is { } field => StoreStaticField(field),
             RefBindingKind.StaticField => AccessSlot(OpCode.STSFLD, binding.StaticFieldIndex),
             RefBindingKind.InstanceField => StoreInstanceFieldBinding(binding),
             RefBindingKind.ArrayElement => StoreArrayElementBinding(binding),

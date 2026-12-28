@@ -222,11 +222,10 @@ internal partial class MethodConvert
     {
         if (left.IsStatic)
         {
-            byte index = _context.AddStaticField(left);
-            AccessSlot(OpCode.LDSFLD, index);
+            LoadStaticField(left);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
             AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(left);
         }
         else
         {
@@ -284,11 +283,10 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
-            AccessSlot(OpCode.LDSFLD, index);
+            LoadStaticField(field);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
             AddInstruction(OpCode.DUP);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(field);
         }
         else
         {

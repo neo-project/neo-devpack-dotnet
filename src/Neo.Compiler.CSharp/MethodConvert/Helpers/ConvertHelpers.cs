@@ -188,15 +188,8 @@ internal partial class MethodConvert
 
     private void InitializeFieldsBasedOnMethodKind(SemanticModel model)
     {
-        switch (Symbol.MethodKind)
-        {
-            case MethodKind.Constructor:
-                ProcessConstructorInitializer(model);
-                break;
-            case MethodKind.StaticConstructor:
-                ProcessStaticFields(model);
-                break;
-        }
+        if (Symbol.MethodKind == MethodKind.Constructor)
+            ProcessConstructorInitializer(model);
     }
 
     private void ValidateMethodName()
