@@ -34,7 +34,6 @@ internal static class SyntaxProbeExpectedDiagnostics
             ["ref_return"] = ["NC4042"],
             ["ref_argument_array_element"] = ["NC4010"],
             ["ref_argument_span_element"] = ["NC4010"],
-            ["range_on_general_arrays"] = ["NC2010"],
             ["using_declaration"] = ["NC4059"],
             ["async_streams"] = ["NC4045"],
             ["native_int"] = ["NC4046"],

@@ -19,14 +19,19 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_ArrayRangeDiagnostic
 {
     [TestMethod]
-    public void GeneralArrayRange_ShouldReportTheProfileDiagnostic()
+    public void UnsupportedRangeReceiver_ShouldReportTheProfileDiagnostic()
     {
         const string source = """
             using Neo.SmartContract.Framework;
+            using System;
 
             public class Contract : SmartContract
             {
-                public static int[] Slice(int[] values) => values[1..^1];
+                public static int Slice()
+                {
+                    ReadOnlySpan<byte> values = "abcd"u8;
+                    return values[1..^1].Length;
+                }
             }
             """;
 
@@ -35,7 +40,60 @@ public class UnitTest_ArrayRangeDiagnostic
 
         Assert.IsFalse(context.Success);
         Assert.AreEqual(
-            "Range access is not supported for 'int[]'. Use ranges only with byte[] or string receivers.",
+            "Range access is not supported for 'System.ReadOnlySpan<byte>'. Use ranges only with one-dimensional array or string receivers.",
+            diagnostic.GetMessage());
+    }
+
+    [TestMethod]
+    public void CustomSliceReturningArray_ShouldReportNC2010()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+
+            public class Sliceable
+            {
+                public int Length => 4;
+                public int[] Slice(int start, int length) => new int[length];
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int[] Slice(Sliceable values) => values[1..^1];
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        var diagnostic = context.Diagnostics.Single(item => item.Id == "NC2010");
+
+        Assert.IsFalse(context.Success);
+        Assert.AreEqual(
+            "Range access is not supported for 'Sliceable'. Use ranges only with one-dimensional array or string receivers.",
+            diagnostic.GetMessage());
+    }
+
+    [TestMethod]
+    public void ParenthesizedUnsupportedRangeReceiver_ShouldReportNC2010()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+                public static int Slice()
+                {
+                    ReadOnlySpan<byte> values = "abcd"u8;
+                    return values[(1..^1)].Length;
+                }
+            }
+            """;
+
+        var context = TestHelper.CompileSingleContract(source);
+        var diagnostic = context.Diagnostics.Single(item => item.Id == "NC2010");
+
+        Assert.IsFalse(context.Success);
+        Assert.AreEqual(
+            "Range access is not supported for 'System.ReadOnlySpan<byte>'. Use ranges only with one-dimensional array or string receivers.",
             diagnostic.GetMessage());
     }
 }
