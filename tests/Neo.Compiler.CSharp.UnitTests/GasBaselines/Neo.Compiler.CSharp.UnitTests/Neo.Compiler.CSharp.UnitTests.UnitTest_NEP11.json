@@ -1,7 +1,7 @@
 {
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Decimals#1": 270450,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Properties_MissingToken_Throws#1": 475521,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Properties_ValidateTokenIdLength#1": 270948,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Properties_MissingToken_Throws#1": 475291,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Properties_ValidateTokenIdLength#1": 270905,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Symbol#1": 270435,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Transfer_MissingToken_Throws#1": 476015
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NEP11.UnitTest_Transfer_MissingToken_Throws#1": 475873
 }

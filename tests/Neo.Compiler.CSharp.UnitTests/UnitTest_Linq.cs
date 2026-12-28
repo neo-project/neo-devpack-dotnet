@@ -184,13 +184,13 @@ namespace Neo.Compiler.CSharp.UnitTests
         {
             var expected = new Dictionary<int, long>
             {
-                [0] = 271286,
-                [1] = 271449,
-                [2] = 271520,
-                [5] = 271732,
-                [10] = 272086,
-                [50] = 275541,
-                [100] = 279998
+                [0] = 271091,
+                [1] = 271254,
+                [2] = 271325,
+                [5] = 271537,
+                [10] = 271891,
+                [50] = 275346,
+                [100] = 279803
             };
             foreach (var (n, gas) in expected)
             {
@@ -206,10 +206,10 @@ namespace Neo.Compiler.CSharp.UnitTests
         {
             var expected = new Dictionary<int, long>
             {
-                [0] = 272159,
-                [1] = 272996,
-                [5] = 275979,
-                [100] = 348370
+                [0] = 271764,
+                [1] = 272599,
+                [5] = 275569,
+                [100] = 347640
             };
             foreach (var (n, gas) in expected)
             {

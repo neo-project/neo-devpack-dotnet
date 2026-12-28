@@ -520,13 +520,268 @@ public partial class UnitTest_NeoIr
             var disabled = TestHelper.CompileSingleContract(Source, new CompilationOptions());
             Assert.IsTrue(disabled.Success, string.Join(Environment.NewLine, disabled.Diagnostics));
             Assert.IsNull(disabled.LastIrOptimizationReport);
+            CompilationOptions disabledOrig = new();
+            Assert.IsFalse(disabledOrig.UseNeoIr);
+            Assert.IsFalse(disabledOrig.OptimizeIr);
+            Assert.IsFalse(disabledOrig.VerifyIr);
+            CompilationOptions disabledCopy = new()
+            {
+                Optimize = disabledOrig.Optimize,
+                UseNeoIr = disabledOrig.UseNeoIr,
+                OptimizeIr = disabledOrig.OptimizeIr,
+                VerifyIr = disabledOrig.VerifyIr
+            };
             Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, "1");
             Assert.AreEqual("Basic", disabled.CreateResults().manifest.Extra!["nef"]!["optimization"]!.AsString());
+            Assert.IsFalse(disabledCopy.UseNeoIr);
+            Assert.IsFalse(disabledCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(disabledCopy.IsNeoIrVerificationEnabled);
+            var disabledCopyCtx = TestHelper.CompileSingleContract(Source, disabledCopy);
+            Assert.IsTrue(disabledCopyCtx.Success, string.Join(Environment.NewLine, disabledCopyCtx.Diagnostics));
+            Assert.IsNull(disabledCopyCtx.LastIrOptimizationReport);
+
+            // With env unset, Basic/All enable NeoIR by default while None keeps NeoIR off.
+            Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, null);
+            CompilationOptions defaultBasic = new();
+            Assert.IsTrue(defaultBasic.UseNeoIr);
+            Assert.IsTrue(defaultBasic.OptimizeIr);
+            Assert.IsTrue(defaultBasic.VerifyIr);
+            Assert.IsTrue(defaultBasic.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(defaultBasic.IsNeoIrVerificationEnabled);
+            CompilationOptions defaultCopy = new()
+            {
+                Optimize = defaultBasic.Optimize,
+                UseNeoIr = defaultBasic.UseNeoIr,
+                OptimizeIr = defaultBasic.OptimizeIr,
+                VerifyIr = defaultBasic.VerifyIr
+            };
+            Assert.IsTrue(defaultCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(defaultCopy.IsNeoIrVerificationEnabled);
+            var defaultCopyCtx = TestHelper.CompileSingleContract(Source, defaultCopy);
+            Assert.IsTrue(defaultCopyCtx.Success, string.Join(Environment.NewLine, defaultCopyCtx.Diagnostics));
+            Assert.IsNotNull(defaultCopyCtx.LastIrOptimizationReport);
+
+            CompilationOptions optOffCopy = new()
+            {
+                Optimize = optOff.Optimize,
+                UseNeoIr = optOff.UseNeoIr,
+                OptimizeIr = optOff.OptimizeIr,
+                VerifyIr = optOff.VerifyIr
+            };
+            Assert.IsFalse(optOffCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(optOffCopy.IsNeoIrVerificationEnabled);
+
+            CompilationOptions verifyOnly = new() { UseNeoIr = false, VerifyIr = true };
+            Assert.IsFalse(verifyOnly.UseNeoIr);
+            Assert.IsFalse(verifyOnly.OptimizeIr);
+            Assert.IsTrue(verifyOnly.VerifyIr);
+            CompilationOptions verifyOnlyCopy = new()
+            {
+                Optimize = verifyOnly.Optimize,
+                UseNeoIr = verifyOnly.UseNeoIr,
+                OptimizeIr = verifyOnly.OptimizeIr,
+                VerifyIr = verifyOnly.VerifyIr
+            };
+            Assert.IsFalse(verifyOnlyCopy.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(verifyOnlyCopy.IsNeoIrVerificationEnabled);
+
+            CompilationOptions defaultNone = new() { Optimize = CompilationOptions.OptimizationType.None };
+            Assert.IsFalse(defaultNone.UseNeoIr);
+            Assert.IsFalse(defaultNone.OptimizeIr);
+            Assert.IsFalse(defaultNone.VerifyIr);
+            Assert.IsFalse(defaultNone.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(defaultNone.IsNeoIrVerificationEnabled);
+            var noneCtx = TestHelper.CompileSingleContract(Source, defaultNone);
+            Assert.IsTrue(noneCtx.Success, string.Join(Environment.NewLine, noneCtx.Diagnostics));
+            Assert.IsNull(noneCtx.LastIrOptimizationReport);
+
+            CompilationOptions defaultBasicWithDebug = new() { Debug = CompilationOptions.DebugType.Extended };
+            var defaultCtx = TestHelper.CompileSingleContract("""
+                using Neo.SmartContract.Framework;
+
+                public class DefaultNeoIrDebugContract : SmartContract
+                {
+                    private static int UnusedHelper(int v) => v + 1;
+                    public static int Main(int x) => x + (0 + 1);
+                }
+                """, defaultBasicWithDebug);
+            Assert.IsTrue(defaultCtx.Success, string.Join(Environment.NewLine, defaultCtx.Diagnostics));
+            Assert.IsTrue(defaultCtx.LastIrOptimizationReport is { HasChanges: true });
+            var debugInfo = defaultCtx.CreateDebugInformation();
+            var spV2 = (JObject)((JObject)((JArray)debugInfo["methods"]!)[0]!)["sequence-points-v2"]!;
+            Assert.IsTrue(spV2.Properties.Any(p => ((JObject)p.Value!)["optimization"]?.AsString() == "neoir"),
+                "Expected sequence-points-v2 entries to report 'neoir' optimization when NeoIR modified the contract.");
+
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("0", out bool falsy0) && !falsy0);
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("false", out bool falsyFalse) && !falsyFalse);
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("no", out bool falsyNo) && !falsyNo);
+            Assert.IsTrue(CompilationOptions.TryParseBooleanEnvironmentFlag("off", out bool falsyOff) && !falsyOff);
+            Assert.IsFalse(CompilationOptions.TryParseBooleanEnvironmentFlag("maybe", out _));
+            Assert.IsFalse(CompilationOptions.TryParseBooleanEnvironmentFlag("  ", out _));
         }
         finally
         {
             Environment.SetEnvironmentVariable(CompilationOptions.UseNeoIrEnvironmentVariable, previous);
         }
+    }
+
+    [TestMethod]
+    public void Test_CliNoNeoIrAndStandaloneNefCompatibility()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"neo-ir-default-cli-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string sourcePath = Path.Combine(tempDir, "DefaultCliSample.cs");
+            File.WriteAllText(sourcePath, """
+                using Neo.SmartContract.Framework;
+
+                public class DefaultCliSample : SmartContract
+                {
+                    private static int Unused(int v) => v * 7;
+                    public static int AddOne(int x) => x + (0 + 1);
+                }
+                """);
+
+            // 1. Conflicting --neoir and --no-neoir must fail.
+            Assert.AreEqual(1, Program.Main(["--neoir", "--no-neoir", "-o", tempDir, sourcePath]));
+
+            // 2. --no-neoir disables NeoIR optimization and verification.
+            string noIrOut = Path.Combine(tempDir, "no-ir");
+            Assert.AreEqual(0, Program.Main(["--no-neoir", "-o", noIrOut, sourcePath]));
+            string noIrManifest = File.ReadAllText(Path.Combine(noIrOut, "DefaultCliSample.manifest.json"));
+            Assert.IsFalse(noIrManifest.Contains("NeoIr", StringComparison.Ordinal));
+
+            // 3. Default compilation enables NeoIR automatically.
+            string defaultOut = Path.Combine(tempDir, "default-ir");
+            Assert.AreEqual(0, Program.Main(["-o", defaultOut, sourcePath]));
+            string defaultManifest = File.ReadAllText(Path.Combine(defaultOut, "DefaultCliSample.manifest.json"));
+            StringAssert.Contains(defaultManifest, "NeoIr");
+
+            // 4. Standalone .nef optimization must still work without explicit NeoIR flags,
+            // while explicit --no-neoir on .nef is rejected.
+            string nefPath = Path.Combine(noIrOut, "DefaultCliSample.nef");
+            Assert.AreEqual(0, Program.Main([nefPath]));
+            Assert.IsTrue(File.Exists(Path.Combine(noIrOut, "DefaultCliSample.optimized.nef")));
+            Assert.AreEqual(1, Program.Main(["--no-neoir", nefPath]));
+
+            // 5. Contradictory --no-neoir / --neoir=false with --optimize=NeoIr must fail.
+            Assert.AreEqual(1, Program.Main(["--no-neoir", "--optimize=All,NeoIr", "-o", tempDir, sourcePath]));
+            Assert.AreEqual(1, Program.Main(["--neoir=false", "--optimize=NeoIr", "-o", tempDir, sourcePath]));
+
+            CompilationOptions conflictOpt = new() { Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr };
+            Assert.IsFalse(Program.TryApplyNeoIrCliOptions(conflictOpt, null, true, null, null, out _));
+            Assert.IsFalse(Program.TryApplyNeoIrCliOptions(conflictOpt, false, false, null, null, out _));
+
+            // 6. Explicit per-stage overrides win over --neoir and --no-neoir.
+            CompilationOptions optOffVerifyOn = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(optOffVerifyOn, true, false, null, false, out _));
+            Assert.IsFalse(optOffVerifyOn.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(optOffVerifyOn.IsNeoIrVerificationEnabled);
+
+            string optOffOut = Path.Combine(tempDir, "opt-off");
+            Assert.AreEqual(0, Program.Main(["--neoir", "--optimize-ir=false", "-o", optOffOut, sourcePath]));
+            string optOffManifest = File.ReadAllText(Path.Combine(optOffOut, "DefaultCliSample.manifest.json"));
+            Assert.IsFalse(optOffManifest.Contains("NeoIr", StringComparison.Ordinal));
+
+            string allNeoIrOptOffOut = Path.Combine(tempDir, "all-neoir-opt-off");
+            Assert.AreEqual(0, Program.Main(["--optimize=All,NeoIr", "--optimize-ir=false", "-o", allNeoIrOptOffOut, sourcePath]));
+            string allNeoIrOptOffManifest = File.ReadAllText(Path.Combine(allNeoIrOptOffOut, "DefaultCliSample.manifest.json"));
+            Assert.IsFalse(allNeoIrOptOffManifest.Contains("NeoIr", StringComparison.Ordinal));
+            StringAssert.Contains(allNeoIrOptOffManifest, "\"optimization\":\"All\"");
+
+            string allOptOffOut = Path.Combine(tempDir, "all-opt-off");
+            Assert.AreEqual(0, Program.Main(["--optimize=All", "--optimize-ir=false", "-o", allOptOffOut, sourcePath]));
+            CollectionAssert.AreEqual(
+                File.ReadAllBytes(Path.Combine(allOptOffOut, "DefaultCliSample.nef")),
+                File.ReadAllBytes(Path.Combine(allNeoIrOptOffOut, "DefaultCliSample.nef")));
+
+            CompilationOptions optOnVerifyOff = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(optOnVerifyOff, true, false, false, null, out _));
+            Assert.IsTrue(optOnVerifyOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(optOnVerifyOff.IsNeoIrVerificationEnabled);
+
+            string verifyOffOut = Path.Combine(tempDir, "verify-off");
+            Assert.AreEqual(0, Program.Main(["--neoir", "--verify-ir=false", "-o", verifyOffOut, sourcePath]));
+            string verifyOffManifest = File.ReadAllText(Path.Combine(verifyOffOut, "DefaultCliSample.manifest.json"));
+            StringAssert.Contains(verifyOffManifest, "NeoIr");
+
+            CompilationOptions noIrVerifyOn = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(noIrVerifyOn, null, true, true, null, out _));
+            Assert.IsFalse(noIrVerifyOn.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(noIrVerifyOn.IsNeoIrVerificationEnabled);
+
+            CompilationOptions noIrOptOn = new();
+            Assert.IsTrue(Program.TryApplyNeoIrCliOptions(noIrOptOn, null, true, null, true, out _));
+            Assert.IsTrue(noIrOptOn.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(noIrOptOn.IsNeoIrVerificationEnabled);
+
+            // 7. Programmatic precedence: UseNeoIr = false beats Optimize |= NeoIr; per-stage flags beat UseNeoIr.
+            CompilationOptions programmaticOff = new()
+            {
+                UseNeoIr = false,
+                Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr
+            };
+            Assert.IsFalse(programmaticOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(programmaticOff.IsNeoIrVerificationEnabled);
+
+            CompilationOptions programmaticOptOff = new() { UseNeoIr = true, OptimizeIr = false };
+            Assert.IsFalse(programmaticOptOff.IsNeoIrOptimizationEnabled);
+            Assert.IsTrue(programmaticOptOff.IsNeoIrVerificationEnabled);
+
+            CompilationOptions programmaticVerifyOff = new() { UseNeoIr = true, VerifyIr = false };
+            Assert.IsTrue(programmaticVerifyOff.IsNeoIrOptimizationEnabled);
+            Assert.IsFalse(programmaticVerifyOff.IsNeoIrVerificationEnabled);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Test_ClearNeoIrFlag()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class ClearNeoIrFlagSample : SmartContract
+            {
+                public static BigInteger Shift() => (BigInteger)2 << 16;
+            }
+            """;
+
+        CompilationOptions allOptions = TestHelper.CreateDefaultOptions();
+        allOptions.Optimize = CompilationOptions.OptimizationType.All;
+        allOptions.OptimizeIr = false;
+        CompilationContext allContext = TestHelper.CompileSingleContract(source, allOptions);
+        Assert.IsTrue(allContext.Success, string.Join(Environment.NewLine, allContext.Diagnostics));
+        Assert.IsNull(allContext.LastIrOptimizationReport);
+        var (allNef, allManifest, _) = allContext.CreateResults();
+
+        CompilationOptions neoIrOptOffOptions = TestHelper.CreateDefaultOptions();
+        neoIrOptOffOptions.Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr;
+        neoIrOptOffOptions.OptimizeIr = false;
+        CompilationContext neoIrOptOffContext = TestHelper.CompileSingleContract(source, neoIrOptOffOptions);
+        Assert.IsTrue(neoIrOptOffContext.Success, string.Join(Environment.NewLine, neoIrOptOffContext.Diagnostics));
+        Assert.IsNull(neoIrOptOffContext.LastIrOptimizationReport);
+        var (neoIrOptOffNef, neoIrOptOffManifest, _) = neoIrOptOffContext.CreateResults();
+
+        Assert.AreEqual("All", neoIrOptOffManifest.Extra?["nef"]?["optimization"]?.GetString());
+        Assert.AreEqual(allManifest.Extra?["nef"]?["optimization"]?.GetString(), neoIrOptOffManifest.Extra?["nef"]?["optimization"]?.GetString());
+        CollectionAssert.AreEqual(allNef.Script.AsMemory().ToArray(), neoIrOptOffNef.Script.AsMemory().ToArray());
+        Assert.IsFalse(Neo.Optimizer.DumpNef.EnumerateInstructions(neoIrOptOffNef.Script).Any(static i => i.instruction.OpCode == OpCode.SHL));
+
+        CompilationOptions onlyNeoIrOptOffOptions = TestHelper.CreateDefaultOptions();
+        onlyNeoIrOptOffOptions.Optimize = CompilationOptions.OptimizationType.NeoIr;
+        onlyNeoIrOptOffOptions.OptimizeIr = false;
+        CompilationContext onlyNeoIrOptOffContext = TestHelper.CompileSingleContract(source, onlyNeoIrOptOffOptions);
+        Assert.IsTrue(onlyNeoIrOptOffContext.Success, string.Join(Environment.NewLine, onlyNeoIrOptOffContext.Diagnostics));
+        Assert.IsNull(onlyNeoIrOptOffContext.LastIrOptimizationReport);
+        var (_, onlyNeoIrOptOffManifest, _) = onlyNeoIrOptOffContext.CreateResults();
+        Assert.IsNull(onlyNeoIrOptOffManifest.Extra?["nef"]);
     }
 
 }

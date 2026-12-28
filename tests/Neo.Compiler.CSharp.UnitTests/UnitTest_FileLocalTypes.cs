@@ -288,8 +288,18 @@ public class UnitTest_FileLocalTypes
                 .Select(m => m["name"]!.AsString())
                 .Where(name => name.EndsWith(",Compute", StringComparison.Ordinal))
                 .ToArray();
-            Assert.AreEqual(2, computeNames.Length, "Expected both file-local Helper.Compute methods in debug info.");
-            Assert.AreNotEqual(computeNames[0], computeNames[1], "File-local Helper.Compute debug names must not collide.");
+            if (!options.IsNeoIrOptimizationEnabled)
+            {
+                Assert.AreEqual(2, computeNames.Length, "Expected both file-local Helper.Compute methods in debug info.");
+                Assert.AreNotEqual(computeNames[0], computeNames[1], "File-local Helper.Compute debug names must not collide.");
+            }
+            var evalNames = unoptimizedMethods
+                .Select(m => m["name"]!.AsString())
+                .Where(name => name.EndsWith(",Eval", StringComparison.Ordinal))
+                .ToArray();
+            Assert.IsGreaterThanOrEqualTo(2, evalNames.Length, "Expected both file-local Eval methods in debug info.");
+            Assert.AreEqual(evalNames.Length, evalNames.Distinct(StringComparer.Ordinal).Count(),
+                "File-local Eval debug names must not collide.");
             Assert.IsNotNull(NeoDebugInfo.FromDebugInfoJson(unoptimizedDebugInfo));
 
             var (nef, manifest, debugInfo) = context.CreateResults();
