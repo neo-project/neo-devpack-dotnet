@@ -69,7 +69,7 @@ Add to your `.csproj` file:
   </PropertyGroup>
   
   <ItemGroup>
-    <PackageReference Include="Neo.SmartContract.Framework" Version="3.11.3" />
+    <PackageReference Include="Neo.SmartContract.Framework" Version="3.11.6" />
   </ItemGroup>
 </Project>
 ```
