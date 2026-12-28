@@ -57,8 +57,7 @@ internal partial class MethodConvert
                 }
                 else if (field.IsStatic)
                 {
-                    byte index = AddStaticField(field, model.Compilation);
-                    AccessSlot(OpCode.LDSFLD, index);
+                    LoadStaticField(field, model.Compilation);
                 }
                 else
                 {

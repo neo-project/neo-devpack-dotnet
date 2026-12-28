@@ -402,6 +402,34 @@ internal partial class MethodConvert
         return AccessSlot(OpCode.STLOC, index);
     }
 
+    private Instruction LoadStaticField(IFieldSymbol field, Compilation? compilation = null)
+    {
+        field = ResolveFieldSymbol(field, compilation);
+        byte index = _context.AddStaticField(field);
+        Instruction start = AccessSlot(OpCode.LDSFLD, index);
+        if (_context.IsBoxedStaticField(field))
+        {
+            Push(0);
+            AddInstruction(OpCode.PICKITEM);
+        }
+        return start;
+    }
+
+    private Instruction StoreStaticField(IFieldSymbol field, Compilation? compilation = null)
+    {
+        field = ResolveFieldSymbol(field, compilation);
+        byte index = _context.AddStaticField(field);
+        if (_context.IsBoxedStaticField(field))
+        {
+            Instruction start = AccessSlot(OpCode.LDSFLD, index);
+            Push(0);
+            AddInstruction(OpCode.ROT);
+            AddInstruction(OpCode.SETITEM);
+            return start;
+        }
+        return AccessSlot(OpCode.STSFLD, index);
+    }
+
     private Instruction AccessSlot(OpCode opcode, byte index)
     {
         return index >= 7

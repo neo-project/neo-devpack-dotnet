@@ -235,16 +235,15 @@ internal partial class MethodConvert
         JumpTarget endTarget = new();
         if (left.IsStatic)
         {
-            byte index = AddStaticField(left, model.Compilation);
-            AccessSlot(OpCode.LDSFLD, index);
+            LoadStaticField(left, model.Compilation);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            if (leaveResultOnStack) AccessSlot(OpCode.LDSFLD, index);
+            if (leaveResultOnStack) LoadStaticField(left, model.Compilation);
             Jump(OpCode.JMP_L, endTarget);
             assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertExpression(model, right);
             if (leaveResultOnStack) Dup();
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(left, model.Compilation);
         }
         else
         {
@@ -354,16 +353,15 @@ internal partial class MethodConvert
         JumpTarget endTarget = new();
         if (field.IsStatic)
         {
-            byte index = AddStaticField(field, model.Compilation);
-            AccessSlot(OpCode.LDSFLD, index);
+            LoadStaticField(field, model.Compilation);
             AddInstruction(OpCode.ISNULL);
             Jump(OpCode.JMPIF_L, assignmentTarget);
-            if (leaveResultOnStack) AccessSlot(OpCode.LDSFLD, index);
+            if (leaveResultOnStack) LoadStaticField(field, model.Compilation);
             Jump(OpCode.JMP_L, endTarget);
             assignmentTarget.Instruction = AddInstruction(OpCode.NOP);
             ConvertExpression(model, right);
             if (leaveResultOnStack) Dup();
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(field, model.Compilation);
         }
         else
         {

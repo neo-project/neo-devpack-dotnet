@@ -43,7 +43,8 @@ internal partial class MethodConvert
         var mc = ConvertLambdaMethod(model, expression, symbol);
         ValidateCapturedLambda(model, expression);
         ConvertLocalToStaticFields(mc);
-        InvokeMethod(mc, model.GetTypeInfo(expression).ConvertedType);
+        ITypeSymbol? delegateType = model.GetTypeInfo(expression).ConvertedType;
+        InvokeMethod(mc, delegateType is null ? null : ResolveTypeParameters(model, delegateType));
     }
 
     /// <summary>
@@ -68,7 +69,8 @@ internal partial class MethodConvert
         var mc = ConvertLambdaMethod(model, expression, symbol);
         ValidateCapturedLambda(model, expression);
         ConvertLocalToStaticFields(mc);
-        InvokeMethod(mc, model.GetTypeInfo(expression).ConvertedType);
+        ITypeSymbol? delegateType = model.GetTypeInfo(expression).ConvertedType;
+        InvokeMethod(mc, delegateType is null ? null : ResolveTypeParameters(model, delegateType));
     }
 
     private MethodConvert ConvertLambdaMethod(SemanticModel model, LambdaExpressionSyntax expression, IMethodSymbol symbol)

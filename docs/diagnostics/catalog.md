@@ -79,14 +79,12 @@ This catalog is the stable landing page for analyzer and compiler diagnostics. E
 | <a id="nc4047"></a>[NC4047](#nc4047) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4048"></a>[NC4048](#nc4048) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4050"></a>[NC4050](#nc4050) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
-| <a id="nc4053"></a>[NC4053](#nc4053) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4055"></a>[NC4055](#nc4055) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4056"></a>[NC4056](#nc4056) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4057"></a>[NC4057](#nc4057) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4058"></a>[NC4058](#nc4058) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4059"></a>[NC4059](#nc4059) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4060"></a>[NC4060](#nc4060) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
-| <a id="nc4061"></a>[NC4061](#nc4061) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4063"></a>[NC4063](#nc4063) | See the diagnostic message and the contract compatibility profile for the supported replacement. |
 | <a id="nc4065"></a>[NC4065](#nc4065) | String accumulation inside a loop (`+=`, `s = s + x`, interpolation, `string.Concat`/`Format`, or `StringBuilder` appends) extends the accumulated value on every iteration. Bound the accumulated length and iteration count, or move the accumulation outside the loop. |
 | <a id="nc5001"></a>[NC5001](#nc5001) | An unexpected compiler error occurred; see the diagnostic message for the failing operation and the underlying exception. |

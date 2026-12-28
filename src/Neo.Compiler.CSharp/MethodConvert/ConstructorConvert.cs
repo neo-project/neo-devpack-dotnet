@@ -256,6 +256,7 @@ internal partial class MethodConvert
 
     private const int MaxFixpointPasses = 64;
     private const int MaxSpecializationsPerMethod = 64;
+    private const int MaxSpecializationDepth = 6;
 
     private sealed class DelegateEnv
     {
@@ -407,6 +408,8 @@ internal partial class MethodConvert
         Dictionary<IMethodSymbol, DelegateValueSet> delegateReturns = new(SymbolEqualityComparer.Default);
         Dictionary<(IMethodSymbol Method, string ConstKey), (DelegateValueSet? ReturnValue, HashSet<(IMethodSymbol Method, int Ordinal)> InvokedParams)> specializedMethodCache = new();
         Dictionary<IMethodSymbol, int> specializationCounts = new(SymbolEqualityComparer.Default);
+        HashSet<IMethodSymbol> activeSpecializedMethods = new(SymbolEqualityComparer.Default);
+        int activeSpecializationDepth = 0;
         HashSet<IMethodSymbol> exportedMethodSymbols = new(_context.ExportedMethods.Select(e => e.Symbol), SymbolEqualityComparer.Default);
         Dictionary<ISymbol, ImmutableDictionary<ISymbol, int>> expansionChains = new(SymbolEqualityComparer.Default);
         HashSet<ISymbol> exceededExpansionSymbols = new(SymbolEqualityComparer.Default);
@@ -414,7 +417,8 @@ internal partial class MethodConvert
         DelegateScanState vtableDelegates = new();
         DelegateScanState reachableDelegates = new();
         Dictionary<ITypeSymbol, int> initializedVTables = new(SymbolEqualityComparer.Default);
-        int staticFieldInitializationStart = _instructions.Count;
+        int initialStart = _instructions.Count;
+        int staticFieldInitializationStart = initialStart;
         bool initializedAny;
 
         // Converting initializers and vtable methods can discover more static slots.
@@ -521,6 +525,20 @@ internal partial class MethodConvert
         }
         while (initializedAny);
 
+        // Create 1-element boxes for boxed static fields before any default or explicit
+        // field initializers run, so initializers and helpers can safely access box[0].
+        int boxedDefaultsStart = _instructions.Count;
+        foreach (IFieldSymbol field in _context.StaticFieldSymbols.Where(_context.IsBoxedStaticField).ToArray())
+        {
+            defaultInitializedFields.Add(field);
+            PushDefault(field.Type);
+            Push(1);
+            AddInstruction(OpCode.PACK);
+            AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
+        }
+        List<Instruction> boxedInitializers = _instructions[boxedDefaultsStart..];
+        _instructions.RemoveRange(boxedDefaultsStart, boxedInitializers.Count);
+
         // INITSSLOT fills every slot with Null. Fields reached by an initializer
         // need their C# defaults before that initializer can read them.
         int defaultsStart = _instructions.Count;
@@ -535,11 +553,18 @@ internal partial class MethodConvert
             PushDefault(field.Type);
             AccessSlot(OpCode.STSFLD, _context.AddStaticField(field));
         }
+        defaultInitializers.InsertRange(0, boxedInitializers);
         defaultInitializers.AddRange(_instructions[defaultsStart..]);
         _instructions.RemoveRange(defaultsStart, _instructions.Count - defaultsStart);
         // C# initializes all fields to their defaults before running explicit initializers.
         // A later field without an initializer must not overwrite an earlier assignment.
-        _instructions.InsertRange(0, defaultInitializers);
+        _instructions.InsertRange(initialStart, defaultInitializers);
+        if (initialStart > 0 && _instructions.Count > initialStart)
+        {
+            var staticInitialization = _instructions[initialStart..];
+            _instructions.RemoveRange(initialStart, staticInitialization.Count);
+            _instructions.InsertRange(0, staticInitialization);
+        }
 
         ImmutableDictionary<ISymbol, int> GetExpansionChain(ISymbol? symbol)
             => symbol is not null && expansionChains.TryGetValue(symbol, out ImmutableDictionary<ISymbol, int>? chain)
@@ -651,13 +676,13 @@ internal partial class MethodConvert
                     _context.RecordGenericExpansionChain(@class, classChain);
                     ProcessFieldInitializer(model, field, null, () =>
                     {
-                        byte index = _context.AddStaticField(field);
-                        AccessSlot(OpCode.STSFLD, index);
+                        StoreStaticField(field);
                     }, () => defaultOnly = true);
                     if (defaultOnly)
                     {
                         defaultInitializedFields.Add(field);
-                        defaultInitializers.AddRange(_instructions[start..]);
+                        if (!_context.IsBoxedStaticField(field))
+                            defaultInitializers.AddRange(_instructions[start..]);
                         _instructions.RemoveRange(start, _instructions.Count - start);
                     }
                 }
@@ -1605,7 +1630,8 @@ internal partial class MethodConvert
                             {
                                 var branchEnv = env.Clone();
                                 foreach (ArgumentSyntax arg in condInv.ArgumentList.Arguments)
-                                    WalkNode(arg, branchEnv, valueConsumed: false);
+                                    if (!TryWalkRefOrOutArgument(arg, branchEnv))
+                                        WalkNode(arg, branchEnv, valueConsumed: false);
                                 env.MergeFrom(branchEnv);
 
                                 if (semanticModel.GetSymbolInfo(UnwrapDelegateReceiver(condAccess.Expression)).Symbol is not IEventSymbol &&
@@ -1635,7 +1661,8 @@ internal partial class MethodConvert
                                     : invocation.Expression;
                                 DelegateValueSet? receiverVal = WalkNode(receiverExpr, env, valueConsumed: true);
                                 foreach (ArgumentSyntax arg in invocation.ArgumentList.Arguments)
-                                    WalkNode(arg, env, valueConsumed: false);
+                                    if (!TryWalkRefOrOutArgument(arg, env))
+                                        WalkNode(arg, env, valueConsumed: false);
                                 if (semanticModel.GetSymbolInfo(UnwrapDelegateReceiver(receiverExpr)).Symbol is not IEventSymbol &&
                                     SubstituteType(invokeMethod.ContainingType, typeMap, compilation) is INamedTypeSymbol delegateType)
                                 {
@@ -1659,6 +1686,8 @@ internal partial class MethodConvert
                                 if (IsTrackableSourceMethod(substitutedMethod) &&
                                     (!allowVirtual || !IsVirtualOrInterfaceDispatch(substitutedMethod)) &&
                                     !exceededExpansionSymbols.Contains(substitutedMethod) &&
+                                    !activeSpecializedMethods.Contains(substitutedMethod) &&
+                                    activeSpecializationDepth < MaxSpecializationDepth &&
                                     TryBuildConstantArgBinding(substitutedMethod, invocation.ArgumentList, semanticModel, constantParamValues, out var constBinding, out string constKey) &&
                                     specializationCounts.GetValueOrDefault(substitutedMethod) < MaxSpecializationsPerMethod)
                                 {
@@ -1671,20 +1700,30 @@ internal partial class MethodConvert
                                         DelegateScanState freshSpecState = new();
                                         IReadOnlyDictionary<ITypeParameterSymbol, ITypeSymbol>? specTypeMap = BuildTypeParameterMap(substitutedMethod.ContainingType, substitutedMethod);
                                         DelegateValueSet? specRet = null;
-                                        foreach (SyntaxReference syntaxRef in substitutedMethod.DeclaringSyntaxReferences)
+                                        activeSpecializedMethods.Add(substitutedMethod);
+                                        activeSpecializationDepth++;
+                                        try
                                         {
-                                            SyntaxNode decl = syntaxRef.GetSyntax();
-                                            specRet = ScanSpecializedMethodReturn(
-                                                decl,
-                                                substitutedMethod,
-                                                visitedMembers,
-                                                virtualMethods,
-                                                scannedOverrides,
-                                                freshSpecState,
-                                                recordReadFields,
-                                                registerVTables,
-                                                specTypeMap,
-                                                constBinding);
+                                            foreach (SyntaxReference syntaxRef in substitutedMethod.DeclaringSyntaxReferences)
+                                            {
+                                                SyntaxNode decl = syntaxRef.GetSyntax();
+                                                specRet = ScanSpecializedMethodReturn(
+                                                    decl,
+                                                    substitutedMethod,
+                                                    visitedMembers,
+                                                    virtualMethods,
+                                                    scannedOverrides,
+                                                    freshSpecState,
+                                                    recordReadFields,
+                                                    registerVTables,
+                                                    specTypeMap,
+                                                    constBinding);
+                                            }
+                                        }
+                                        finally
+                                        {
+                                            activeSpecializationDepth--;
+                                            activeSpecializedMethods.Remove(substitutedMethod);
                                         }
                                         cachedSpec = (specRet, freshSpecState.InvokedParameters);
                                         specializedMethodCache[cacheKey] = cachedSpec;
@@ -2677,54 +2716,74 @@ internal partial class MethodConvert
                 env.ReplaceWith(exitEnv);
             }
 
+            bool TryWalkRefOrOutArgument(ArgumentSyntax arg, DelegateEnv env)
+            {
+                bool isOut = arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword);
+                bool isRef = arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword);
+                if (!isOut && !isRef)
+                    return false;
+
+                if (isOut &&
+                    arg.Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax desig } &&
+                    semanticModel.GetDeclaredSymbol(desig) is ILocalSymbol outLocal)
+                {
+                    env.NullStates[outLocal] = NullState.Unknown;
+                    if (IsTrackedDelegateSymbol(outLocal))
+                        AssignTrackedSymbol(outLocal, CreateUnknownValueForSymbol(outLocal), isStrong: true, env);
+                    return true;
+                }
+
+                ExpressionSyntax target = UnwrapDelegateReceiver(arg.Expression);
+                bool isIdentifier = target is IdentifierNameSyntax && !IsQualifiedNameChild(target);
+                ISymbol? targetSym = !IsQualifiedNameChild(target) && target is IdentifierNameSyntax or MemberAccessExpressionSyntax
+                    ? semanticModel.GetSymbolInfo(target).Symbol
+                    : null;
+                bool isStaticFieldMember = target is MemberAccessExpressionSyntax &&
+                    targetSym is IFieldSymbol { IsStatic: true, IsConst: false };
+
+                if ((isIdentifier || isStaticFieldMember) && targetSym is not null)
+                {
+                    if (targetSym is IFieldSymbol { IsStatic: true, IsConst: false } rawStaticField)
+                    {
+                        IFieldSymbol substitutedField = SubstituteField(rawStaticField, typeMap, compilation);
+                        if (isRef && recordReadFields && !ContainsTypeParameters(substitutedField.ContainingType))
+                            fieldsReadDuringInitialization.Add(substitutedField);
+                        InitializeClass(substitutedField.ContainingType);
+                    }
+
+                    env.NullStates[targetSym] = NullState.Unknown;
+                    if (isRef && env.Arrays.TryGetValue(targetSym, out var refArr))
+                        EscapeArrayState(refArr, env);
+                    env.Arrays.Remove(targetSym);
+
+                    if (IsTrackedDelegateSymbol(targetSym))
+                    {
+                        ISymbol storage = TryGetTrackedStaticDelegateStorage(targetSym) ?? targetSym;
+                        env.NullStates[storage] = NullState.Unknown;
+                        if (isRef)
+                        {
+                            if (env.Values.TryGetValue(storage, out var cur))
+                                EscapeDelegateValueLocal(cur, env);
+                            else if (IsStaticDelegateStorage(storage))
+                                EscapeDelegateValueLocal(CreateFieldValue(storage), env);
+                        }
+                        AssignTrackedSymbol(storage, CreateUnknownValueForSymbol(storage), isStrong: isOut, env);
+                    }
+                    return true;
+                }
+
+                WalkNode(arg.Expression, env, valueConsumed: false);
+                return true;
+            }
+
             DelegateValueSet?[]? WalkCallArguments(ArgumentListSyntax argumentList, IMethodSymbol substitutedCallee, DelegateEnv env, bool recordGlobalParamIncoming = true)
             {
                 DelegateValueSet?[]? arguments = null;
                 bool trackable = IsTrackableSourceMethod(substitutedCallee);
                 foreach (ArgumentSyntax arg in argumentList.Arguments)
                 {
-                    if (arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
-                    {
-                        if (arg.Expression is DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax desig } &&
-                            semanticModel.GetDeclaredSymbol(desig) is ILocalSymbol outLocal)
-                        {
-                            env.NullStates[outLocal] = NullState.Unknown;
-                            if (IsTrackedDelegateSymbol(outLocal))
-                                AssignTrackedSymbol(outLocal, CreateUnknownValueForSymbol(outLocal), isStrong: true, env);
-                            continue;
-                        }
-                        ExpressionSyntax outTarget = UnwrapDelegateReceiver(arg.Expression);
-                        if (outTarget is IdentifierNameSyntax && !IsQualifiedNameChild(outTarget) &&
-                            semanticModel.GetSymbolInfo(outTarget).Symbol is ISymbol outSym)
-                        {
-                            env.NullStates[outSym] = NullState.Unknown;
-                            if (IsTrackedDelegateSymbol(outSym))
-                                AssignTrackedSymbol(TryGetTrackedStaticDelegateStorage(outSym) ?? outSym, CreateUnknownValueForSymbol(outSym), isStrong: true, env);
-                            continue;
-                        }
-                        WalkNode(arg.Expression, env, valueConsumed: false);
+                    if (TryWalkRefOrOutArgument(arg, env))
                         continue;
-                    }
-
-                    if (arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword))
-                    {
-                        ExpressionSyntax refTarget = UnwrapDelegateReceiver(arg.Expression);
-                        if (refTarget is IdentifierNameSyntax && !IsQualifiedNameChild(refTarget) &&
-                            semanticModel.GetSymbolInfo(refTarget).Symbol is ISymbol refSym)
-                        {
-                            env.NullStates[refSym] = NullState.Unknown;
-                            if (IsTrackedDelegateSymbol(refSym))
-                            {
-                                ISymbol refStorage = TryGetTrackedStaticDelegateStorage(refSym) ?? refSym;
-                                if (env.Values.TryGetValue(refStorage, out var cur))
-                                    EscapeDelegateValueLocal(cur, env);
-                                AssignTrackedSymbol(refStorage, CreateUnknownValueForSymbol(refStorage), isStrong: false, env);
-                            }
-                            continue;
-                        }
-                        WalkNode(arg.Expression, env, valueConsumed: false);
-                        continue;
-                    }
 
                     if (trackable && TryGetTrackableDelegateParameterOrdinal(arg, substitutedCallee, out int paramOrdinal))
                     {

@@ -165,11 +165,10 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            byte index = AddStaticField(symbol, model.Compilation);
-            AccessSlot(OpCode.LDSFLD, index);
+            LoadStaticField(symbol, model.Compilation);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(symbol, model.Compilation);
         }
         else
         {
@@ -243,11 +242,10 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            byte index = AddStaticField(symbol, model.Compilation);
-            AccessSlot(OpCode.LDSFLD, index);
+            LoadStaticField(symbol, model.Compilation);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(symbol, model.Compilation);
         }
         else
         {

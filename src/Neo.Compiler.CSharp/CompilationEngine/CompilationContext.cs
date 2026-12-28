@@ -97,6 +97,7 @@ namespace Neo.Compiler
         private readonly System.Collections.Generic.List<MethodToken> _methodTokens = new();
         private MethodToken[]? _classicDynamicCallTokens;
         private readonly Dictionary<IFieldSymbol, byte> _staticFields = new(SymbolEqualityComparer.Default);
+        private readonly HashSet<IFieldSymbol> _boxedStaticFields = new(SymbolEqualityComparer.Default);
         private readonly HashSet<byte> _staticFieldSlots = new();
         private readonly HashSet<byte> _lambdaCapturedStaticSlots = new();
         private readonly System.Collections.Generic.List<byte> _anonymousStaticFields = new();
@@ -590,16 +591,23 @@ namespace Neo.Compiler
             HashSet<INamedTypeSymbol> processed = new(SymbolEqualityComparer.Default);
             foreach (SyntaxTree tree in _engine.Compilation!.SyntaxTrees)
             {
-                SemanticModel model = _engine.Compilation!.GetSemanticModel(tree);
                 _diagnostics.AddRange(_engine.GetSemanticDiagnostics(tree));
-                if (!Success) continue;
-                try
+            }
+            if (Success)
+            {
+                CollectBoxedStaticFields();
+                foreach (SyntaxTree tree in _engine.Compilation!.SyntaxTrees)
                 {
-                    ProcessCompilationUnit(processed, model, tree.GetCompilationUnitRoot());
-                }
-                catch (CompilationException ex)
-                {
-                    _diagnostics.Add(ex.Diagnostic);
+                    SemanticModel model = _engine.Compilation!.GetSemanticModel(tree);
+                    if (!Success) continue;
+                    try
+                    {
+                        ProcessCompilationUnit(processed, model, tree.GetCompilationUnitRoot());
+                    }
+                    catch (CompilationException ex)
+                    {
+                        _diagnostics.Add(ex.Diagnostic);
+                    }
                 }
             }
             if (Success)
@@ -808,14 +816,14 @@ namespace Neo.Compiler
             foreach (MethodConvert method in _methodsConverted)
             {
                 builder.Append("// ");
-                builder.AppendLine(method.Symbol.ToString());
+                builder.AppendLine(FormatDebugMethodId(method.Symbol));
                 builder.AppendLine();
                 WriteMethod(builder, method);
             }
             foreach (MethodConvert method in _contextualLambdas)
             {
                 builder.Append("// ");
-                builder.AppendLine($"{method.Symbol} in {method.TypeOfContext}");
+                builder.AppendLine(FormatDebugMethodId(method.Symbol, method.TypeOfContext));
                 builder.AppendLine();
                 WriteMethod(builder, method);
             }
@@ -830,7 +838,7 @@ namespace Neo.Compiler
             foreach (MethodConvert method in _methodsForward)
             {
                 builder.Append("// ");
-                builder.Append(method.Symbol.ToString());
+                builder.Append(FormatDebugMethodId(method.Symbol));
                 builder.AppendLine(" (Forward)");
                 builder.AppendLine();
                 WriteMethod(builder, method);
@@ -947,8 +955,8 @@ namespace Neo.Compiler
 
                 var jsonMethod = new JObject
                 {
-                    ["id"] = m.TypeOfContext is null ? m.Symbol.ToString() : $"{m.Symbol} in {m.TypeOfContext}",
-                    ["name"] = $"{m.Symbol.ContainingType},{m.Symbol.Name}",
+                    ["id"] = FormatDebugMethodId(m.Symbol, m.TypeOfContext),
+                    ["name"] = $"{FormatDebugTypeName(m.Symbol.ContainingType)},{m.Symbol.Name}",
                     ["range"] = $"{m.Instructions[0].Offset}-{m.Instructions[^1].Offset}",
                     ["params"] = (m.Symbol.IsStatic || m.Symbol.MethodKind == MethodKind.LocalFunction ? Array.Empty<string>() : ["this,Any"])
                         .Concat(m.Symbol.Parameters.Select(p => $"{p.Name},{p.Type.GetContractParameterType()}"))
@@ -1021,6 +1029,76 @@ namespace Neo.Compiler
             }
 
             return ret;
+        }
+
+        private static bool ContainsFileLocalType(ITypeSymbol? type) => type switch
+        {
+            INamedTypeSymbol named => named.IsFileLocal
+                || ContainsFileLocalType(named.ContainingType)
+                || named.TypeArguments.Any(ContainsFileLocalType),
+            IArrayTypeSymbol array => ContainsFileLocalType(array.ElementType),
+            _ => false
+        };
+
+        private static string FormatDebugTypeName(ITypeSymbol type) => type switch
+        {
+            INamedTypeSymbol named when ContainsFileLocalType(named) => FormatDebugNamedTypeName(named),
+            IArrayTypeSymbol array when ContainsFileLocalType(array.ElementType) => $"{FormatDebugTypeName(array.ElementType)}[{new string(',', array.Rank - 1)}]",
+            _ => type.ToString()!
+        };
+
+        private static string FormatDebugNamedTypeName(INamedTypeSymbol type)
+        {
+            string prefix = type.ContainingType is not null
+                ? $"{FormatDebugNamedTypeName(type.ContainingType)}."
+                : type.ContainingNamespace.IsGlobalNamespace
+                    ? string.Empty
+                    : $"{type.ContainingNamespace}.";
+
+            string name = type.IsFileLocal
+                ? type.MetadataName.Split('`')[0]
+                : type.Name;
+
+            if (type.TypeArguments.Length > 0)
+                name = $"{name}<{string.Join(", ", type.TypeArguments.Select(FormatDebugTypeName))}>";
+
+            return prefix + name;
+        }
+
+        private static readonly Dictionary<RefKind, string> DebugRefKindPrefixes = new()
+        {
+            [RefKind.Ref] = "ref ",
+            [RefKind.Out] = "out ",
+            [RefKind.In] = "in ",
+            [RefKind.RefReadOnlyParameter] = "ref readonly ",
+        };
+
+        private static string FormatDebugParameter(IParameterSymbol parameter)
+            => DebugRefKindPrefixes.GetValueOrDefault(parameter.RefKind, string.Empty) + FormatDebugTypeName(parameter.Type);
+
+        private static string FormatDebugMethodId(IMethodSymbol symbol, ISymbol? typeOfContext = null)
+        {
+            string methodId;
+            if (ContainsFileLocalType(symbol.ContainingType)
+                || symbol.TypeArguments.Any(ContainsFileLocalType)
+                || symbol.Parameters.Any(p => ContainsFileLocalType(p.Type)))
+            {
+                string typeArgs = symbol.TypeArguments.Length > 0
+                    ? $"<{string.Join(", ", symbol.TypeArguments.Select(FormatDebugTypeName))}>"
+                    : string.Empty;
+                string parameters = string.Join(", ", symbol.Parameters.Select(FormatDebugParameter));
+                methodId = $"{FormatDebugTypeName(symbol.ContainingType)}.{symbol.Name}{typeArgs}({parameters})";
+                if (symbol.MethodKind == MethodKind.Conversion)
+                    methodId += $" -> {FormatDebugTypeName(symbol.ReturnType)}";
+            }
+            else
+            {
+                methodId = symbol.ToString()!;
+            }
+
+            return typeOfContext is IMethodSymbol contextMethod
+                ? $"{methodId} in {FormatDebugMethodId(contextMethod)}"
+                : methodId;
         }
 
         private void ProcessCompilationUnit(HashSet<INamedTypeSymbol> processed, SemanticModel model, CompilationUnitSyntax syntax)
@@ -1815,6 +1893,183 @@ namespace Neo.Compiler
             });
             _permissions.Add(hash.ToString(), method);
             return (ushort)(_methodTokens.Count - 1);
+        }
+
+        internal bool IsBoxedStaticField(IFieldSymbol symbol) =>
+            _boxedStaticFields.Contains(symbol) || _boxedStaticFields.Contains(symbol.OriginalDefinition);
+
+        private void CollectBoxedStaticFields()
+        {
+            Dictionary<ISymbol, HashSet<ISymbol>> byRefSources = new(SymbolEqualityComparer.Default);
+            Queue<ISymbol> pending = new();
+            HashSet<ISymbol> visited = new(SymbolEqualityComparer.Default);
+
+            void Enqueue(ISymbol? symbol)
+            {
+                if (symbol is null) return;
+                ISymbol key = CanonicalizeCapturedSymbol(symbol);
+                if (visited.Add(key))
+                    pending.Enqueue(key);
+            }
+
+            void AddSource(ISymbol? target, ISymbol? source)
+            {
+                if (target is null || source is null) return;
+                ISymbol targetKey = CanonicalizeCapturedSymbol(target);
+                ISymbol sourceKey = CanonicalizeCapturedSymbol(source);
+                if (!byRefSources.TryGetValue(targetKey, out var sources))
+                {
+                    sources = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+                    byRefSources[targetKey] = sources;
+                }
+                sources.Add(sourceKey);
+            }
+
+            foreach (SyntaxTree tree in _engine.Compilation!.SyntaxTrees)
+            {
+                SemanticModel model = _engine.Compilation.GetSemanticModel(tree);
+                SyntaxNode root = tree.GetRoot();
+                foreach (SyntaxNode node in root.DescendantNodes())
+                {
+                    switch (node)
+                    {
+                        case InvocationExpressionSyntax invocation:
+                            ScanInvocationByRefArguments(model, invocation, Enqueue, AddSource);
+                            break;
+                        case BaseObjectCreationExpressionSyntax { ArgumentList: not null } objectCreation:
+                            ScanByRefArguments(model, model.GetSymbolInfo(objectCreation).Symbol as IMethodSymbol, isDelegate: false, objectCreation.ArgumentList, Enqueue, AddSource);
+                            break;
+                        case ConstructorInitializerSyntax constructorInitializer:
+                            ScanByRefArguments(model, model.GetSymbolInfo(constructorInitializer).Symbol as IMethodSymbol, isDelegate: false, constructorInitializer.ArgumentList, Enqueue, AddSource);
+                            break;
+                        case VariableDeclaratorSyntax { Initializer.Value: RefExpressionSyntax refInit } declarator:
+                            AddSource(model.GetDeclaredSymbol(declarator), ResolveRefTargetSymbol(model, refInit));
+                            break;
+                        case AssignmentExpressionSyntax { Right: RefExpressionSyntax refAssign } assignment:
+                            AddSource(model.GetSymbolInfo(assignment.Left).Symbol, ResolveRefTargetSymbol(model, refAssign));
+                            break;
+                    }
+                }
+            }
+
+            while (pending.Count > 0)
+            {
+                ISymbol current = pending.Dequeue();
+                if (current is IFieldSymbol { IsStatic: true, IsConst: false } field)
+                {
+                    _boxedStaticFields.Add(field);
+                    _boxedStaticFields.Add(field.OriginalDefinition);
+                    continue;
+                }
+
+                if (byRefSources.TryGetValue(current, out var sources))
+                {
+                    foreach (ISymbol source in sources)
+                        Enqueue(source);
+                }
+                if (!SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, current) &&
+                    byRefSources.TryGetValue(current.OriginalDefinition, out var originalSources))
+                {
+                    foreach (ISymbol source in originalSources)
+                        Enqueue(source);
+                }
+            }
+        }
+
+        private static ISymbol? ResolveRefTargetSymbol(SemanticModel model, ExpressionSyntax expression)
+        {
+            while (true)
+            {
+                switch (expression)
+                {
+                    case RefExpressionSyntax refExpr:
+                        expression = refExpr.Expression;
+                        break;
+                    case ParenthesizedExpressionSyntax paren:
+                        expression = paren.Expression;
+                        break;
+                    case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                        expression = postfix.Operand;
+                        break;
+                    case MemberAccessExpressionSyntax memberAccess:
+                        ISymbol? memberSymbol = model.GetSymbolInfo(memberAccess).Symbol;
+                        if (memberSymbol is IFieldSymbol { IsStatic: false, ContainingType.IsValueType: true })
+                        {
+                            expression = memberAccess.Expression;
+                            break;
+                        }
+                        return memberSymbol;
+                    default:
+                        return model.GetSymbolInfo(expression).Symbol;
+                }
+            }
+        }
+
+        private static void ScanInvocationByRefArguments(
+            SemanticModel model,
+            InvocationExpressionSyntax invocation,
+            Action<ISymbol?> enqueue,
+            Action<ISymbol?, ISymbol?> addSource)
+        {
+            bool isDelegate = (model.GetSymbolInfo(invocation).Symbol is IMethodSymbol invSym &&
+                invSym.ContainingType.TypeKind == TypeKind.Delegate &&
+                invSym.Name == "Invoke")
+                || model.GetTypeInfo(invocation.Expression).Type?.TypeKind == TypeKind.Delegate;
+
+            IMethodSymbol? targetMethod = isDelegate
+                ? null
+                : model.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
+
+            ScanByRefArguments(model, targetMethod, isDelegate, invocation.ArgumentList, enqueue, addSource);
+        }
+
+        private static void ScanByRefArguments(
+            SemanticModel model,
+            IMethodSymbol? targetMethod,
+            bool isDelegate,
+            ArgumentListSyntax argumentList,
+            Action<ISymbol?> enqueue,
+            Action<ISymbol?, ISymbol?> addSource)
+        {
+            int positionalIndex = 0;
+            foreach (ArgumentSyntax argument in argumentList.Arguments)
+            {
+                IParameterSymbol? parameter = null;
+                if (targetMethod is not null)
+                {
+                    if (argument.NameColon is null)
+                    {
+                        parameter = targetMethod.Parameters.ElementAtOrDefault(positionalIndex++);
+                    }
+                    else
+                    {
+                        parameter = targetMethod.Parameters.FirstOrDefault(p => p.Name == argument.NameColon.Name.Identifier.ValueText);
+                        if (parameter is not null)
+                            positionalIndex = Math.Max(positionalIndex, parameter.Ordinal + 1);
+                    }
+                    if (parameter is not null && targetMethod.ReducedFrom is { } reducedFrom)
+                        parameter = reducedFrom.Parameters[parameter.Ordinal + 1];
+                }
+
+                if (!argument.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) &&
+                    !argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword))
+                    continue;
+
+                ISymbol? argSymbol = ResolveRefTargetSymbol(model, argument.Expression);
+                if (argSymbol is not (IFieldSymbol { IsStatic: true, IsConst: false } or IParameterSymbol or ILocalSymbol))
+                    continue;
+
+                if (isDelegate || targetMethod?.IsVirtualMethod() == true)
+                {
+                    enqueue(argSymbol);
+                }
+                else if (parameter is not null)
+                {
+                    addSource(parameter, argSymbol);
+                    if (!SymbolEqualityComparer.Default.Equals(parameter.OriginalDefinition, parameter))
+                        addSource(parameter.OriginalDefinition, argSymbol);
+                }
+            }
         }
 
         internal byte AddStaticField(IFieldSymbol symbol)

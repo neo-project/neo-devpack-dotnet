@@ -90,6 +90,43 @@ public class UnitTest_GlobalUsing
         }
     }
 
+    [TestMethod]
+    [DataRow("global using Amount = System.Numerics.BigInteger;", "CS1537")]
+    [DataRow("global using System.Missing;", "CS0234")]
+    [DataRow("global using static System.Missing;", "CS0234")]
+    [DataRow("global using Other = System.Missing;", "CS0234")]
+    public void GlobalUsing_InvalidDirectiveInAnotherFile_ReportsErrorOnce(string directive, string diagnosticId)
+    {
+        var tempDir = Directory.CreateTempSubdirectory();
+        try
+        {
+            var globalUsingsPath = Path.Combine(tempDir.FullName, "GlobalUsings.cs");
+            var contractPath = Path.Combine(tempDir.FullName, "Contract.cs");
+            File.WriteAllText(globalUsingsPath, $"""
+                global using Neo.SmartContract.Framework;
+                global using Amount = System.Int32;
+                {directive}
+                """);
+            File.WriteAllText(contractPath, """
+                public class Contract : SmartContract
+                {
+                    public static Amount Compute(Amount value) => value;
+                }
+                """);
+
+            var engine = new CompilationEngine(TestHelper.CreateDefaultOptions());
+            var references = TestHelper.CompilerReferences.Value;
+            var context = engine.Compile([globalUsingsPath, contractPath], references.All, references.Framework).Single();
+            Assert.IsFalse(context.Success);
+            var error = context.Diagnostics.Single(d => d.Id == diagnosticId);
+            Assert.AreEqual(globalUsingsPath, error.Location.SourceTree!.FilePath);
+        }
+        finally
+        {
+            tempDir.Delete(recursive: true);
+        }
+    }
+
     public abstract class GlobalUsingContract(SmartContractInitialize initialize)
         : Neo.SmartContract.Testing.SmartContract(initialize)
     {

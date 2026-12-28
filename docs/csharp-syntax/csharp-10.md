@@ -100,9 +100,9 @@ public static bool IsValid(object value, [System.Runtime.CompilerServices.Caller
 
 ### extended_property_pattern - Extended property patterns
 
-Status: unsupported
+Status: supported
 Scope: class
-Notes: Nested property patterns using dot notation trigger compiler exceptions. Roslyn would lower nested property patterns into helper checks, but Neo currently rejects the generated syntax.
+Notes: Extended property patterns traverse nested property and field access chains with null-safe short-circuiting, reuse shared prefix evaluations within a property pattern, and delegate leaf checks to pattern matching. Note that NeoVM represents all integer widths as a single `Integer` stack item type, so matching an `object`-typed property or field against an integer constant (for example, `{ Inner.V: 42 }` when `Inner.V` holds `42L`) compares by integer value rather than CLR integer width.
 ```csharp
 public class Inner { public int Value { get; set; } = 5; }
 public class Holder { public Inner Inner { get; set; } = new Inner(); }

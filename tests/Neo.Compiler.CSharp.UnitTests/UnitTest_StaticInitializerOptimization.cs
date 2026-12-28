@@ -4652,6 +4652,320 @@ public class UnitTest_StaticInitializerOptimization
         Assert.AreEqual(new BigInteger(42), contract.Get(), $"{optimization}");
     }
 
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void TestBoxedStaticFieldInit(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public delegate void RefAction(ref int value);
+
+            public class Worker
+            {
+                public virtual void Bump(ref int value) => value += 10;
+            }
+
+            public static class BoxHelper
+            {
+                public static int CctorBoxed = Init();
+                public static int DefaultBoxed;
+                private static int Init()
+                {
+                    Storage.Put(Storage.CurrentContext, "helper", 1);
+                    return 5;
+                }
+            }
+
+            public static class GenericBox<T>
+            {
+                public static int Value = Init();
+                private static int Init()
+                {
+                    BigInteger count = (BigInteger)Storage.Get(Storage.CurrentContext, "gen");
+                    Storage.Put(Storage.CurrentContext, "gen", count + 1);
+                    return typeof(T) == typeof(int) ? 7 : 11;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static int _explicit = InitExplicit();
+                private static int _defaultOnly;
+
+                static Contract()
+                {
+                    RefAction inc = (ref int x) => x += 2;
+                    inc(ref BoxHelper.CctorBoxed);
+                    inc(ref BoxHelper.DefaultBoxed);
+                }
+
+                private static int InitExplicit()
+                {
+                    Storage.Put(Storage.CurrentContext, "explicit", 1);
+                    return 3;
+                }
+
+                private static void AddViaDelegate(ref int target)
+                {
+                    RefAction inc = (ref int x) => x += 4;
+                    inc(ref target);
+                }
+
+                public static int Get()
+                {
+                    RefAction inc = (ref int x) => x += 1;
+                    inc(ref _explicit);
+                    inc(ref _defaultOnly);
+                    Worker w = new();
+                    w.Bump(ref _explicit);
+                    bool ok = int.TryParse("2", out _defaultOnly);
+                    AddViaDelegate(ref GenericBox<int>.Value);
+                    AddViaDelegate(ref GenericBox<string>.Value);
+                    int helperFlag = (int)(BigInteger)Storage.Get(Storage.CurrentContext, "helper");
+                    int explicitFlag = (int)(BigInteger)Storage.Get(Storage.CurrentContext, "explicit");
+                    int genCount = (int)(BigInteger)Storage.Get(Storage.CurrentContext, "gen");
+                    // _explicit: 3 + 1 + 10 = 14
+                    // _defaultOnly: (0 + 1) -> TryParse "2" = 2
+                    // BoxHelper.CctorBoxed: 5 + 2 = 7
+                    // BoxHelper.DefaultBoxed: 0 + 2 = 2
+                    // GenericBox<int>.Value: 7 + 4 = 11
+                    // GenericBox<string>.Value: 11 + 4 = 15
+                    return (ok ? 1 : 0) * 1000000
+                        + helperFlag * 100000
+                        + explicitFlag * 10000
+                        + genCount * 1000
+                        + _explicit + _defaultOnly + BoxHelper.CctorBoxed + BoxHelper.DefaultBoxed
+                        + GenericBox<int>.Value + GenericBox<string>.Value;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(1112051), contract.Get(), $"{optimization}");
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "TakeRef(ref Value); return Value;")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "TakeRef(ref Value); return Value;")]
+    [DataRow(CompilationOptions.OptimizationType.All, "TakeRef(ref Value); return Value;")]
+    [DataRow(CompilationOptions.OptimizationType.None, "int.TryParse(\"9\", out Value); return Value;")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "int.TryParse(\"9\", out Value); return Value;")]
+    [DataRow(CompilationOptions.OptimizationType.All, "int.TryParse(\"9\", out Value); return Value;")]
+    public void TestUsingStaticRefOutInit(
+        CompilationOptions.OptimizationType optimization,
+        string body)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract($$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using static Helper;
+
+            public static class Helper
+            {
+                public static int Value = Init();
+                private static int Init()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 77);
+                    return 8;
+                }
+            }
+
+            public class Contract : SmartContract
+            {
+                private static void TakeRef(ref int x) => x += 1;
+
+                public static int Get()
+                {
+                    {{body}}
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization} [{body}]: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(9), contract.Get(), $"{optimization} [{body}]");
+        Assert.AreEqual(new BigInteger(77), new BigInteger(contract.Storage.Get("flag").Span), $"{optimization} [{body}]");
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, "AssignOut(out DelegateHolder.Callback); return DelegateHolder.Callback();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "AssignOut(out DelegateHolder.Callback); return DelegateHolder.Callback();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "AssignOut(out DelegateHolder.Callback); return DelegateHolder.Callback();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "Func<int> local = () => 1; AssignRef(ref local); return local();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "Func<int> local = () => 1; AssignRef(ref local); return local();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "Func<int> local = () => 1; AssignRef(ref local); return local();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "Func<int> local = () => 1; DelegateMutator mut = (ref Func<int> f) => f = () => Helper.Ping(); mut(ref local); return local();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "Func<int> local = () => 1; DelegateMutator mut = (ref Func<int> f) => f = () => Helper.Ping(); mut(ref local); return local();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "Func<int> local = () => 1; DelegateMutator mut = (ref Func<int> f) => f = () => Helper.Ping(); mut(ref local); return local();")]
+    [DataRow(CompilationOptions.OptimizationType.None, "DelegateHolder.Callback = () => 1; DelegateMutator mut = (ref Func<int> f) => f = () => Helper.Ping(); mut(ref DelegateHolder.Callback); return DelegateHolder.Callback();")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "DelegateHolder.Callback = () => 1; DelegateMutator mut = (ref Func<int> f) => f = () => Helper.Ping(); mut(ref DelegateHolder.Callback); return DelegateHolder.Callback();")]
+    [DataRow(CompilationOptions.OptimizationType.All, "DelegateHolder.Callback = () => 1; DelegateMutator mut = (ref Func<int> f) => f = () => Helper.Ping(); mut(ref DelegateHolder.Callback); return DelegateHolder.Callback();")]
+    public void TestDelegateRefOutInit(
+        CompilationOptions.OptimizationType optimization,
+        string body)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract($$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+
+            public delegate void DelegateMutator(ref Func<int> target);
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+                public static int Ping() => 42;
+            }
+
+            public static class DelegateHolder
+            {
+                public static Func<int> Callback = () => 1;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static void AssignOut(out Func<int> target) => target = () => Helper.Ping();
+                private static void AssignRef(ref Func<int> target) => target = () => Helper.Ping();
+
+                public static int Get()
+                {
+                    {{body}}
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization} [{body}]: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(42), contract.Get(), $"{optimization} [{body}]");
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span), $"{optimization} [{body}]");
+    }
+
+    [TestMethod]
+    public void TestGenericBoxedDelegateNotSafe()
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.All;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+
+            public delegate void CallbackMutator(ref Func<int> target);
+
+            public static class GenericCarrier<T>
+            {
+                public static Func<int> Callback = () => 1;
+            }
+
+            public class Contract : SmartContract
+            {
+                public static int Get()
+                {
+                    return GenericCarrier<int>.Callback();
+                }
+
+                public static void Mutate(bool flag)
+                {
+                    CallbackMutator m = (ref Func<int> f) =>
+                    {
+                        if (flag)
+                            f = () => { Storage.Put(Storage.CurrentContext, "k", 1); return 2; };
+                    };
+                    m(ref GenericCarrier<int>.Callback);
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+
+        var (_, manifest, _) = context.CreateResults();
+        var getMethod = manifest.Abi.Methods.Single(m => m.Name == "get");
+        Assert.IsFalse(getMethod.Safe);
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void TestRecursiveConstantSpecialization(
+        CompilationOptions.OptimizationType optimization)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract("""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+            using System.Numerics;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                private static int Mark()
+                {
+                    Storage.Put(Storage.CurrentContext, "flag", 99);
+                    return 99;
+                }
+                public static int Ping() => 42;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static BigInteger Probe(BigInteger depth)
+                {
+                    if (depth == 0)
+                        return Probe(1);
+                    return depth;
+                }
+
+                private static Func<int> Count(int n)
+                {
+                    if (n <= 0)
+                        return () => Helper.Ping();
+                    return Count(n - 1);
+                }
+
+                public static int Get()
+                {
+                    BigInteger p = Probe(0);
+                    Func<int> fn = Count(100);
+                    return (int)p + fn() - 1;
+                }
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{optimization}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(42), contract.Get(), $"{optimization}");
+        Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span), $"{optimization}");
+    }
+
     public abstract class StaticInitializerContract(SmartContractInitialize initialize)
         : SmartContract.Testing.SmartContract(initialize)
     {

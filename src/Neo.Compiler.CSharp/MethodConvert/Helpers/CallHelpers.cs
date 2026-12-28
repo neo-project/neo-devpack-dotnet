@@ -118,9 +118,10 @@ internal partial class MethodConvert
                 _preEvaluatedInstanceSlot = slot;
             }
 
+            symbol = ResolveDelegateInvokeSymbol(model, symbol);
             if (TryProcessSpecialMethods(model, symbol, captureInstance ? evaluatedInstanceExpression : null, arguments))
             {
-                EmitOutStaticFieldSync(symbol.Parameters);
+                EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: IsDelegateInvoke(symbol));
                 return;
             }
 
@@ -219,9 +220,10 @@ internal partial class MethodConvert
                 _preEvaluatedInstanceSlot = slot;
             }
 
+            symbol = ResolveDelegateInvokeSymbol(model, symbol);
             if (TryProcessSpecialMethods(model, symbol, instanceExpression, arguments))
             {
-                EmitOutStaticFieldSync(symbol.Parameters);
+                EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: IsDelegateInvoke(symbol));
                 return;
             }
 
@@ -494,10 +496,22 @@ internal partial class MethodConvert
         }
     }
 
+    private static bool IsDelegateInvoke(IMethodSymbol symbol)
+        => symbol.ContainingType.TypeKind == TypeKind.Delegate && symbol.Name == "Invoke";
+
+    private IMethodSymbol ResolveDelegateInvokeSymbol(SemanticModel model, IMethodSymbol symbol)
+    {
+        if (!IsDelegateInvoke(symbol))
+            return symbol;
+        return ResolveTypeParameters(model, symbol.ContainingType) is INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: { } invoke }
+            ? invoke
+            : symbol;
+    }
+
     private static bool IsSpecialMethodWithInstance(IMethodSymbol symbol)
     {
         string? containingNamespace = symbol.ContainingNamespace?.ToDisplayString();
-        return (symbol.ContainingType.TypeKind == TypeKind.Delegate && symbol.Name == "Invoke")
+        return IsDelegateInvoke(symbol)
             || symbol.ContainingType.SpecialType is SpecialType.System_String or SpecialType.System_Enum
             || containingNamespace?.StartsWith("System.", StringComparison.Ordinal) == true;
     }
@@ -532,7 +546,7 @@ internal partial class MethodConvert
             else
                 EmitCall(convert);
 
-            EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern);
+            EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern, skipAliasedStaticFields: !symbol.IsExtern);
         }
         finally
         {
@@ -801,7 +815,7 @@ internal partial class MethodConvert
         AccessSlot(OpCode.STSFLD, fieldIndex);
     }
 
-    private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters, bool skipBoundInstanceParams = false)
+    private void EmitOutStaticFieldSync(IEnumerable<IParameterSymbol> parameters, bool skipBoundInstanceParams = false, bool skipAliasedStaticFields = false)
     {
         var scope = GetCurrentOutStaticFieldSyncScope();
         ByRefCallSiteInfo? callInfo = _byRefCallSiteScopes.Count > 0 ? _byRefCallSiteScopes.Peek() : null;
@@ -810,7 +824,20 @@ internal partial class MethodConvert
         {
             if (scope.TryGetValue(parameter, out var syncTargets) && syncTargets.Count > 0)
             {
-                pendingSyncs.Add((GetCalleeByRefSlot(parameter), _context.GetOrAddCapturedStaticField(parameter), syncTargets));
+                // Field bindings write through during managed calls. Built-ins and
+                // delegates without an aliased clone still need explicit writeback.
+                if (skipBoundInstanceParams || skipAliasedStaticFields)
+                {
+                    syncTargets.RemoveAll(sync => sync.Symbol is IFieldSymbol field &&
+                        (field.IsStatic ? skipAliasedStaticFields || _context.IsBoxedStaticField(field) : skipBoundInstanceParams));
+                    if (syncTargets.Count == 0)
+                        continue;
+                }
+
+                byte canonicalSlot = _context.GetOrAddCapturedStaticField(parameter);
+                byte syncSlot = syncTargets.Any(sync => sync.Symbol is IFieldSymbol { IsStatic: true })
+                    ? canonicalSlot : GetCalleeByRefSlot(parameter);
+                pendingSyncs.Add((syncSlot, canonicalSlot, syncTargets));
                 if (callInfo is not null)
                 {
                     foreach (var sync in syncTargets)
@@ -1491,6 +1518,15 @@ internal partial class MethodConvert
         field = ResolveFieldSymbol(field);
         byte fieldIndex = _context.AddStaticField(field);
         RecordByRefParameterSource(parameter, fieldIndex, isForwardedInPlace: false);
+        if (_context.IsBoxedStaticField(field))
+        {
+            // Keep the box as the binding root even when a ref local adds a struct field path.
+            ProcessByRefCapturedContainerPath(parameter,
+                () => AccessSlot(OpCode.LDSFLD, fieldIndex), () => Push(0), fieldOffsets, isRef);
+            if (fieldOffsets.Length == 0)
+                AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field));
+            return;
+        }
         if (fieldOffsets.Length > 0)
         {
             ProcessOutSymbol(parameter, field);
@@ -1680,10 +1716,18 @@ internal partial class MethodConvert
     private bool ProcessOutSymbol(IParameterSymbol parameter, ISymbol symbol, byte? instanceSlot = null,
         bool instanceSlotIsLocal = false, ISymbol? receiverSymbol = null, bool isThisReceiver = false)
     {
+        if (symbol is IFieldSymbol { IsStatic: true } staticField)
+            symbol = ResolveFieldSymbol(staticField);
+
         if (TryShareByRefAlias(parameter, symbol, out IParameterSymbol? existingAlias, receiverSymbol, isThisReceiver))
         {
-            if (symbol is IFieldSymbol { IsStatic: false } aliasedField && instanceSlot is not null)
-                BindByRefInstanceField(parameter, aliasedField, instanceSlot.Value, instanceSlotIsLocal);
+            if (symbol is IFieldSymbol aliasedField)
+            {
+                if (!aliasedField.IsStatic && instanceSlot is not null)
+                    BindByRefInstanceField(parameter, aliasedField, instanceSlot.Value, instanceSlotIsLocal);
+                if (aliasedField.IsStatic || instanceSlot is not null)
+                    AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(aliasedField, instanceSlot, instanceSlotIsLocal));
+            }
             else if (existingAlias is not null &&
                 IsReadOnlyByRef(existingAlias.RefKind) &&
                 !IsReadOnlyByRef(parameter.RefKind) &&
@@ -1766,25 +1810,19 @@ internal partial class MethodConvert
             if (instanceSlot is null)
                 throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Missing instance context for field '{field.Name}' in by-ref binding.");
             BindByRefInstanceField(parameter, field, instanceSlot.Value, instanceSlotIsLocal);
+            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field, instanceSlot, instanceSlotIsLocal));
             return;
         }
 
-        if (field.IsStatic && parameterIndex != fieldIndex)
+        if (parameterIndex != fieldIndex)
         {
             // A static field passed by ref must remain the same storage location
             // throughout the call. Delayed writeback would erase direct writes to
-            // the field made by the callee (or one of its callees).
+            // the field made by the callee (or one of its callees). Call sites
+            // that cannot dispatch to an aliased clone (delegates, built-in
+            // TryParse) still need the sync target so writes are copied back.
             _byRefAliasParameters.Peek()[parameter] = (parameterIndex, fieldIndex);
-            return;
-        }
-
-        bool requireSync = !field.IsStatic || parameterIndex != fieldIndex;
-        if (requireSync)
-        {
-            if (!field.IsStatic && instanceSlot is null)
-                throw new CompilationException(DiagnosticId.SyntaxNotSupported, $"Missing instance context for field '{field.Name}' in out parameter synchronization.");
-
-            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field, instanceSlot, instanceSlotIsLocal));
+            AddOutStaticFieldSyncTarget(parameter, new CompilationContext.OutSyncTarget(field));
         }
     }
 
@@ -1801,8 +1839,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
-            byte index = _context.AddStaticField(field);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(field);
             return;
         }
 
@@ -1927,7 +1964,7 @@ internal partial class MethodConvert
         else
             EmitCall(convert);
 
-        EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern);
+        EmitOutStaticFieldSync(symbol.Parameters, skipBoundInstanceParams: !symbol.IsExtern, skipAliasedStaticFields: !symbol.IsExtern);
     }
 
     // Helper method to get MethodConvert and CallingConvention
@@ -2157,7 +2194,7 @@ internal partial class MethodConvert
     private void InvokeMethod(SemanticModel model, IMethodSymbol method, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
     {
         var convert = _context.ConvertMethod(model, ResolveMethodTypeArguments(model, method));
-        InvokeMethod(convert, delegateType, isVTableEntry);
+        InvokeMethod(convert, delegateType is null ? null : ResolveTypeParameters(model, delegateType), isVTableEntry);
     }
 
     private void InvokeMethod(MethodConvert convert, ITypeSymbol? delegateType = null, bool isVTableEntry = false)
