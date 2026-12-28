@@ -4679,12 +4679,25 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow("try { for (; test;) throw new Exception(); return 1; } catch { return Helper.Ping(); }", 1)]
     [DataRow("while (test) return Helper.Ping(); return 1;", 1)]
     [DataRow("for (; test;) return Helper.Ping(); return 1;", 1)]
+    [DataRow("switch (test) { case true: return Helper.Ping(); default: return 1; }", 1)]
+    [DataRow("return test switch { true => Helper.Ping(), _ => 1 };", 1)]
+    [DataRow("switch (1) { case 1 when test: return Helper.Ping(); default: return 1; }", 1)]
+    [DataRow("return 1 switch { 1 when test => Helper.Ping(), _ => 1 };", 1)]
+    [DataRow("try { switch (test) { case true: throw new Exception(); default: return 1; } } catch { return Helper.Ping(); }", 1)]
+    [DataRow("try { return test switch { true => throw new Exception(), _ => 1 }; } catch { return Helper.Ping(); }", 1)]
+    [DataRow("SetTrue(ref test); switch (test) { case true: return Helper.Ping(); default: return 1; }", 42)]
+    [DataRow("SetTrue(ref test); return test switch { true => Helper.Ping(), _ => 1 };", 42)]
+    [DataRow("try { return test switch { false => throw new Exception(), _ => 1 }; } catch { return Helper.Ping(); }", 42)]
+    [DataRow("switch (text) { case null: return 1; default: return Helper.Ping(); }", 1)]
+    [DataRow("try { return text switch { null => 1, _ => throw new Exception() }; } catch { return Helper.Ping(); }", 1)]
+    [DataRow("text = \"yes\"; return text switch { null => 1, _ => Helper.Ping() };", 42)]
+    [DataRow("test = true; return 1 switch { 1 when test => Helper.Ping(), _ => 1 };", 42)]
     [DataRow("do { return Helper.Ping(); } while (test);", 42)]
     [DataRow("for (test = true; test;) return Helper.Ping(); return 1;", 42)]
     [DataRow("(test, _) = (true, false); while (test) return Helper.Ping(); return 1;", 42)]
     [DataRow("SetTrue(ref (test)); while (test) return Helper.Ping(); return 1;", 42)]
     [DataRow("ref bool alias = ref test; alias = true; for (; test;) return Helper.Ping(); return 1;", 42)]
-    public void LoopReachabilityUsesOnlyUnmodifiedConstantArguments(string body, int expected)
+    public void ReachabilityUsesOnlyUnmodifiedConstantArguments(string body, int expected)
     {
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = CompilationOptions.OptimizationType.Basic;
@@ -4703,8 +4716,8 @@ public class UnitTest_StaticInitializerOptimization
             public class Contract : SmartContract
             {
                 private static void SetTrue(ref bool target) => target = true;
-                private static int Probe(bool test) { {{body}} }
-                public static int Get() => Probe(false);
+                private static int Probe(bool test, string? text) { {{body}} }
+                public static int Get() => Probe(false, null);
             }
             """, options);
         Assert.IsTrue(context.Success, $"{body}: {string.Join(Environment.NewLine, context.Diagnostics)}");

@@ -2377,7 +2377,7 @@ internal partial class MethodConvert
                         {
                             CheckExpressionConversions(switchExpr);
                             WalkNode(switchExpr.GoverningExpression, env, valueConsumed: false);
-                            Optional<object?> switchVal = semanticModel.GetConstantValue(switchExpr.GoverningExpression);
+                            var switchVal = GetConstantValueWithParams(semanticModel, switchExpr.GoverningExpression, constantParamValues);
                             var exitEnv = DelegateEnv.CreateUnreachable();
                             DelegateValueSet? combined = null;
                             foreach (SwitchExpressionArmSyntax arm in switchExpr.Arms)
@@ -2395,7 +2395,7 @@ internal partial class MethodConvert
                                 if (arm.WhenClause is not null)
                                 {
                                     WalkNode(arm.WhenClause.Condition, armEnv, valueConsumed: false);
-                                    bool? guardConst = TryGetStaticBool(semanticModel, arm.WhenClause.Condition);
+                                    bool? guardConst = EvalStaticBool(arm.WhenClause.Condition);
                                     if (guardConst == false)
                                         continue;
                                     DelegateValueSet? armVal = WalkNode(arm.Expression, armEnv, valueConsumed: true);
@@ -2909,7 +2909,7 @@ internal partial class MethodConvert
                     return;
                 }
 
-                Optional<object?> governing = semanticModel.GetConstantValue(switchStmt.Expression);
+                var governing = GetConstantValueWithParams(semanticModel, switchStmt.Expression, constantParamValues);
                 SwitchSectionSyntax? defaultSection = null;
                 bool defaultWalked = false;
                 bool definitelyMatched = false;
@@ -2957,7 +2957,7 @@ internal partial class MethodConvert
                                 if (patternLabel.WhenClause is not null)
                                 {
                                     WalkNode(patternLabel.WhenClause.Condition, env, valueConsumed: false);
-                                    bool? guardConst = TryGetStaticBool(semanticModel, patternLabel.WhenClause.Condition);
+                                    bool? guardConst = EvalStaticBool(patternLabel.WhenClause.Condition);
                                     if (guardConst == false)
                                         continue;
                                     sectionMayMatch = true;
@@ -3928,10 +3928,14 @@ internal partial class MethodConvert
             }
         }
 
-        static bool? TryGetStaticBool(SemanticModel semanticModel, ExpressionSyntax expression)
-            => TryGetStaticBoolWithParams(semanticModel, expression, null);
-
         static object? TryGetConstantValueWithParams(
+            SemanticModel semanticModel,
+            ExpressionSyntax expression,
+            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues) =>
+            GetConstantValueWithParams(semanticModel, expression, constantParamValues) is { HasValue: true } value ? value.Value : null;
+
+        // A known null can match a switch label, while an unknown input must keep all possible paths.
+        static Optional<object?> GetConstantValueWithParams(
             SemanticModel semanticModel,
             ExpressionSyntax expression,
             IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues)
@@ -3940,14 +3944,14 @@ internal partial class MethodConvert
                 expression = paren.Expression;
 
             if (semanticModel.GetConstantValue(expression) is { HasValue: true } constant)
-                return constant.Value;
+                return constant;
 
             if (constantParamValues is not null &&
                 expression is IdentifierNameSyntax id &&
                 semanticModel.GetSymbolInfo(id).Symbol is IParameterSymbol param &&
                 constantParamValues.TryGetValue(param.OriginalDefinition, out object? paramVal))
             {
-                return paramVal;
+                return new(paramVal);
             }
 
             if (expression is PrefixUnaryExpressionSyntax prefix &&
@@ -3955,10 +3959,10 @@ internal partial class MethodConvert
                 semanticModel.GetSymbolInfo(prefix).Symbol is not IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator } &&
                 TryGetStaticBoolWithParams(semanticModel, prefix.Operand, constantParamValues) is bool operand)
             {
-                return !operand;
+                return new(!operand);
             }
 
-            return null;
+            return default;
         }
 
         static bool? TryGetStaticBoolWithParams(
@@ -4258,7 +4262,7 @@ internal partial class MethodConvert
                         if (ContainsSwitchCaseJump(switchStmt) || ContainsLabeledStatement(switchStmt))
                             return true;
 
-                        Optional<object?> governing = semanticModel.GetConstantValue(switchStmt.Expression);
+                        var governing = GetConstantValueWithParams(semanticModel, switchStmt.Expression, constantParamValues);
                         SwitchSectionSyntax? defaultSection = null;
                         bool defaultChecked = false;
                         bool definitelyMatched = false;
@@ -4353,7 +4357,7 @@ internal partial class MethodConvert
                         if (MayThrow(switchExpr.GoverningExpression))
                             return true;
 
-                        Optional<object?> governing = semanticModel.GetConstantValue(switchExpr.GoverningExpression);
+                        var governing = GetConstantValueWithParams(semanticModel, switchExpr.GoverningExpression, constantParamValues);
                         foreach (SwitchExpressionArmSyntax arm in switchExpr.Arms)
                         {
                             bool? patternMatch = governing.HasValue
