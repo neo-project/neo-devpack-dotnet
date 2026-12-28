@@ -396,7 +396,8 @@ namespace Neo.Compiler
 
                 // Step 6: Convert the main method body
                 // This is where the actual method implementation is converted
-                ConvertSource(model);
+                if (!_context.Options.UseMir || !TryConvertViaMir(model))
+                    ConvertSource(model);
 
                 // Static constructors can introduce static fields, boxed static fields, and vtables
                 // through helper calls, so emit static initialization after converting the body and

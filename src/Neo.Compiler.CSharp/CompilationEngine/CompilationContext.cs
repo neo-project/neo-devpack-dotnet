@@ -153,6 +153,15 @@ namespace Neo.Compiler
         /// </summary>
         public IR.IrOptimizationReport? LastIrOptimizationReport { get; private set; }
 
+        private readonly System.Collections.Generic.List<string> _mirDumps = [];
+
+        internal void RecordMirDump(string dump) => _mirDumps.Add(dump);
+
+        /// <summary>
+        /// Returns deterministic LF-separated MIR dumps for all methods lowered via Typed SSA MIR.
+        /// </summary>
+        public string DumpMir() => string.Join("\n", _mirDumps);
+
         /// <summary>
         /// Runs multi-pass NeoIR optimizations and lowers the resulting verified IR back into this compilation context.
         /// </summary>
