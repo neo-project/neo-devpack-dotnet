@@ -628,7 +628,7 @@ namespace Neo.Compiler
             JObject debugInfo = CreateDebugInformation(folder);
             CompilationOptions.OptimizationType effectiveOptimize = LastIrOptimizationReport is not null
                 ? (Options.Optimize | CompilationOptions.OptimizationType.NeoIr)
-                : Options.Optimize;
+                : (Options.Optimize & ~CompilationOptions.OptimizationType.NeoIr);
 
             if (Options.Optimize.HasFlag(CompilationOptions.OptimizationType.Experimental))
             {

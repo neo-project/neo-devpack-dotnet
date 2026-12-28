@@ -627,6 +627,18 @@ public partial class UnitTest_NeoIr
             string optOffManifest = File.ReadAllText(Path.Combine(optOffOut, "DefaultCliSample.manifest.json"));
             Assert.IsFalse(optOffManifest.Contains("NeoIr", StringComparison.Ordinal));
 
+            string allNeoIrOptOffOut = Path.Combine(tempDir, "all-neoir-opt-off");
+            Assert.AreEqual(0, Program.Main(["--optimize=All,NeoIr", "--optimize-ir=false", "-o", allNeoIrOptOffOut, sourcePath]));
+            string allNeoIrOptOffManifest = File.ReadAllText(Path.Combine(allNeoIrOptOffOut, "DefaultCliSample.manifest.json"));
+            Assert.IsFalse(allNeoIrOptOffManifest.Contains("NeoIr", StringComparison.Ordinal));
+            StringAssert.Contains(allNeoIrOptOffManifest, "\"optimization\":\"All\"");
+
+            string allOptOffOut = Path.Combine(tempDir, "all-opt-off");
+            Assert.AreEqual(0, Program.Main(["--optimize=All", "--optimize-ir=false", "-o", allOptOffOut, sourcePath]));
+            CollectionAssert.AreEqual(
+                File.ReadAllBytes(Path.Combine(allOptOffOut, "DefaultCliSample.nef")),
+                File.ReadAllBytes(Path.Combine(allNeoIrOptOffOut, "DefaultCliSample.nef")));
+
             CompilationOptions optOnVerifyOff = new();
             Assert.IsTrue(Program.TryApplyNeoIrCliOptions(optOnVerifyOff, true, false, false, null, out _));
             Assert.IsTrue(optOnVerifyOff.IsNeoIrOptimizationEnabled);
@@ -669,6 +681,50 @@ public partial class UnitTest_NeoIr
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [TestMethod]
+    public void Test_OptimizeIrFalseClearsNeoIrFlag()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+
+            public class ClearNeoIrFlagSample : SmartContract
+            {
+                public static BigInteger Shift() => (BigInteger)2 << 16;
+            }
+            """;
+
+        CompilationOptions allOptions = TestHelper.CreateDefaultOptions();
+        allOptions.Optimize = CompilationOptions.OptimizationType.All;
+        allOptions.OptimizeIr = false;
+        CompilationContext allContext = TestHelper.CompileSingleContract(source, allOptions);
+        Assert.IsTrue(allContext.Success, string.Join(Environment.NewLine, allContext.Diagnostics));
+        Assert.IsNull(allContext.LastIrOptimizationReport);
+        var (allNef, allManifest, _) = allContext.CreateResults();
+
+        CompilationOptions neoIrOptOffOptions = TestHelper.CreateDefaultOptions();
+        neoIrOptOffOptions.Optimize = CompilationOptions.OptimizationType.All | CompilationOptions.OptimizationType.NeoIr;
+        neoIrOptOffOptions.OptimizeIr = false;
+        CompilationContext neoIrOptOffContext = TestHelper.CompileSingleContract(source, neoIrOptOffOptions);
+        Assert.IsTrue(neoIrOptOffContext.Success, string.Join(Environment.NewLine, neoIrOptOffContext.Diagnostics));
+        Assert.IsNull(neoIrOptOffContext.LastIrOptimizationReport);
+        var (neoIrOptOffNef, neoIrOptOffManifest, _) = neoIrOptOffContext.CreateResults();
+
+        Assert.AreEqual("All", neoIrOptOffManifest.Extra?["nef"]?["optimization"]?.GetString());
+        Assert.AreEqual(allManifest.Extra?["nef"]?["optimization"]?.GetString(), neoIrOptOffManifest.Extra?["nef"]?["optimization"]?.GetString());
+        CollectionAssert.AreEqual(allNef.Script.AsMemory().ToArray(), neoIrOptOffNef.Script.AsMemory().ToArray());
+        Assert.IsFalse(Neo.Optimizer.DumpNef.EnumerateInstructions(neoIrOptOffNef.Script).Any(static i => i.instruction.OpCode == OpCode.SHL));
+
+        CompilationOptions onlyNeoIrOptOffOptions = TestHelper.CreateDefaultOptions();
+        onlyNeoIrOptOffOptions.Optimize = CompilationOptions.OptimizationType.NeoIr;
+        onlyNeoIrOptOffOptions.OptimizeIr = false;
+        CompilationContext onlyNeoIrOptOffContext = TestHelper.CompileSingleContract(source, onlyNeoIrOptOffOptions);
+        Assert.IsTrue(onlyNeoIrOptOffContext.Success, string.Join(Environment.NewLine, onlyNeoIrOptOffContext.Diagnostics));
+        Assert.IsNull(onlyNeoIrOptOffContext.LastIrOptimizationReport);
+        var (_, onlyNeoIrOptOffManifest, _) = onlyNeoIrOptOffContext.CreateResults();
+        Assert.IsNull(onlyNeoIrOptOffManifest.Extra?["nef"]);
     }
 
 }
