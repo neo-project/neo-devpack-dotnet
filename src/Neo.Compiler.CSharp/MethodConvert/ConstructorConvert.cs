@@ -2042,7 +2042,7 @@ internal partial class MethodConvert
 
                     case WhileStatementSyntax whileStmt:
                         {
-                            bool? condConst = TryGetStaticBool(semanticModel, whileStmt.Condition);
+                            bool? condConst = EvalStaticBool(whileStmt.Condition);
                             if (condConst == false)
                             {
                                 WalkNode(whileStmt.Condition, env, valueConsumed: false);
@@ -2066,7 +2066,7 @@ internal partial class MethodConvert
 
                     case DoStatementSyntax doStmt:
                         {
-                            bool? condConst = TryGetStaticBool(semanticModel, doStmt.Condition);
+                            bool? condConst = EvalStaticBool(doStmt.Condition);
                             WalkLoopFixpoint(
                                 doStmt,
                                 env,
@@ -2092,7 +2092,7 @@ internal partial class MethodConvert
                             foreach (ExpressionSyntax initializer in forStmt.Initializers)
                                 WalkNode(initializer, env, valueConsumed: false);
 
-                            bool? condConst = forStmt.Condition is not null ? TryGetStaticBool(semanticModel, forStmt.Condition) : true;
+                            bool? condConst = forStmt.Condition is not null ? EvalStaticBool(forStmt.Condition) : true;
                             if (condConst == false)
                             {
                                 WalkNode(forStmt.Condition!, env, valueConsumed: false);
@@ -4077,34 +4077,41 @@ internal partial class MethodConvert
         static HashSet<IParameterSymbol> CollectMutatedParameters(SyntaxNode body, SemanticModel semanticModel)
         {
             HashSet<IParameterSymbol> mutated = new(SymbolEqualityComparer.Default);
+
+            void RecordWrite(ExpressionSyntax target)
+            {
+                switch (UnwrapDelegateReceiver(target))
+                {
+                    case IdentifierNameSyntax id when semanticModel.GetSymbolInfo(id).Symbol is IParameterSymbol parameter:
+                        mutated.Add(parameter.OriginalDefinition);
+                        break;
+                    case TupleExpressionSyntax tuple:
+                        foreach (var element in tuple.Arguments)
+                            RecordWrite(element.Expression);
+                        break;
+                }
+            }
+
             foreach (SyntaxNode node in body.DescendantNodes())
             {
-                if (node is AssignmentExpressionSyntax assign &&
-                    assign.Left is IdentifierNameSyntax assignId &&
-                    semanticModel.GetSymbolInfo(assignId).Symbol is IParameterSymbol assignParam)
+                switch (node)
                 {
-                    mutated.Add(assignParam.OriginalDefinition);
-                }
-                else if (node is PrefixUnaryExpressionSyntax pre &&
-                    (pre.IsKind(SyntaxKind.PreIncrementExpression) || pre.IsKind(SyntaxKind.PreDecrementExpression)) &&
-                    pre.Operand is IdentifierNameSyntax preId &&
-                    semanticModel.GetSymbolInfo(preId).Symbol is IParameterSymbol preParam)
-                {
-                    mutated.Add(preParam.OriginalDefinition);
-                }
-                else if (node is PostfixUnaryExpressionSyntax post &&
-                    (post.IsKind(SyntaxKind.PostIncrementExpression) || post.IsKind(SyntaxKind.PostDecrementExpression)) &&
-                    post.Operand is IdentifierNameSyntax postId &&
-                    semanticModel.GetSymbolInfo(postId).Symbol is IParameterSymbol postParam)
-                {
-                    mutated.Add(postParam.OriginalDefinition);
-                }
-                else if (node is ArgumentSyntax arg &&
-                    (arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) || arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword)) &&
-                    arg.Expression is IdentifierNameSyntax argId &&
-                    semanticModel.GetSymbolInfo(argId).Symbol is IParameterSymbol argParam)
-                {
-                    mutated.Add(argParam.OriginalDefinition);
+                    case AssignmentExpressionSyntax assignment:
+                        RecordWrite(assignment.Left);
+                        break;
+                    case PrefixUnaryExpressionSyntax pre when pre.IsKind(SyntaxKind.PreIncrementExpression) || pre.IsKind(SyntaxKind.PreDecrementExpression):
+                        RecordWrite(pre.Operand);
+                        break;
+                    case PostfixUnaryExpressionSyntax post when post.IsKind(SyntaxKind.PostIncrementExpression) || post.IsKind(SyntaxKind.PostDecrementExpression):
+                        RecordWrite(post.Operand);
+                        break;
+                    case ArgumentSyntax arg when arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) || arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword):
+                        RecordWrite(arg.Expression);
+                        break;
+                    case RefExpressionSyntax reference:
+                        // A write through a ref alias can change the parameter after entry.
+                        RecordWrite(reference.Expression);
+                        break;
                 }
             }
             return mutated;
@@ -4180,11 +4187,13 @@ internal partial class MethodConvert
         {
             bool MayThrow(SyntaxNode child) => BlockMayThrow(child, semanticModel, constantParamValues);
 
+            bool? EvalStaticBool(ExpressionSyntax condition) => TryGetStaticBoolWithParams(semanticModel, condition, constantParamValues);
+
             bool ConditionalMayThrow(ExpressionSyntax condition, SyntaxNode whenTrue, SyntaxNode? whenFalse)
             {
                 if (MayThrow(condition))
                     return true;
-                bool? value = TryGetStaticBoolWithParams(semanticModel, condition, constantParamValues);
+                bool? value = EvalStaticBool(condition);
                 return (value != false && MayThrow(whenTrue)) ||
                        (value != true && whenFalse is not null && MayThrow(whenFalse));
             }
@@ -4216,7 +4225,17 @@ internal partial class MethodConvert
                 case ExpressionStatementSyntax exprStmt:
                     return MayThrow(exprStmt.Expression);
                 case LocalDeclarationStatementSyntax localDecl:
-                    return localDecl.Declaration.Variables.Any(v => v.Initializer is not null && MayThrow(v.Initializer.Value));
+                    return MayThrow(localDecl.Declaration);
+                case VariableDeclarationSyntax declaration:
+                    return declaration.Variables.Any(v => v.Initializer is not null && MayThrow(v.Initializer.Value));
+                // A false pre-test skips the body and incrementors, but still evaluates the loop header.
+                case WhileStatementSyntax whileStmt when EvalStaticBool(whileStmt.Condition) == false:
+                    return MayThrow(whileStmt.Condition);
+                case ForStatementSyntax forStmt when forStmt.Condition is { } condition && EvalStaticBool(condition) == false:
+                    return (forStmt.Declaration is not null && MayThrow(forStmt.Declaration)) ||
+                           forStmt.Initializers.Any(MayThrow) || MayThrow(condition);
+                case DoStatementSyntax doStmt when EvalStaticBool(doStmt.Condition) == false:
+                    return MayThrow(doStmt.Statement) || MayThrow(doStmt.Condition);
                 case IfStatementSyntax ifStmt:
                     return ConditionalMayThrow(ifStmt.Condition, ifStmt.Statement, ifStmt.Else?.Statement);
                 case ConditionalExpressionSyntax conditional:

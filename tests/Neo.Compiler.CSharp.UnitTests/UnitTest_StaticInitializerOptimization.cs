@@ -4487,6 +4487,15 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.None, "try { if (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.All, "try { if (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { while (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { while (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { while (false) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { for (int i = 0; false; i++) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { for (int i = 0; false; i++) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { for (int i = 0; false; i++) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { for (; false;) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "int i; try { for (i = 0; false; i++) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { do { } while (false); return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (true) return 1; else throw new Exception(); } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { return 1; throw new Exception(); } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (false && Helper.Ping() > 0) throw new Exception(); return 1; } catch { return Helper.Ping(); }")]
@@ -4564,6 +4573,12 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.Basic, "Value v = default; try { int n; n = v; return n; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { Value v = 1; return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "try { if (Fail() && false) return 0; return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { while (Fail() && false) return 0; return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { for (bool b = Fail(); false;) return 0; return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { for (ThrowHelper(); false;) return 0; return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { for (; Fail() && false;) return 0; return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { do { ThrowHelper(); } while (false); return 1; } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { do { } while (Fail() && false); return 1; } catch { return Helper.Ping(); }")]
     [DataRow(CompilationOptions.OptimizationType.None, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
     [DataRow(CompilationOptions.OptimizationType.All, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
@@ -4615,6 +4630,52 @@ public class UnitTest_StaticInitializerOptimization
         var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
         Assert.AreEqual(new BigInteger(42), contract.Get(), $"{optimization} [{body}]");
         Assert.AreEqual(new BigInteger(99), new BigInteger(contract.Storage.Get("flag").Span), $"{optimization} [{body}]");
+    }
+
+    [TestMethod]
+    [DataRow("try { while (test) throw new Exception(); return 1; } catch { return Helper.Ping(); }", 1)]
+    [DataRow("try { for (; test;) throw new Exception(); return 1; } catch { return Helper.Ping(); }", 1)]
+    [DataRow("while (test) return Helper.Ping(); return 1;", 1)]
+    [DataRow("for (; test;) return Helper.Ping(); return 1;", 1)]
+    [DataRow("do { return Helper.Ping(); } while (test);", 42)]
+    [DataRow("for (test = true; test;) return Helper.Ping(); return 1;", 42)]
+    [DataRow("(test, _) = (true, false); while (test) return Helper.Ping(); return 1;", 42)]
+    [DataRow("SetTrue(ref (test)); while (test) return Helper.Ping(); return 1;", 42)]
+    [DataRow("ref bool alias = ref test; alias = true; for (; test;) return Helper.Ping(); return 1;", 42)]
+    public void LoopReachabilityUsesOnlyUnmodifiedConstantArguments(string body, int expected)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = CompilationOptions.OptimizationType.Basic;
+        var context = TestHelper.CompileSingleContract($$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System;
+
+            public static class Helper
+            {
+                private static readonly int Boot = Mark();
+                private static int Mark() { Storage.Put(Storage.CurrentContext, "flag", 99); return 99; }
+                public static int Ping() => 42;
+            }
+
+            public class Contract : SmartContract
+            {
+                private static void SetTrue(ref bool target) => target = true;
+                private static int Probe(bool test) { {{body}} }
+                public static int Get() => Probe(false);
+            }
+            """, options);
+        Assert.IsTrue(context.Success, $"{body}: {string.Join(Environment.NewLine, context.Diagnostics)}");
+
+        var (nef, manifest, _) = context.CreateResults();
+        var engine = new TestEngine(true);
+        var contract = engine.Deploy<StaticInitializerContract>(nef, manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Get(), body);
+        var flag = contract.Storage.Get("flag");
+        if (expected == 1)
+            Assert.IsTrue(flag.IsEmpty, body);
+        else
+            Assert.AreEqual(new BigInteger(99), new BigInteger(flag.Span), body);
     }
 
     [TestMethod]
