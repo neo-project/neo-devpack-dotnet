@@ -684,7 +684,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
-    public void Test_OptimizeIrFalseClearsNeoIrFlag()
+    public void Test_ClearNeoIrFlag()
     {
         const string source = """
             using Neo.SmartContract.Framework;
