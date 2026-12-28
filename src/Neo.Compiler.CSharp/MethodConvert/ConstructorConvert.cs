@@ -4251,6 +4251,138 @@ internal partial class MethodConvert
                            (reachableLoopTails?.Contains(doStmt) == true && MayThrow(doStmt.Condition));
                 case IfStatementSyntax ifStmt:
                     return ConditionalMayThrow(ifStmt.Condition, ifStmt.Statement, ifStmt.Else?.Statement);
+                case SwitchStatementSyntax switchStmt:
+                    {
+                        if (MayThrow(switchStmt.Expression))
+                            return true;
+                        if (ContainsSwitchCaseJump(switchStmt) || ContainsLabeledStatement(switchStmt))
+                            return true;
+
+                        Optional<object?> governing = semanticModel.GetConstantValue(switchStmt.Expression);
+                        SwitchSectionSyntax? defaultSection = null;
+                        bool defaultChecked = false;
+                        bool definitelyMatched = false;
+
+                        foreach (SwitchSectionSyntax section in switchStmt.Sections)
+                        {
+                            bool sectionMayMatch = false;
+                            bool sectionHasDefault = false;
+                            foreach (SwitchLabelSyntax label in section.Labels)
+                            {
+                                if (label is DefaultSwitchLabelSyntax)
+                                {
+                                    defaultSection = section;
+                                    sectionHasDefault = true;
+                                    continue;
+                                }
+
+                                if (label is CaseSwitchLabelSyntax caseLabel)
+                                {
+                                    if (MayThrow(caseLabel.Value))
+                                        return true;
+                                    bool? labelMatch = governing.HasValue &&
+                                        semanticModel.GetConstantValue(caseLabel.Value) is { HasValue: true, Value: var labelVal }
+                                        ? ConstantValuesEqual(governing.Value, labelVal)
+                                        : null;
+                                    if (labelMatch == false)
+                                        continue;
+                                    sectionMayMatch = true;
+                                    if (labelMatch == true)
+                                    {
+                                        definitelyMatched = true;
+                                        break;
+                                    }
+                                }
+                                else if (label is CasePatternSwitchLabelSyntax patternLabel)
+                                {
+                                    bool? patternMatch = governing.HasValue
+                                        ? TryEvaluateConstantPattern(semanticModel, patternLabel.Pattern, governing.Value)
+                                        : null;
+                                    if (patternMatch == false)
+                                        continue;
+                                    if (patternMatch is null)
+                                        return true;
+                                    if (patternLabel.WhenClause is not null)
+                                    {
+                                        if (MayThrow(patternLabel.WhenClause.Condition))
+                                            return true;
+                                        bool? guardConst = EvalStaticBool(patternLabel.WhenClause.Condition);
+                                        if (guardConst == false)
+                                            continue;
+                                        sectionMayMatch = true;
+                                        if (guardConst == true)
+                                        {
+                                            definitelyMatched = true;
+                                            break;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        sectionMayMatch = true;
+                                        definitelyMatched = true;
+                                        break;
+                                    }
+                                }
+                                else
+                                {
+                                    return true;
+                                }
+                            }
+
+                            if (sectionMayMatch)
+                            {
+                                if (section.Statements.Any(s =>
+                                    (!IsUnreachableStatement(semanticModel, s) || ContainsLabeledStatement(s)) && MayThrow(s)))
+                                    return true;
+                                if (sectionHasDefault)
+                                    defaultChecked = true;
+                                if (definitelyMatched)
+                                    return false;
+                            }
+                        }
+
+                        if (defaultSection is not null && !defaultChecked)
+                        {
+                            return defaultSection.Statements.Any(s =>
+                                (!IsUnreachableStatement(semanticModel, s) || ContainsLabeledStatement(s)) && MayThrow(s));
+                        }
+                        return false;
+                    }
+                case SwitchExpressionSyntax switchExpr:
+                    {
+                        if (MayThrow(switchExpr.GoverningExpression))
+                            return true;
+
+                        Optional<object?> governing = semanticModel.GetConstantValue(switchExpr.GoverningExpression);
+                        foreach (SwitchExpressionArmSyntax arm in switchExpr.Arms)
+                        {
+                            bool? patternMatch = governing.HasValue
+                                ? TryEvaluateConstantPattern(semanticModel, arm.Pattern, governing.Value)
+                                : null;
+                            if (patternMatch == false)
+                                continue;
+                            if (patternMatch is null)
+                                return true;
+
+                            if (arm.WhenClause is not null)
+                            {
+                                if (MayThrow(arm.WhenClause.Condition))
+                                    return true;
+                                bool? guardConst = EvalStaticBool(arm.WhenClause.Condition);
+                                if (guardConst == false)
+                                    continue;
+                                if (MayThrow(arm.Expression))
+                                    return true;
+                                if (guardConst == true)
+                                    return false;
+                            }
+                            else
+                            {
+                                return MayThrow(arm.Expression);
+                            }
+                        }
+                        return true;
+                    }
                 case ConditionalExpressionSyntax conditional:
                     return ConditionalMayThrow(conditional.Condition, conditional.WhenTrue, conditional.WhenFalse);
                 case LiteralExpressionSyntax:
