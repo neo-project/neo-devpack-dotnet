@@ -223,7 +223,7 @@ namespace Neo.Compiler
             }
             else
             {
-                references.Packages = [new("Neo.SmartContract.Framework", "3.11.3")];
+                references.Packages = [new("Neo.SmartContract.Framework", "3.11.6")];
             }
 
             return CompileSources(references, sourceFiles);
