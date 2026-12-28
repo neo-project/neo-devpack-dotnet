@@ -434,6 +434,11 @@ namespace Neo.Compiler
                 string extension = Path.GetExtension(path).ToLowerInvariant();
                 if (extension == ".nef")
                 {
+                    if (options.HasExplicitMirOption || options.EmitMirDump)
+                    {
+                        Console.Error.WriteLine("MIR options (--mir, --no-mir, --dump-mir) require C# source or project input and cannot be used with a precompiled .nef file.");
+                        return 1;
+                    }
                     if (options.HasExplicitNeoIrOption || options.EmitIr || options.CompareIr ||
                         options.Optimize.HasFlag(CompilationOptions.OptimizationType.NeoIr))
                     {

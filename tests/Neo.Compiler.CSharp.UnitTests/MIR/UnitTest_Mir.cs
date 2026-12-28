@@ -10,6 +10,7 @@
 // modifications are permitted.
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Compiler.MIR;
 using Neo.Optimizer;
 using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Exceptions;
@@ -529,6 +530,23 @@ public class UnitTest_Mir
             string dump = File.ReadAllText(dumpPath);
             StringAssert.Contains(dump, "fn Add(");
             Assert.IsFalse(dump.Contains('\r'));
+
+            Environment.SetEnvironmentVariable(CompilationOptions.UseMirEnvironmentVariable, "1");
+            string disabled = Path.Combine(tempDir, "disabled");
+            Assert.AreEqual(0, Program.Main(["--no-mir", "--dump-mir", "-o", disabled, sourcePath]));
+            Assert.AreEqual(string.Empty, File.ReadAllText(Path.Combine(disabled, "MirCliSample.mir.txt")));
+
+            // A precompiled NEF has no Roslyn operations to lower. An environment default
+            // must not prevent standalone optimization, but explicit MIR options are invalid.
+            string nefPath = Path.Combine(disabled, "MirCliSample.nef");
+            string optimized = Path.Combine(disabled, "MirCliSample.optimized.nef");
+            foreach (var option in new[] { "--mir", "--no-mir", "--mir=false", "--dump-mir" })
+            {
+                Assert.AreEqual(1, Program.Main([option, nefPath]), option);
+                Assert.IsFalse(File.Exists(optimized), option);
+            }
+            Assert.AreEqual(0, Program.Main([nefPath]));
+            Assert.IsTrue(File.Exists(optimized));
         }
         finally
         {
@@ -536,6 +554,334 @@ public class UnitTest_Mir
             if (Directory.Exists(tempDir))
                 Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [TestMethod]
+    [DataRow("sbyte", -128)]
+    [DataRow("short", -32768)]
+    public void TestSignedCompoundDivision(string type, int min)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Division : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    {{type}} x = ({{type}})a;
+                    unchecked { x /= ({{type}})b; }
+                    return x;
+                }
+                public static int Sub(int a, int b)
+                {
+                    {{type}} x = ({{type}})a;
+                    checked { x /= ({{type}})b; }
+                    return x;
+                }
+            }
+            """;
+        foreach (bool useMir in new[] { false, true })
+        {
+            var res = Compile(source, useMir, emitDump: true);
+            if (useMir)
+            {
+                StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+                StringAssert.Contains(res.ctx.DumpMir(), "fn Sub(");
+            }
+            var normal = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+            var strict = new TestEngine(true).Deploy<MultiContract>(res.nef, res.manifest);
+            Assert.AreEqual(new BigInteger(min), normal.Calc(min, -1));
+            Assert.AreEqual(new BigInteger(-min - 1), strict.Sub(min + 1, -1));
+            Assert.ThrowsExactly<TestException>(() => strict.Sub(min, -1));
+            Assert.ThrowsExactly<TestException>(() => normal.Calc(min, 0));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("int x = 0; do { if (++x == 2) continue; a += x; } while (x < b); return a;", 5, 4, 13)]
+    [DataRow("int i = 0; for (;;) { if (i == a) break; b += i++; } return b;", 4, 3, 9)]
+    [DataRow("int x = 0; for (int i = 0; i < b; i++) { if (i < a) continue; x += i; } return x;", 2, 5, 9)]
+    [DataRow("return (a != 0 && ++b > 0) || a == 9 ? b : -b;", 0, 7, -7)]
+    [DataRow("return (a != 0 && ++b > 0) || a == 9 ? b : -b;", 5, 7, 8)]
+    [DataRow("bool p = a > 0, q = b <= 0; return !(p ^ q) & (p | q) ? a : b;", 5, -4, 5)]
+    [DataRow("return +a >= b ? (~a & b) | (a ^ b) : -b;", 5, 3, 6)]
+    [DataRow("return (a >> b) ^ (a >>> b);", -1, 1, int.MinValue)]
+    [DataRow("a *= b; a -= b; a %= 7; a |= 16; a &= 23; a ^= 2; a >>= 1; return a;", 5, 3, 11)]
+    [DataRow("return Minus(b: ++a, a: ++a);", 5, 7, 1)]
+    [DataRow("Pair p = default; p.X = a; p.Y = b; Pair q = p; q.Y += ++p.X; return q.X + p.Y + q.Y;", 5, 7, 25)]
+    [DataRow("Pair p = new Pair { X = a, Y = b }; Pair q = p; q.Y--; p.X += q.Y; return Sum(p) + Sum(q);", 5, 7, 29)]
+    [DataRow("Pair p; p.X = a; p.Y = b; return p.X - p.Y;", 5, 7, -2)]
+    [DataRow("const int n = 2; ; if (a > n) return b; else return -a;", 1, 7, -1)]
+    [DataRow("return (int)((uint)a >>> b);", -1, 1, int.MaxValue)]
+    [DataRow("return (int)((ulong)(uint)a >>> b);", -1, 1, int.MaxValue)]
+    [DataRow("short x = (short)a; x >>>= b; return x;", -1, 17, 32767)]
+    [DataRow("int i = 0; while (i < a) { if (i++ == b) break; } return i;", 5, 2, 3)]
+    [DataRow("int x = a > b ? (a += 1) : (b += 2); return a + b + x;", 3, 8, 23)]
+    [DataRow("Pair p = new Pair { X = a, Y = b }; Pair q = default; q = p; p = q; p.X %= q.Y; return p.X + q.Y;", 7, 3, 4)]
+    public void TestMirEvaluation(string body, int a, int b, int expected)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public struct Pair { public int X; public int Y; }
+                private static int Sum(Pair p) => p.X + p.Y;
+                private static int Minus(int a, int b) => a - b;
+                public static int Calc(int a, int b) { {{body}} }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Calc(a, b));
+    }
+
+    [TestMethod]
+    [DataRow("-x + ~y", -11)]
+    [DataRow("(x - y) * y / 2 % 5", 1)]
+    [DataRow("(x & y) ^ (x | y)", 4)]
+    [DataRow("(-x << y) >> 2", -14)]
+    [DataRow("(-x) >>> y", 536870911)]
+    [DataRow("x > y && x >= y && y < x && y <= x && x != y ? 1 : 0", 1)]
+    [DataRow("!q && (p ^ q) && (p | q) && !(p & q) && (p != q) ? 1 : 0", 1)]
+    [DataRow("s + s == \"xx\" && s != t && t == null ? 1 : 0", 1)]
+    [DataRow("unchecked((sbyte)(x * 20))", -116)]
+    [DataRow("unchecked((byte)(-x))", 249)]
+    public void TestFoldedExpressions(string expression, int expected)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Folded : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    int x = 7, y = 3;
+                    bool p = true, q = false;
+                    string s = "x", t = null;
+                    return {{expression}};
+                }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        string dump = res.ctx.DumpMir();
+        StringAssert.Contains(dump, "fn Calc(");
+        StringAssert.Contains(dump, $"Const {expected}\n");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Calc(0, 0));
+    }
+
+    [TestMethod]
+    [DataRow("int value = Limit; return value;", 3)]
+    [DataRow("if (Limit > 0) return a; return b;", 2)]
+    [DataRow("if (a > 0) return Limit; else return b;", 3)]
+    [DataRow("if (a < 0) return b; else return Limit;", 3)]
+    [DataRow("while (a < Limit) a++; return a;", 3)]
+    [DataRow("while (a < 4) a += Limit; return a;", 5)]
+    [DataRow("do { a++; } while (a < Limit); return a;", 3)]
+    [DataRow("do { a = Limit; } while (a < b); return a;", 3)]
+    [DataRow("for (int i = Limit; i < a; i++) b++; return b;", 1)]
+    [DataRow("for (int i = 0; i < Limit; i++) a++; return a;", 5)]
+    [DataRow("for (int i = 0; i < b; i++) a *= Limit; return a;", 6)]
+    [DataRow("for (int i = 0; i < b; i += Limit) a++; return a;", 3)]
+    [DataRow("switch (Limit) { case 3: return a; default: return b; }", 2)]
+    [DataRow("switch (a) { case 2: return Limit; default: return b; }", 3)]
+    [DataRow("return a > 0 && Limit != 0 ? 1 : 0;", 1)]
+    [DataRow("return Limit != 0 || b == 0 ? 1 : 0;", 1)]
+    [DataRow("return a != b ? Limit : b;", 3)]
+    [DataRow("return a == b ? b : Limit;", 3)]
+    [DataRow("return -Limit;", -3)]
+    [DataRow("return (byte)Limit;", 3)]
+    [DataRow("return (a, Limit).Item2;", 3)]
+    [DataRow("return Plus(Limit);", 4)]
+    [DataRow("return (a + Limit) * b;", 5)]
+    [DataRow("return (int)(a == b ? 0 : Limit);", 3)]
+    [DataRow("return (a > Limit) ? a : b;", 1)]
+    [DataRow("return Plus(ref a);", 3)]
+    [DataRow("Limit = b; return Limit;", 1)]
+    [DataRow("Limit++; return Limit;", 4)]
+    [DataRow("Limit += a; return Limit;", 5)]
+    [DataRow("int[] values = { a, b }; return values[1];", 1)]
+    [DataRow("if (a < b) throw new System.Exception(); return a;", 2)]
+    public void TestMirFallbackPreservesWholeMethod(string body, int expected)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Fallback : SmartContract
+            {
+                private static int Limit = 3;
+                private static int Plus(int value) => value + 1;
+                private static int Plus(ref int value) => ++value;
+                public static int Calc(int a, int b) { {{body}} }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        Assert.IsFalse(res.ctx.DumpMir().Contains("fn Calc(", StringComparison.Ordinal));
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Calc(2, 1));
+    }
+
+    [TestMethod]
+    public void TestMirReturnConversionsAndVoidCalls()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class Returns : SmartContract
+            {
+                public static void Stop(int a) { if (a < 0) return; }
+                public static void Forward(int a) => Stop(a);
+                public static byte[] EmptyBytes() => null;
+                public static string EmptyString() => null;
+                public static long Widen(int x) => x;
+                public static BigInteger Calc(int a, int b)
+                {
+                    Forward(b);
+                    return Widen(a);
+                }
+                public static string Text(string a, string b) => EmptyString() + "!" + b;
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        string dump = res.ctx.DumpMir();
+        foreach (string name in new[] { "Stop", "Forward", "EmptyBytes", "EmptyString", "Widen", "Calc", "Text" })
+            StringAssert.Contains(dump, $"fn {name}(");
+        StringAssert.Contains(dump, "-> bytes");
+        StringAssert.Contains(dump, "-> void");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(-42), contract.Calc(-42, -1));
+        Assert.AreEqual("!x", contract.Text("", "x"));
+    }
+
+    [TestMethod]
+    public void TestIntegerWidthsAndLongShifts()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Widths : SmartContract
+            {
+                public static long Calc(long a, int b)
+                {
+                    const sbyte i8 = -2;
+                    const byte u8 = 3;
+                    const short i16 = -4;
+                    const ushort u16 = 5;
+                    const char c = 'a';
+                    const uint u32 = 7;
+                    const long i64 = -8;
+                    const ulong u64 = 9;
+                    long offset = i8 + u8 + i16 + u16 + c + u32 + i64 + (long)u64;
+                    return (a >>> b) ^ offset;
+                }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(long.MaxValue ^ 107L), contract.Calc(-1, 65));
+    }
+
+    [TestMethod]
+    public void TestRemoveUnreachablePhiInputs()
+    {
+        MirFunction fn = new("Pick", MirType.Int32, [MirType.Int32], ["arg"]);
+        var entry = fn.NewBlock();
+        var dead = fn.NewBlock();
+        var join = fn.NewBlock();
+        int input = fn.NewValue(), unused = fn.NewValue(), phi = fn.NewValue();
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Result = input, Type = MirType.Int32, ParamIndex = 0 });
+        entry.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = join.Id });
+        dead.Insts.Add(new MirInst { Op = MirOp.Const, Result = unused, Type = MirType.Int32, ConstValue = MirConst.FromInt(1, MirIntWidth.Int32) });
+        dead.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = join.Id });
+        join.Insts.Add(new MirInst { Op = MirOp.Phi, Result = phi, Type = MirType.Int32, Args = { input, unused }, PhiBlocks = { entry.Id, dead.Id } });
+        join.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { phi } });
+        MirSsaBuilder.PruneUnreachableBlocks(fn);
+        Assert.HasCount(2, fn.Blocks);
+        Assert.AreEqual(input, join.Insts[0].Args.Single());
+        Assert.AreEqual(entry.Id, join.Insts[0].PhiBlocks.Single());
+        MirSsaBuilder.RemoveTrivialPhis(fn);
+        Assert.AreEqual(MirOp.Ret, join.Insts.Single().Op);
+        Assert.AreEqual(input, join.Insts.Single().Args.Single());
+    }
+
+    [TestMethod]
+    public void TestAggregateLayoutIdentity()
+    {
+        var pair = MirType.Aggregate("Pair", [MirType.Int32, MirType.Bool]);
+        var same = MirType.Aggregate("Pair", [MirType.Int32, MirType.Bool]);
+        Assert.AreEqual(pair, same);
+        Assert.AreEqual(pair.GetHashCode(), same.GetHashCode());
+        Assert.IsTrue(pair.Equals((object)same));
+        Assert.AreNotEqual(pair, MirType.Aggregate("Pair", [MirType.Bool, MirType.Int32]));
+        Assert.AreNotEqual(pair, MirType.Aggregate("Pair", [MirType.Int32]));
+        Assert.AreNotEqual(pair, MirType.Aggregate("Other", [MirType.Int32, MirType.Bool]));
+    }
+
+    [TestMethod]
+    [DataRow("int x = 7, y = 0; int dead = x / y;", "Divide by zero")]
+    [DataRow("int x = 7, y = 0; int dead = x % y;", "Divide by zero")]
+    [DataRow("int x = -2147483648, y = -1; int dead = x / y;", "Overflow")]
+    [DataRow("int x = -2147483648, y = -1; int dead = x % y;", "Overflow")]
+    [DataRow("int x = 2147483647; int dead = checked(x + 1);", "Overflow")]
+    public void TestFoldedOperandsKeepRuntimeExceptions(string body, string message)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Trap : SmartContract
+            {
+                public static int Calc(int a, int b) { {{body}} return 1; }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        var error = Assert.ThrowsExactly<TestException>(() => contract.Calc(0, 0));
+        Assert.AreEqual(message, ((VMUnhandledException)error.InnerException!).ExceptionObject.GetString());
+    }
+
+    [TestMethod]
+    [DataRow("BigInteger x = 5; x <<= 3; return x >> 1;", 20, true)]
+    [DataRow("BigInteger x = 5; return (x << 3) >> 1;", 20, true)]
+    [DataRow("return (a << 2) >> 1;", 12, true)]
+    [DataRow("return checked(a << 2);", 24, false)]
+    [DataRow("checked { a <<= 2; } return a;", 24, false)]
+    public void TestBigIntegerShiftPolicy(string body, int expected, bool lowered)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class Shifts : SmartContract
+            {
+                public static BigInteger Calc(BigInteger a, BigInteger b) { {{body}} }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        Assert.AreEqual(lowered, res.ctx.DumpMir().Contains("fn Calc(", StringComparison.Ordinal));
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Calc(6, 0));
+    }
+
+    [TestMethod]
+    public void TestFoldingOnePhiPreservesOtherEdgeCopies()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Pick : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    int x, y, k;
+                    if (a > b) { x = b; y = a; k = 5; }
+                    else { x = a; y = b; k = 5; }
+                    return k - x + y;
+                }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        string dump = res.ctx.DumpMir();
+        StringAssert.Contains(dump, "Const 5");
+        StringAssert.Contains(dump, "Phi ");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(12), contract.Calc(3, 10));
+        Assert.AreEqual(new BigInteger(12), contract.Calc(10, 3));
     }
 
     [TestMethod]

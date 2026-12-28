@@ -1208,18 +1208,22 @@ internal sealed class MirBuilder
         int cur = read!();
         if (!TryVisitExpr(compound.Value, out int rhs, discardResult: false))
             return false;
-        bool isSmallShift = op is MirOp.Shl or MirOp.Shr or MirOp.UShr &&
-            targetType.IntWidth is MirIntWidth.SByte or MirIntWidth.Byte or MirIntWidth.Int16 or MirIntWidth.UInt16 or MirIntWidth.Char;
+        // Signed small dividends are promoted to int. MinValue / -1 fits in int,
+        // but the conversion back to sbyte or short must still wrap or throw.
+        bool isSmallDivision = op == MirOp.Div && targetType.IntWidth is MirIntWidth.SByte or MirIntWidth.Int16;
+        bool needsNarrowing = isSmallDivision || (op is MirOp.Shl or MirOp.Shr or MirOp.UShr &&
+            targetType.IntWidth is MirIntWidth.SByte or MirIntWidth.Byte or MirIntWidth.Int16 or MirIntWidth.UInt16 or MirIntWidth.Char);
         int updated = Emit(new MirInst
         {
             Op = op.Value,
             Result = _fn.NewValue(),
-            Type = isSmallShift ? MirType.Int32 : targetType,
+            Type = needsNarrowing ? MirType.Int32 : targetType,
             Args = { cur, rhs },
+            SkipDivOverflow = isSmallDivision,
             IsChecked = compound.IsChecked && op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Div or MirOp.Mod,
             Location = Loc(compound.Syntax),
         });
-        if (isSmallShift)
+        if (needsNarrowing)
         {
             updated = Emit(new MirInst
             {

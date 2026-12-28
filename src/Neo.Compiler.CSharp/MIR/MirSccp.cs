@@ -218,6 +218,7 @@ internal static class MirSccp
         {
             if (!execBlocks.Contains(b.Id))
                 continue;
+            int nextPhi = 0;
             for (int i = 0; i < b.Insts.Count; i++)
             {
                 MirInst ins = b.Insts[i];
@@ -232,6 +233,14 @@ internal static class MirSccp
                     ins.LocalId = -1;
                     ins.IsChecked = false;
                     changed = true;
+                }
+                else if (ins.Op == MirOp.Phi)
+                {
+                    // Lowering scans the leading Phi instructions for edge copies.
+                    // Move surviving Phis ahead of any constants folded above.
+                    if (i != nextPhi)
+                        (b.Insts[nextPhi], b.Insts[i]) = (ins, b.Insts[nextPhi]);
+                    nextPhi++;
                 }
                 else if (ins.Op == MirOp.BrIf &&
                     lattice.TryGetValue(ins.Args[0], out LatticeVal cond) &&

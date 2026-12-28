@@ -122,6 +122,7 @@ namespace Neo.Compiler
         public const string UseMirEnvironmentVariable = "NEO_COMPILER_USE_MIR";
 
         private bool? _useMir;
+        internal bool HasExplicitMirOption => _useMir.HasValue;
 
         /// <summary>
         /// Gets or sets whether the experimental IOperation -> Typed SSA MIR pipeline runs
