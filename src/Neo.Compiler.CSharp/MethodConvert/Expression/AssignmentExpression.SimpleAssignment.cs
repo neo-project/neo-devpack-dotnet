@@ -134,8 +134,7 @@ internal partial class MethodConvert
 
         if (fieldSymbol.IsStatic)
         {
-            byte index = _context.AddStaticField(fieldSymbol);
-            AccessSlot(OpCode.STSFLD, index);
+            StoreStaticField(fieldSymbol);
             return;
         }
 
@@ -254,8 +253,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = _context.AddStaticField(field);
-                    AccessSlot(OpCode.STSFLD, index);
+                    StoreStaticField(field);
                 }
                 else
                 {
@@ -311,12 +309,11 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = _context.AddStaticField(field);
                     ConvertExpression(model, right);
                     CopyStructValueBeforeStore(model, field.Type, right);
                     if (leaveResultOnStack)
                         AddInstruction(OpCode.DUP);
-                    AccessSlot(OpCode.STSFLD, index);
+                    StoreStaticField(field);
                 }
                 else
                 {
@@ -435,8 +432,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = _context.AddStaticField(field);
-                    AccessSlot(OpCode.STSFLD, index);
+                    StoreStaticField(field);
                 }
                 else
                 {
@@ -647,9 +643,8 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = _context.AddStaticField(field);
                     AccessSlot(OpCode.LDLOC, valueSlot);
-                    AccessSlot(OpCode.STSFLD, index);
+                    StoreStaticField(field);
                 }
                 else
                 {
@@ -681,8 +676,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = _context.AddStaticField(field);
-                    AccessSlot(OpCode.LDSFLD, index);
+                    LoadStaticField(field);
                 }
                 else
                 {
@@ -741,11 +735,10 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    byte index = _context.AddStaticField(field);
-                    AccessSlot(OpCode.LDSFLD, index);
+                    LoadStaticField(field);
                     EmitComplexAssignmentOperator(model, type, operatorToken, right);
                     AddInstruction(OpCode.DUP);
-                    AccessSlot(OpCode.STSFLD, index);
+                    StoreStaticField(field);
                 }
                 else
                 {
