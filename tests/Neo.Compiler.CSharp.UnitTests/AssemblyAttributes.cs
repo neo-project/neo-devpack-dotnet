@@ -28,6 +28,9 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 //    working directory: Peripheral.UnitTest_Parameters, Peripheral.UnitTest_OutputNameSecurity.
 //  - UnitTest_OptimizerAutomation, which deliberately mutates the optimizer's process-wide
 //    strategy registry to exercise registration and failure paths.
+//  - Multi-hardfork TestEngine tests (ArithmeticStrengthReductionTests, EmptyCollectionOpcodesTests,
+//    UnitTest_NeoIr.Test_OutlinerSkipsLoopOverflowGuards) because Neo 3.11.6
+//    NativeContract.GetContractState mutates shared method descriptor offsets across hardforks.
 // Workers is capped (rather than 0/auto) because this project's tests are heavier than
 // Neo.SmartContract.Framework.UnitTests: each test constructs a full TestEngine (which
 // initializes native contracts) and/or spawns dotnet/MSBuild subprocesses (UnitTest_NewCommand,

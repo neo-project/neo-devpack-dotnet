@@ -27,6 +27,7 @@ using VmMap = Neo.VM.Types.Map;
 namespace Neo.Compiler.CSharp.UnitTests.Optimizer
 {
     [TestClass]
+    [DoNotParallelize]
     public class EmptyCollectionOpcodesTests
     {
         public TestContext TestContext { get; set; } = null!;

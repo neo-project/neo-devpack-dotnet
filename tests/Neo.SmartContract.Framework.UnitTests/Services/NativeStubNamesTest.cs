@@ -23,6 +23,7 @@ using FrameworkPolicy = scfx::Neo.SmartContract.Framework.Native.Policy;
 namespace Neo.SmartContract.Framework.UnitTests.Services
 {
     [TestClass]
+    [DoNotParallelize]
     public class NativeStubNamesTest
     {
         /// <summary>

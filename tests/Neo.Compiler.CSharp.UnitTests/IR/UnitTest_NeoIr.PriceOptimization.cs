@@ -815,6 +815,7 @@ public partial class UnitTest_NeoIr
     }
 
     [TestMethod]
+    [DoNotParallelize]
     public void Test_OutlinerSkipsLoopOverflowGuards()
     {
         const string source = """
