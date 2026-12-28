@@ -1,7 +1,7 @@
 {
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#1": 271431,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#2": 271615,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#3": 271451,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#1": 271537,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#2": 271721,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#3": 271557,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddInt#4": 271107,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddUInt#1": 271015,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_AddUInt#2": 271037,
@@ -15,13 +15,13 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_DivOverflow#2": 271220,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_DivOverflow#3": 271996,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_DivOverflow#4": 271220,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#1": 271443,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#2": 271461,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#3": 271627,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#4": 271461,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#5": 271647,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#6": 271647,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#7": 271647,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#1": 271549,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#2": 271567,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#3": 271733,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#4": 271567,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#5": 271753,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#6": 271753,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulInt#7": 271753,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulUInt#1": 271027,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulUInt#2": 271045,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_MulUInt#3": 271048,
@@ -48,5 +48,5 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_NegateChecked#6": 270846,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_NegateChecked#7": 270740,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_NegateChecked#8": 270740,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_NegateChecked#9": 271783
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Overflow.Test_NegateChecked#9": 271889
 }

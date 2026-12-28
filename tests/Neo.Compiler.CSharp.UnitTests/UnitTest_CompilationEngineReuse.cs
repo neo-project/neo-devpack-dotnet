@@ -489,6 +489,7 @@ public class Contract : SmartContract
 
     [TestMethod]
     [DataRow("Switch.props")]
+    [DataRow(@".\Switch.props")]
     [DataRow("Base.props;Switch.props")]
     [DataRow("Switch.props;Base.props")]
     public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsChanges(string imports)

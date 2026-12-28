@@ -1,7 +1,7 @@
 {
   "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_Add#1": 270879,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_CharToString#1": 271412,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_CharToString#2": 270977,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_CharToString#1": 271326,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_CharToString#2": 270975,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_Compare#1": 271103,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_Compare#2": 271101,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_BigInteger.Test_Compare#3": 271103,

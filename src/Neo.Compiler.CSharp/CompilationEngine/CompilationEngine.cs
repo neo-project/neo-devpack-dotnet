@@ -1394,7 +1394,9 @@ namespace Neo.Compiler
         private static string ExpandStaticProjectPathTokens(string value, string xmlDir)
         {
             string dirWithSep = Path.EndsInDirectorySeparator(xmlDir) ? xmlDir : xmlDir + Path.DirectorySeparatorChar;
-            return value.Replace("$(MSBuildThisFileDirectory)", dirWithSep, StringComparison.OrdinalIgnoreCase);
+            // MSBuild accepts Windows path separators on Unix, where Path.GetFullPath treats them as literal characters.
+            return value.Replace('\\', Path.DirectorySeparatorChar)
+                .Replace("$(MSBuildThisFileDirectory)", dirWithSep, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool TryRegisterCompileIncludeSpec(

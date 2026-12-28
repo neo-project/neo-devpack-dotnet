@@ -33,12 +33,12 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEqualBounds#2": 271127,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEqualBounds#3": 271129,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#1": 273492,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#2": 279270,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#3": 279270,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#4": 279252,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampInvalidBoundsVariants#1": 271318,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampInvalidBoundsVariants#2": 271300,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampInvalidConstantBounds#1": 271318,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#2": 278585,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#3": 278585,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampEvaluationOrderAndNesting#4": 278567,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampInvalidBoundsVariants#1": 270875,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampInvalidBoundsVariants#2": 270875,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampInvalidConstantBounds#1": 270875,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampMoreOverloadsAndExtremes#1": 271132,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampMoreOverloadsAndExtremes#10": 271112,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampMoreOverloadsAndExtremes#11": 271094,
@@ -54,5 +54,5 @@
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampNamedArguments#1": 271109,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampNamedArguments#2": 271109,
   "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampNamedArguments#3": 271110,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampSideEffectValueWithConstantBounds#1": 272957
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_MathClamp.TestClampSideEffectValueWithConstantBounds#1": 272820
 }
