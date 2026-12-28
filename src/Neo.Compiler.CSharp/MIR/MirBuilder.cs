@@ -353,13 +353,8 @@ internal sealed class MirBuilder
             case IReturnOperation ret:
                 return VisitReturn(ret);
 
-            case IThrowOperation thr:
-                {
-                    if (thr.Exception is null)
-                        return false;
-                    Emit(new MirInst { Op = MirOp.Throw, Type = MirType.Void, Location = Loc(thr.Syntax) });
-                    return true;
-                }
+            case IThrowOperation:
+                return false;
 
             case IConditionalOperation cond:
                 return VisitConditionalStmt(cond);
@@ -1205,15 +1200,14 @@ internal sealed class MirBuilder
             return false;
         if (op == MirOp.Add && targetType.Kind == MirTypeKind.String && compound.Value.Type?.SpecialType != SpecialType.System_String)
             return false;
-        if (!TryVisitExpr(compound.Value, out int rhs, discardResult: false))
-            return false;
-
         if (op == MirOp.UShr && targetType.IntWidth == MirIntWidth.BigInt)
             return false;
         if (op == MirOp.Shl && targetType.IntWidth == MirIntWidth.BigInt && IsInCheckedContext(compound.Syntax))
             return false;
 
         int cur = read!();
+        if (!TryVisitExpr(compound.Value, out int rhs, discardResult: false))
+            return false;
         bool isSmallShift = op is MirOp.Shl or MirOp.Shr or MirOp.UShr &&
             targetType.IntWidth is MirIntWidth.SByte or MirIntWidth.Byte or MirIntWidth.Int16 or MirIntWidth.UInt16 or MirIntWidth.Char;
         int updated = Emit(new MirInst

@@ -64,6 +64,14 @@ public class UnitTest_Mir
         public abstract BigInteger ModUnchk(BigInteger a, BigInteger b);
         [DisplayName("makeVal")]
         public abstract BigInteger MakeVal();
+        [DisplayName("deadDiv")]
+        public abstract BigInteger DeadDiv(BigInteger x);
+        [DisplayName("selfAdd")]
+        public abstract BigInteger SelfAdd(BigInteger x);
+        [DisplayName("throwMsg")]
+        public abstract BigInteger ThrowMsg();
+        [DisplayName("abortMsg")]
+        public abstract BigInteger AbortMsg();
     }
 
     private static (Neo.SmartContract.NefFile nef, Neo.SmartContract.Manifest.ContractManifest manifest, CompilationContext ctx) Compile(
@@ -569,6 +577,30 @@ public class UnitTest_Mir
 
                 [DisplayName("makeVal")]
                 public static int MakeVal() => Make().X;
+
+                [DisplayName("deadDiv")]
+                public static int DeadDiv(int x)
+                {
+                    int ignored = unchecked(x / -1);
+                    return 1;
+                }
+
+                [DisplayName("selfAdd")]
+                public static int SelfAdd(int x)
+                {
+                    x += x++;
+                    return x;
+                }
+
+                [DisplayName("throwMsg")]
+                public static int ThrowMsg() => throw new System.Exception("boom");
+
+                [DisplayName("abortMsg")]
+                public static int AbortMsg()
+                {
+                    try { throw new Neo.SmartContract.Framework.UncatchableException(); }
+                    catch (System.Exception) { return 99; }
+                }
             }
             """;
 
@@ -580,7 +612,11 @@ public class UnitTest_Mir
         StringAssert.Contains(dump, "fn Cat(");
         StringAssert.Contains(dump, "fn DivUnchk(");
         StringAssert.Contains(dump, "fn ModUnchk(");
+        StringAssert.Contains(dump, "fn DeadDiv(");
+        StringAssert.Contains(dump, "fn SelfAdd(");
         Assert.IsFalse(dump.Contains("fn Make(", StringComparison.Ordinal), $"Expected fallback for user-defined return conversion:\n{dump}");
+        Assert.IsFalse(dump.Contains("fn ThrowMsg(", StringComparison.Ordinal), $"Expected fallback for throw:\n{dump}");
+        Assert.IsFalse(dump.Contains("fn AbortMsg(", StringComparison.Ordinal), $"Expected fallback for UncatchableException:\n{dump}");
 
         var contract = new TestEngine(true).Deploy<EdgeContract>(mirRes.nef, mirRes.manifest);
         Assert.AreEqual(BigInteger.One, contract.CastRole(1));
@@ -598,5 +634,12 @@ public class UnitTest_Mir
         var modEx = Assert.ThrowsExactly<TestException>(() => contract.ModUnchk(int.MinValue, -1));
         Assert.AreEqual("Overflow", ((VMUnhandledException)modEx.InnerException!).ExceptionObject.GetString());
         Assert.AreEqual(new BigInteger(57), contract.MakeVal());
+        Assert.AreEqual(BigInteger.One, contract.DeadDiv(42));
+        var deadDivEx = Assert.ThrowsExactly<TestException>(() => contract.DeadDiv(int.MinValue));
+        Assert.AreEqual("Overflow", ((VMUnhandledException)deadDivEx.InnerException!).ExceptionObject.GetString());
+        Assert.AreEqual(new BigInteger(10), contract.SelfAdd(5));
+        var throwEx = Assert.ThrowsExactly<TestException>(() => contract.ThrowMsg());
+        Assert.AreEqual("boom", ((VMUnhandledException)throwEx.InnerException!).ExceptionObject.GetString());
+        Assert.ThrowsExactly<TestException>(() => contract.AbortMsg());
     }
 }

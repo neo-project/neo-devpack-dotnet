@@ -60,12 +60,14 @@ internal static class MirDce
                 divDef.ConstValue?.Value is not BigInteger d ||
                 d.IsZero)
                 return false;
-            if (d == -1 && MirType.TryGetIntRange(ins.Type.IntWidth, out BigInteger min, out _, out _) &&
-                defByVal.TryGetValue(ins.Args[0], out MirInst? numDef) &&
-                numDef.Op == MirOp.Const &&
-                numDef.ConstValue?.Value is BigInteger n &&
-                n == min)
-                return false;
+            if (d == -1 && !ins.SkipDivOverflow && ins.Type.IntWidth is MirIntWidth.Int32 or MirIntWidth.Int64)
+            {
+                return defByVal.TryGetValue(ins.Args[0], out MirInst? numDef) &&
+                    numDef.Op == MirOp.Const &&
+                    numDef.ConstValue?.Value is BigInteger n &&
+                    MirType.TryGetIntRange(ins.Type.IntWidth, out BigInteger min, out _, out _) &&
+                    n != min;
+            }
             return true;
         }
 
