@@ -4368,6 +4368,10 @@ internal partial class MethodConvert
                 case BlockSyntax block:
                     return block.Statements.Any(s =>
                         (!IsUnreachableStatement(semanticModel, s) || ContainsLabeledStatement(s)) && MayThrow(s));
+                case CheckedStatementSyntax checkedStmt:
+                    return MayThrow(checkedStmt.Block);
+                case CheckedExpressionSyntax checkedExpr:
+                    return MayThrow(checkedExpr.Expression);
                 case EmptyStatementSyntax:
                 case BreakStatementSyntax:
                 case ContinueStatementSyntax:

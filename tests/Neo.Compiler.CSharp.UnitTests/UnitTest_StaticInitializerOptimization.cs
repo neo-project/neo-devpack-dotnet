@@ -4523,6 +4523,13 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.None, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
     [DataRow(CompilationOptions.OptimizationType.All, "string s = \"x\"; s ??= Helper.Ping().ToString(); return 1;")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { checked { return 1; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { checked { return 1; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { checked { return 1; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { unchecked { return 1; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { unchecked { return 1; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { unchecked { return 1; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { int x = 1; return checked(x); } catch { return Helper.Ping(); }")]
     public void UnusedDelegateTargetsAndUnreachableCallsSkipStaticInitializer(
         CompilationOptions.OptimizationType optimization,
         string body)
@@ -4624,6 +4631,9 @@ public class UnitTest_StaticInitializerOptimization
     [DataRow(CompilationOptions.OptimizationType.None, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
     [DataRow(CompilationOptions.OptimizationType.Basic, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
     [DataRow(CompilationOptions.OptimizationType.All, "string? s = null; s ??= Helper.Ping().ToString(); return s == null ? 0 : 42;")]
+    [DataRow(CompilationOptions.OptimizationType.None, "try { checked { int x = 1; return x + 2147483647; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.Basic, "try { checked { int x = 1; return x + 2147483647; } } catch { return Helper.Ping(); }")]
+    [DataRow(CompilationOptions.OptimizationType.All, "try { checked { int x = 1; return x + 2147483647; } } catch { return Helper.Ping(); }")]
     public void ReachableDelegateTargetsAndHandlersRunStaticInitializer(
         CompilationOptions.OptimizationType optimization,
         string body)
