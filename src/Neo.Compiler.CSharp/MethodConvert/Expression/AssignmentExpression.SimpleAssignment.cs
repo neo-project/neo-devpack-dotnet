@@ -693,16 +693,14 @@ internal partial class MethodConvert
 
     private void ConvertConditionalMemberBindingCoalesceAssignment(SemanticModel model, MemberBindingExpressionSyntax memberBinding, ExpressionSyntax right, byte receiverSlot)
     {
-        JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
 
         LoadConditionalMemberBindingValue(model, memberBinding, receiverSlot);
-        AddInstruction(OpCode.DUP);
-        AddInstruction(OpCode.ISNULL);
-        Jump(OpCode.JMPIF_L, assignmentTarget);
-        Jump(OpCode.JMP_L, endTarget);
+        Dup();
+        IsNull();
+        JumpIfFalseLong(endTarget);
 
-        assignmentTarget.Instruction = AddInstruction(OpCode.DROP);
+        Drop();
         byte valueSlot = StoreConditionalAssignmentValue(model, right);
         StoreConditionalMemberBindingValue(model, memberBinding, valueSlot, receiverSlot);
         AccessSlot(OpCode.LDLOC, valueSlot);
@@ -791,16 +789,14 @@ internal partial class MethodConvert
     private void ConvertConditionalElementBindingCoalesceAssignment(SemanticModel model, ElementBindingExpressionSyntax elementBinding, ExpressionSyntax right, byte receiverSlot, ITypeSymbol receiverType)
     {
         byte[] indexSlots = StoreConditionalElementIndices(model, elementBinding, receiverType);
-        JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
 
         LoadConditionalElementBindingValue(model, elementBinding, receiverSlot, receiverType, indexSlots);
-        AddInstruction(OpCode.DUP);
-        AddInstruction(OpCode.ISNULL);
-        Jump(OpCode.JMPIF_L, assignmentTarget);
-        Jump(OpCode.JMP_L, endTarget);
+        Dup();
+        IsNull();
+        JumpIfFalseLong(endTarget);
 
-        assignmentTarget.Instruction = AddInstruction(OpCode.DROP);
+        Drop();
         byte valueSlot = StoreConditionalAssignmentValue(model, right);
         StoreConditionalElementBindingValue(model, elementBinding, valueSlot, receiverSlot, receiverType, indexSlots);
         AccessSlot(OpCode.LDLOC, valueSlot);
