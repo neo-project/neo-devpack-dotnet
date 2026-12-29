@@ -1072,16 +1072,39 @@ internal sealed class MirBuilder
                 result = operand;
                 return true;
             case UnaryOperatorKind.Minus when resType.Kind == MirTypeKind.Int:
-                result = Emit(new MirInst
                 {
-                    Op = MirOp.Neg,
-                    Result = _fn.NewValue(),
-                    Type = resType,
-                    Args = { operand },
-                    IsChecked = IsInCheckedContext(un.Syntax),
-                    Location = Loc(un.Syntax),
-                });
-                return true;
+                    IOperation opUn = un.Operand;
+                    while (opUn is IParenthesizedOperation p)
+                        opUn = p.Operand;
+                    while (opUn is IConversionOperation c && !c.Conversion.IsUserDefined && c.Operand.Type is not null &&
+                        MirType.TryFromRoslyn(c.Type, out MirType ct) &&
+                        MirType.TryFromRoslyn(c.Operand.Type, out MirType ot) &&
+                        ct.Kind == MirTypeKind.Int && ot.Kind == MirTypeKind.Int &&
+                        MirType.IsWideningInt(ot.IntWidth, ct.IntWidth))
+                    {
+                        opUn = c.Operand;
+                    }
+                    bool skipNegRange = false;
+                    if (MirType.TryFromRoslyn(opUn.Type, out MirType opType) && opType.Kind == MirTypeKind.Int)
+                    {
+                        skipNegRange =
+                            (resType.IntWidth == MirIntWidth.Int32 &&
+                             opType.IntWidth is MirIntWidth.SByte or MirIntWidth.Byte or MirIntWidth.Int16 or MirIntWidth.UInt16 or MirIntWidth.Char) ||
+                            (resType.IntWidth == MirIntWidth.Int64 &&
+                             opType.IntWidth is MirIntWidth.SByte or MirIntWidth.Byte or MirIntWidth.Int16 or MirIntWidth.UInt16 or MirIntWidth.Char or MirIntWidth.Int32 or MirIntWidth.UInt32);
+                    }
+                    result = Emit(new MirInst
+                    {
+                        Op = MirOp.Neg,
+                        Result = _fn.NewValue(),
+                        Type = resType,
+                        Args = { operand },
+                        IsChecked = IsInCheckedContext(un.Syntax),
+                        SkipRangeCheck = skipNegRange,
+                        Location = Loc(un.Syntax),
+                    });
+                    return true;
+                }
             case UnaryOperatorKind.Not when resType.Kind == MirTypeKind.Bool:
                 result = EmitNot(operand, un.Syntax);
                 return true;

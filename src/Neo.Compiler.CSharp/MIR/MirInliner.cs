@@ -32,7 +32,7 @@ internal static class MirInliner
     private const int MaxCallerInsts = 250;
     private const int MaxCallerLocals = 160;
 
-    public static void Run(
+    public static bool Run(
         MirFunction fn,
         IMethodSymbol rootSymbol,
         SemanticModel rootModel,
@@ -40,7 +40,8 @@ internal static class MirInliner
         List<IMethodSymbol> externCallees)
     {
         HashSet<IMethodSymbol> active = new(SymbolEqualityComparer.Default) { rootSymbol };
-        InlineInto(fn, rootModel.Compilation, active, depth: 0);
+        if (!InlineInto(fn, rootModel.Compilation, active, depth: 0))
+            return false;
         fn.RebuildCfgEdges();
 
         // Rebuild direct and extern callees from remaining calls so fully-inlined helpers are skipped.
@@ -58,16 +59,17 @@ internal static class MirInliner
                     externCallees.Add(ins.CalleeSymbol);
             }
         }
+        return true;
     }
 
-    private static void InlineInto(
+    private static bool InlineInto(
         MirFunction caller,
         Compilation compilation,
         HashSet<IMethodSymbol> active,
         int depth)
     {
         if (depth >= MaxInlineDepth)
-            return;
+            return true;
 
         bool changed = true;
         while (changed)
@@ -75,7 +77,7 @@ internal static class MirInliner
             changed = false;
             int totalInsts = caller.Blocks.Sum(static b => b.Insts.Count);
             if (totalInsts >= MaxCallerInsts || caller.Locals.Count >= MaxCallerLocals)
-                return;
+                return true;
 
             for (int bi = 0; bi < caller.Blocks.Count; bi++)
             {
@@ -105,7 +107,11 @@ internal static class MirInliner
                 SemanticModel calleeModel = compilation.GetSemanticModel(calleeSyntax.SyntaxTree);
                 if (!MirBuilder.TryBuild(calleeSym, calleeSyntax, calleeModel, caller.IsCheckedDefault, out MirFunction? callee, out _, out _) ||
                     callee is null)
+                {
+                    if (calleeSym.IsAggressiveInlineMethod())
+                        return false;
                     continue;
+                }
 
                 int calleeInsts = callee.Blocks.Sum(static b => b.Insts.Count);
                 if (callee.Blocks.Count == 0 ||
@@ -117,8 +123,10 @@ internal static class MirInliner
 
                 if (depth + 1 < MaxInlineDepth && active.Add(calleeSym))
                 {
-                    InlineInto(callee, compilation, active, depth + 1);
+                    bool ok = InlineInto(callee, compilation, active, depth + 1);
                     active.Remove(calleeSym);
+                    if (!ok)
+                        return false;
                     calleeInsts = callee.Blocks.Sum(static b => b.Insts.Count);
                     if (callee.Blocks.Count > MaxCalleeBlocks ||
                         calleeInsts > MaxCalleeInsts ||
@@ -132,6 +140,7 @@ internal static class MirInliner
                 break;
             }
         }
+        return true;
     }
 
     private static bool CanInlineCandidate(IMethodSymbol symbol, HashSet<IMethodSymbol> active)

@@ -26,6 +26,14 @@ namespace Neo.Compiler.MIR;
 /// </summary>
 internal static class MirLowerer
 {
+    private readonly record struct SlotLoc(byte Index, bool IsArg);
+
+    private static void EmitLoadSlot(MethodConvert method, SlotLoc slot, LocationInformation? loc) =>
+        method.EmitMirSlot(slot.IsArg ? OpCode.LDARG : OpCode.LDLOC, slot.Index, loc);
+
+    private static void EmitStoreSlot(MethodConvert method, SlotLoc slot, LocationInformation? loc) =>
+        method.EmitMirSlot(slot.IsArg ? OpCode.STARG : OpCode.STLOC, slot.Index, loc);
+
     public static bool TryLower(
         MirFunction fn,
         MethodConvert method,
@@ -36,8 +44,11 @@ internal static class MirLowerer
             return false;
 
         NormalizeDegenerateBranches(fn);
+        TailDuplicatePhiReturns(fn);
         SplitCriticalEdges(fn);
         fn.RebuildCfgEdges();
+        Dictionary<int, int> blockDepth = ComputeLoopDepths(fn);
+        OrderBlocksForEmission(fn, blockDepth);
 
         Dictionary<int, MirBlock> byId = fn.Blocks.ToDictionary(static b => b.Id);
         Dictionary<int, MirInst> defByVal = [];
@@ -82,9 +93,6 @@ internal static class MirLowerer
         HashSet<MirInst> stackifiedInsts = new(ReferenceEqualityComparer.Instance);
         ComputeStackified(fn, defByVal, valBlock, useCount, remat, rematInsts, externCallees, stackified, stackifiedInsts);
 
-        // Compute loop depths for hot-slot priority (slots 0..6 use 1-byte LDLOC0..6/STLOC0..6).
-        Dictionary<int, int> blockDepth = ComputeLoopDepths(fn);
-
         // Collect all virtual registers needing NeoVM local slots.
         HashSet<int> vregs = [];
         Dictionary<int, int> aggLocalVreg = [];
@@ -102,7 +110,8 @@ internal static class MirLowerer
         {
             foreach (MirInst ins in b.Insts)
             {
-                if (ins.HasResult && !stackified.Contains(ins.Result) && !remat.Contains(ins.Result))
+                if (ins.HasResult && !stackified.Contains(ins.Result) && !remat.Contains(ins.Result) &&
+                    (ins.Op == MirOp.Phi || useCount.GetValueOrDefault(ins.Result) > 0))
                     vregs.Add(ins.Result);
                 if (ins.Op == MirOp.Phi)
                 {
@@ -157,31 +166,34 @@ internal static class MirLowerer
         }
 
         // Greedy graph coloring ordered by hotness (descending weight), then degree, preferring affinity neighbor color.
-        Dictionary<int, byte> slotOf = [];
+        Dictionary<int, SlotLoc> slotOf = [];
+        PreAssignParamPhiSlots(fn, vregs, useCount, blockDepth, defByVal, slotOf);
+
         List<int> order = vregs
+            .Where(v => !slotOf.ContainsKey(v))
             .OrderByDescending(v => weight[v])
             .ThenByDescending(v => interference[v].Count)
             .ThenBy(static v => v)
             .ToList();
 
-        int maxSlotUsed = -1;
+        int maxLocUsed = -1;
         Span<bool> forbidden = stackalloc bool[byte.MaxValue + 1];
         foreach (int v in order)
         {
             forbidden.Clear();
             foreach (int other in interference[v])
             {
-                if (slotOf.TryGetValue(other, out byte used))
-                    forbidden[used] = true;
+                if (slotOf.TryGetValue(other, out SlotLoc used) && !used.IsArg)
+                    forbidden[used.Index] = true;
             }
             int chosen = -1;
             if (affinities.TryGetValue(v, out var prefs))
             {
                 foreach (int neighbor in prefs)
                 {
-                    if (slotOf.TryGetValue(neighbor, out byte prefSlot) && !forbidden[prefSlot])
+                    if (slotOf.TryGetValue(neighbor, out SlotLoc prefSlot) && !prefSlot.IsArg && !forbidden[prefSlot.Index])
                     {
-                        chosen = prefSlot;
+                        chosen = prefSlot.Index;
                         break;
                     }
                 }
@@ -199,32 +211,40 @@ internal static class MirLowerer
             }
             if (chosen < 0)
                 return false;
-            slotOf[v] = (byte)chosen;
-            if (chosen > maxSlotUsed)
-                maxSlotUsed = chosen;
+            slotOf[v] = new SlotLoc((byte)chosen, IsArg: false);
+            if (chosen > maxLocUsed)
+                maxLocUsed = chosen;
         }
 
-        int totalSlots = maxSlotUsed + 1;
+        int totalSlots = maxLocUsed + 1;
         if (totalSlots > byte.MaxValue)
             return false;
 
         // Map outgoing edge (pred -> succ) to parallel Phi copies (reg or remat source).
-        Dictionary<(int Pred, int Succ), List<(byte Dst, int SrcVal, byte? SrcSlot)>> phiCopies = [];
+        Dictionary<(int Pred, int Succ), List<(SlotLoc Dst, int SrcVal, SlotLoc? SrcSlot)>> phiCopies = [];
         foreach (MirBlock succ in fn.Blocks)
         {
             foreach (MirInst ins in succ.Insts)
             {
                 if (ins.Op != MirOp.Phi)
                     break;
-                byte dstSlot = slotOf[ins.Result];
+                SlotLoc dstSlot = slotOf[ins.Result];
                 for (int i = 0; i < ins.Args.Count; i++)
                 {
                     int srcVal = ins.Args[i];
                     int predId = ins.PhiBlocks[i];
-                    byte? srcSlot = null;
-                    if (!remat.Contains(srcVal))
+                    SlotLoc? srcSlot = null;
+                    if (remat.Contains(srcVal))
                     {
-                        if (!slotOf.TryGetValue(srcVal, out byte resolved))
+                        if (dstSlot.IsArg &&
+                            defByVal.TryGetValue(srcVal, out MirInst? srcDef) &&
+                            srcDef.Op == MirOp.Param &&
+                            srcDef.ParamIndex == dstSlot.Index)
+                            continue;
+                    }
+                    else
+                    {
+                        if (!slotOf.TryGetValue(srcVal, out SlotLoc resolved))
                             return false;
                         if (dstSlot == resolved)
                             continue;
@@ -249,8 +269,9 @@ internal static class MirLowerer
         method.PrepareMirOutput(totalSlots);
         foreach (MirLocal l in fn.Locals)
         {
-            if (l.Symbol is not null && l.IsAggregate && aggLocalVreg.TryGetValue(l.Id, out int vid) && slotOf.TryGetValue(vid, out byte aggSlot))
-                method.RecordMirLocal(l.Symbol, aggSlot);
+            if (l.Symbol is not null && l.IsAggregate && aggLocalVreg.TryGetValue(l.Id, out int vid) &&
+                slotOf.TryGetValue(vid, out SlotLoc aggSlot) && !aggSlot.IsArg)
+                method.RecordMirLocal(l.Symbol, aggSlot.Index);
         }
 
         for (int bi = 0; bi < fn.Blocks.Count; bi++)
@@ -272,7 +293,7 @@ internal static class MirLowerer
                 }
                 else
                 {
-                    method.EmitMirSlot(OpCode.LDLOC, slotOf[valId], fallbackLoc);
+                    EmitLoadSlot(method, slotOf[valId], fallbackLoc);
                 }
             }
 
@@ -290,12 +311,12 @@ internal static class MirLowerer
                         break;
 
                     case MirOp.LoadLocal:
-                        method.EmitMirSlot(OpCode.LDLOC, slotOf[aggLocalVreg[ins.LocalId]], loc);
+                        EmitLoadSlot(method, slotOf[aggLocalVreg[ins.LocalId]], loc);
                         break;
 
                     case MirOp.StoreLocal:
                         EmitValue(ins.Args[0], loc);
-                        method.EmitMirSlot(OpCode.STLOC, slotOf[aggLocalVreg[ins.LocalId]], loc);
+                        EmitStoreSlot(method, slotOf[aggLocalVreg[ins.LocalId]], loc);
                         break;
 
                     case MirOp.Copy:
@@ -464,9 +485,24 @@ internal static class MirLowerer
 
                     case MirOp.Neg:
                         EmitValue(ins.Args[0], loc);
-                        method.EmitMirOp(OpCode.NEGATE, loc);
-                        if (!ins.SkipRangeCheck)
-                            EmitEnsureRange(method, ins.Type.IntWidth, ins.IsChecked, loc);
+                        if (!ins.SkipRangeCheck && !ins.IsChecked && ins.Type.IntWidth is MirIntWidth.Int32 or MirIntWidth.Int64)
+                        {
+                            BigInteger minVal = ins.Type.IntWidth == MirIntWidth.Int64 ? long.MinValue : int.MinValue;
+                            JumpTarget negateTarget = new();
+                            JumpTarget endTarget = new();
+                            method.EmitMirOp(OpCode.DUP, loc);
+                            method.EmitMirPushInt(minVal, loc);
+                            method.EmitMirJump(OpCode.JMPNE_L, negateTarget, loc);
+                            method.EmitMirJump(OpCode.JMP_L, endTarget, loc);
+                            negateTarget.Instruction = method.EmitMirOp(OpCode.NEGATE, loc);
+                            endTarget.Instruction = method.EmitMirOp(OpCode.NOP, loc);
+                        }
+                        else
+                        {
+                            method.EmitMirOp(OpCode.NEGATE, loc);
+                            if (!ins.SkipRangeCheck)
+                                EmitEnsureRange(method, ins.Type.IntWidth, ins.IsChecked, loc);
+                        }
                         break;
 
                     case MirOp.Not:
@@ -484,8 +520,7 @@ internal static class MirLowerer
                     case MirOp.Convert:
                         EmitValue(ins.Args[0], loc);
                         if (!ins.SkipRangeCheck && ins.CastWidth != MirIntWidth.BigInt && ins.Type.Kind == MirTypeKind.Int)
-                            EmitEnsureRange(method, ins.CastWidth, ins.IsChecked, loc,
-                                throwValue: defByVal[ins.Args[0]].Type.IntWidth == MirIntWidth.BigInt);
+                            EmitEnsureRange(method, ins.CastWidth, ins.IsChecked, loc);
                         break;
 
                     case MirOp.AllocAggregate:
@@ -635,7 +670,12 @@ internal static class MirLowerer
                 }
 
                 if (!isStackExpr && ins.HasResult && ins.Op != MirOp.Phi)
-                    method.EmitMirSlot(OpCode.STLOC, slotOf[ins.Result], loc);
+                {
+                    if (slotOf.TryGetValue(ins.Result, out SlotLoc dstSlot))
+                        EmitStoreSlot(method, dstSlot, loc);
+                    else
+                        method.EmitMirOp(OpCode.DROP, loc);
+                }
             }
 
             foreach (MirInst ins in b.Insts)
@@ -662,6 +702,307 @@ internal static class MirLowerer
                 term.Op = MirOp.Br;
                 term.FalseBlock = -1;
                 term.Args.Clear();
+            }
+        }
+    }
+
+    private static void TailDuplicatePhiReturns(MirFunction fn)
+    {
+        if (fn.Blocks.Count <= 1)
+            return;
+
+        fn.RebuildCfgEdges();
+        Dictionary<int, MirBlock> byId = fn.Blocks.ToDictionary(static b => b.Id);
+        Dictionary<int, MirInst> defByVal = [];
+        Dictionary<int, int> useCount = [];
+        foreach (MirBlock b in fn.Blocks)
+        {
+            foreach (MirInst ins in b.Insts)
+            {
+                if (ins.HasResult)
+                    defByVal[ins.Result] = ins;
+                foreach (int arg in ins.Args)
+                    useCount[arg] = useCount.GetValueOrDefault(arg) + 1;
+            }
+        }
+
+        int entryId = fn.Blocks[0].Id;
+        bool changed = false;
+        foreach (MirBlock m in fn.Blocks.ToList())
+        {
+            if (m.Id == entryId || m.Preds.Count == 0)
+                continue;
+
+            // Case 1: M is { phi %r = ...; ret %r } with %r only used by ret.
+            if (m.Insts.Count == 2 &&
+                m.Insts[0] is { Op: MirOp.Phi } phi &&
+                m.Insts[1] is { Op: MirOp.Ret } retPhi &&
+                retPhi.Args.Count == 1 &&
+                retPhi.Args[0] == phi.Result &&
+                useCount.GetValueOrDefault(phi.Result) == 1)
+            {
+                Dictionary<int, int> valByPred = [];
+                for (int i = 0; i < phi.PhiBlocks.Count; i++)
+                    valByPred[phi.PhiBlocks[i]] = phi.Args[i];
+
+                foreach (int predId in m.Preds.ToList())
+                {
+                    if (!valByPred.TryGetValue(predId, out int incomingVal))
+                        continue;
+                    MirBlock pred = byId[predId];
+                    MirInst? term = pred.Terminator;
+                    if (term is null)
+                        continue;
+
+                    if (term.Op == MirOp.Br && term.TrueBlock == m.Id)
+                    {
+                        term.Op = MirOp.Ret;
+                        term.TrueBlock = -1;
+                        term.FalseBlock = -1;
+                        term.Args.Clear();
+                        term.Args.Add(incomingVal);
+                        term.Location ??= retPhi.Location;
+                        changed = true;
+                    }
+                    else if (term.Op == MirOp.BrIf)
+                    {
+                        MirBlock retBlk = fn.NewBlock();
+                        byId[retBlk.Id] = retBlk;
+                        retBlk.Insts.Add(new MirInst
+                        {
+                            Op = MirOp.Ret,
+                            Type = MirType.Void,
+                            Args = { incomingVal },
+                            Location = retPhi.Location,
+                        });
+                        if (term.TrueBlock == m.Id)
+                            term.TrueBlock = retBlk.Id;
+                        if (term.FalseBlock == m.Id)
+                            term.FalseBlock = retBlk.Id;
+                        changed = true;
+                    }
+                }
+            }
+            // Case 2: M is a 1-instruction trivial ret (void, Const, or Param).
+            else if (IsTrivialRetBlock(m, defByVal))
+            {
+                MirInst retInst = m.Insts[0];
+                foreach (int predId in m.Preds.ToList())
+                {
+                    MirBlock pred = byId[predId];
+                    if (pred.Terminator is { Op: MirOp.Br } br && br.TrueBlock == m.Id)
+                    {
+                        br.Op = MirOp.Ret;
+                        br.TrueBlock = -1;
+                        br.FalseBlock = -1;
+                        br.Args.Clear();
+                        br.Args.AddRange(retInst.Args);
+                        br.Location ??= retInst.Location;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        if (changed)
+            PruneUnreachableBlocks(fn);
+    }
+
+    private static bool IsTrivialRetBlock(MirBlock b, Dictionary<int, MirInst> defByVal) =>
+        b.Insts.Count == 1 &&
+        b.Insts[0].Op == MirOp.Ret &&
+        (b.Insts[0].Args.Count == 0 ||
+         (b.Insts[0].Args.Count == 1 &&
+          defByVal.TryGetValue(b.Insts[0].Args[0], out MirInst? d) &&
+          d.Op is MirOp.Const or MirOp.Param));
+
+    private static void PruneUnreachableBlocks(MirFunction fn)
+    {
+        if (fn.Blocks.Count == 0)
+            return;
+        fn.RebuildCfgEdges();
+        Dictionary<int, MirBlock> byId = fn.Blocks.ToDictionary(static b => b.Id);
+        HashSet<int> reachable = [];
+        Queue<int> queue = new();
+        reachable.Add(fn.Blocks[0].Id);
+        queue.Enqueue(fn.Blocks[0].Id);
+        while (queue.Count > 0)
+        {
+            MirBlock cur = byId[queue.Dequeue()];
+            foreach (int succ in cur.Succs)
+            {
+                if (reachable.Add(succ))
+                    queue.Enqueue(succ);
+            }
+        }
+        fn.Blocks.RemoveAll(b => !reachable.Contains(b.Id));
+        fn.RebuildCfgEdges();
+    }
+
+    private static void OrderBlocksForEmission(MirFunction fn, Dictionary<int, int> blockDepth)
+    {
+        if (fn.Blocks.Count <= 2)
+            return;
+
+        Dictionary<int, MirBlock> byId = fn.Blocks.ToDictionary(static b => b.Id);
+        Dictionary<int, MirInst> defByVal = [];
+        foreach (MirBlock b in fn.Blocks)
+        {
+            foreach (MirInst ins in b.Insts)
+            {
+                if (ins.HasResult)
+                    defByVal[ins.Result] = ins;
+            }
+        }
+
+        List<MirBlock> ordered = new(fn.Blocks.Count);
+        HashSet<int> placed = [];
+        Stack<int> deferred = new();
+        int curId = fn.Blocks[0].Id;
+
+        while (true)
+        {
+            if (placed.Add(curId))
+            {
+                MirBlock cur = byId[curId];
+                ordered.Add(cur);
+                MirInst? term = cur.Terminator;
+                if (term?.Op == MirOp.Br && !placed.Contains(term.TrueBlock))
+                {
+                    curId = term.TrueBlock;
+                    continue;
+                }
+                if (term?.Op == MirOp.BrIf)
+                {
+                    bool tOpen = !placed.Contains(term.TrueBlock);
+                    bool fOpen = !placed.Contains(term.FalseBlock);
+                    if (tOpen && !fOpen)
+                    {
+                        curId = term.TrueBlock;
+                        continue;
+                    }
+                    if (fOpen && !tOpen)
+                    {
+                        curId = term.FalseBlock;
+                        continue;
+                    }
+                    if (tOpen && fOpen)
+                    {
+                        MirBlock tBlk = byId[term.TrueBlock];
+                        MirBlock fBlk = byId[term.FalseBlock];
+                        bool tRet = IsTrivialRetBlock(tBlk, defByVal);
+                        bool fRet = IsTrivialRetBlock(fBlk, defByVal);
+                        int nextId;
+                        int deferId;
+                        if (fRet && !tRet)
+                        {
+                            if (fBlk.Preds.Count == 1)
+                            {
+                                nextId = fBlk.Id;
+                                deferId = tBlk.Id;
+                            }
+                            else
+                            {
+                                nextId = tBlk.Id;
+                                deferId = fBlk.Id;
+                            }
+                        }
+                        else if (tRet && !fRet)
+                        {
+                            nextId = fBlk.Id;
+                            deferId = tBlk.Id;
+                        }
+                        else if (tBlk.Preds.Count == 1 && fBlk.Preds.Count == 1 &&
+                            tBlk.Terminator?.Op == MirOp.BrIf && fBlk.Terminator?.Op == MirOp.BrIf)
+                        {
+                            nextId = tBlk.Id;
+                            deferId = fBlk.Id;
+                        }
+                        else if (blockDepth.GetValueOrDefault(tBlk.Id) > blockDepth.GetValueOrDefault(fBlk.Id))
+                        {
+                            nextId = tBlk.Id;
+                            deferId = fBlk.Id;
+                        }
+                        else
+                        {
+                            nextId = fBlk.Id;
+                            deferId = tBlk.Id;
+                        }
+                        deferred.Push(deferId);
+                        curId = nextId;
+                        continue;
+                    }
+                }
+            }
+
+            bool found = false;
+            while (deferred.Count > 0)
+            {
+                int cand = deferred.Pop();
+                if (!placed.Contains(cand))
+                {
+                    curId = cand;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                break;
+        }
+
+        if (ordered.Count > 0)
+        {
+            fn.Blocks.Clear();
+            fn.Blocks.AddRange(ordered);
+        }
+    }
+
+    private static void PreAssignParamPhiSlots(
+        MirFunction fn,
+        HashSet<int> vregs,
+        Dictionary<int, int> useCount,
+        Dictionary<int, int> blockDepth,
+        Dictionary<int, MirInst> defByVal,
+        Dictionary<int, SlotLoc> slotOf)
+    {
+        Dictionary<int, int> paramCountByIndex = [];
+        foreach (MirBlock b in fn.Blocks)
+        {
+            foreach (MirInst ins in b.Insts)
+            {
+                if (ins.Op == MirOp.Param)
+                    paramCountByIndex[ins.ParamIndex] = paramCountByIndex.GetValueOrDefault(ins.ParamIndex) + 1;
+            }
+        }
+
+        HashSet<byte> usedArgs = [];
+        foreach (MirBlock succ in fn.Blocks)
+        {
+            foreach (MirInst phi in succ.Insts)
+            {
+                if (phi.Op != MirOp.Phi)
+                    break;
+                if (!vregs.Contains(phi.Result) || slotOf.ContainsKey(phi.Result))
+                    continue;
+                for (int i = 0; i < phi.Args.Count; i++)
+                {
+                    int srcVal = phi.Args[i];
+                    int predId = phi.PhiBlocks[i];
+                    if (blockDepth.GetValueOrDefault(predId) != 0)
+                        continue;
+                    if (!defByVal.TryGetValue(srcVal, out MirInst? srcDef) || srcDef.Op != MirOp.Param)
+                        continue;
+                    if (srcDef.ParamIndex < 0 || srcDef.ParamIndex > byte.MaxValue)
+                        continue;
+                    byte pIdx = (byte)srcDef.ParamIndex;
+                    if (paramCountByIndex.GetValueOrDefault(pIdx) != 1 || usedArgs.Contains(pIdx))
+                        continue;
+                    if (useCount.GetValueOrDefault(srcVal) != 1)
+                        continue;
+                    slotOf[phi.Result] = new SlotLoc(pIdx, IsArg: true);
+                    usedArgs.Add(pIdx);
+                    break;
+                }
             }
         }
     }
@@ -815,9 +1156,26 @@ internal static class MirLowerer
             def.HasResult &&
             def.Op is not (MirOp.Phi or MirOp.AllocAggregate or MirOp.CopyAggregate);
 
+        static bool IsPureReorderableExtern(MethodConvert extTarget)
+        {
+            if (extTarget.Instructions.Count != 2 || extTarget.Instructions[1].OpCode != OpCode.RET)
+                return false;
+            OpCode op = extTarget.Instructions[0].OpCode;
+            if (op is OpCode.CONVERT or OpCode.SIZE or OpCode.NZ or OpCode.NOT or OpCode.ISNULL or OpCode.ISTYPE)
+                return true;
+            return op == OpCode.SYSCALL &&
+                extTarget.Symbol.ContainingType.Name == "Storage" &&
+                extTarget.Symbol.ContainingType.ContainingNamespace?.ToDisplayString() == "Neo.SmartContract.Framework.Services" &&
+                extTarget.Symbol.Name is "get_CurrentContext" or "get_CurrentReadOnlyContext";
+        }
+
         bool IsSafeReorder(MirInst def)
         {
-            if (!def.IsPure || def.Op is MirOp.FieldGet or MirOp.ElemGet or MirOp.Len or MirOp.CallExtern)
+            if (def.Op == MirOp.CallExtern)
+                return def.CalleeSymbol is not null &&
+                    externCallees.TryGetValue(def.CalleeSymbol, out MethodConvert? ext) &&
+                    IsPureReorderableExtern(ext);
+            if (!def.IsPure || def.Op is MirOp.FieldGet or MirOp.ElemGet or MirOp.Len)
                 return false;
             if (def.Type.IntWidth == MirIntWidth.BigInt && def.Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg)
                 return false;
@@ -854,66 +1212,36 @@ internal static class MirLowerer
                 return;
 
             // CallDirect, AllocAggregate, and Cdecl CallExtern push args in reverse order (last arg first),
-            // so their immediately-preceding stackified producer is Args[0] instead of Args[^1].
+            // while MirBuilder emits arg evaluation in forward source order. Match contiguous pure
+            // single-use producers right-to-left (and allow impure only when there is a single argument).
             bool reversePush = user.Op is MirOp.CallDirect or MirOp.AllocAggregate ||
                 (user.Op == MirOp.CallExtern && externCallees[user.CalleeSymbol!].CallingConvention == CallingConvention.Cdecl);
             bool allowImpure = !reversePush || user.Args.Count == 1;
 
-            if (reversePush)
+            for (int a = user.Args.Count - 1; a >= 0; a--)
             {
-                for (int a = 0; a < user.Args.Count; a++)
+                while (cursor >= 0 && rematInsts.Contains(insts[cursor]))
+                    cursor--;
+                int argVal = user.Args[a];
+                if (remat.Contains(argVal))
+                    continue;
+                if (cursor < 0)
+                    break;
+                MirInst prev = insts[cursor];
+                if (prev.Result == argVal &&
+                    useCount.GetValueOrDefault(argVal) == 1 &&
+                    valBlock.GetValueOrDefault(argVal, -1) == blockId &&
+                    CanStackify(prev) &&
+                    (allowImpure || IsSafeReorder(prev)))
                 {
-                    while (cursor >= 0 && rematInsts.Contains(insts[cursor]))
-                        cursor--;
-                    int argVal = user.Args[a];
-                    if (remat.Contains(argVal))
-                        continue;
-                    if (cursor < 0)
-                        break;
-                    MirInst prev = insts[cursor];
-                    if (prev.Result == argVal &&
-                        useCount.GetValueOrDefault(argVal) == 1 &&
-                        valBlock.GetValueOrDefault(argVal, -1) == blockId &&
-                        CanStackify(prev) &&
-                        (allowImpure || IsSafeReorder(prev)))
-                    {
-                        stackified.Add(argVal);
-                        stackifiedInsts.Add(prev);
-                        cursor--;
-                        TryMatchArgs(prev, blockId, insts, ref cursor);
-                    }
-                    else
-                    {
-                        break;
-                    }
+                    stackified.Add(argVal);
+                    stackifiedInsts.Add(prev);
+                    cursor--;
+                    TryMatchArgs(prev, blockId, insts, ref cursor);
                 }
-            }
-            else
-            {
-                for (int a = user.Args.Count - 1; a >= 0; a--)
+                else
                 {
-                    while (cursor >= 0 && rematInsts.Contains(insts[cursor]))
-                        cursor--;
-                    int argVal = user.Args[a];
-                    if (remat.Contains(argVal))
-                        continue;
-                    if (cursor < 0)
-                        break;
-                    MirInst prev = insts[cursor];
-                    if (prev.Result == argVal &&
-                        useCount.GetValueOrDefault(argVal) == 1 &&
-                        valBlock.GetValueOrDefault(argVal, -1) == blockId &&
-                        CanStackify(prev))
-                    {
-                        stackified.Add(argVal);
-                        stackifiedInsts.Add(prev);
-                        cursor--;
-                        TryMatchArgs(prev, blockId, insts, ref cursor);
-                    }
-                    else
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
         }
@@ -1036,7 +1364,7 @@ internal static class MirLowerer
                         useSet[b.Id].Add(u);
                 }
 
-                if (ins.HasResult && !stackified.Contains(ins.Result) && !remat.Contains(ins.Result))
+                if (ins.HasResult && interference.ContainsKey(ins.Result))
                 {
                     defSet[b.Id].Add(ins.Result);
                     weight[ins.Result] += w;
@@ -1102,7 +1430,7 @@ internal static class MirLowerer
                 if (ins.Op == MirOp.Phi || stackifiedInsts.Contains(ins) || (ins.HasResult && remat.Contains(ins.Result)))
                     continue;
 
-                if (ins.HasResult && !stackified.Contains(ins.Result) && !remat.Contains(ins.Result))
+                if (ins.HasResult && interference.ContainsKey(ins.Result))
                 {
                     int d = ins.Result;
                     foreach (int l in live)
@@ -1136,17 +1464,17 @@ internal static class MirLowerer
 
     private static void EmitParallelCopies(
         MethodConvert method,
-        List<(byte Dst, int SrcVal, byte? SrcSlot)> copies,
+        List<(SlotLoc Dst, int SrcVal, SlotLoc? SrcSlot)> copies,
         Action<int, LocationInformation?> emitValue,
         LocationInformation? loc)
     {
-        List<(byte Dst, int SrcVal, byte? SrcSlot)> pending = [.. copies];
+        List<(SlotLoc Dst, int SrcVal, SlotLoc? SrcSlot)> pending = [.. copies];
         while (pending.Count > 0)
         {
             int readyIdx = -1;
             for (int i = 0; i < pending.Count; i++)
             {
-                byte dst = pending[i].Dst;
+                SlotLoc dst = pending[i].Dst;
                 bool readByOther = false;
                 for (int j = 0; j < pending.Count; j++)
                 {
@@ -1167,38 +1495,38 @@ internal static class MirLowerer
             {
                 var (dst, srcVal, srcSlot) = pending[readyIdx];
                 pending.RemoveAt(readyIdx);
-                if (srcSlot is byte s)
+                if (srcSlot is SlotLoc s)
                 {
                     if (dst != s)
                     {
-                        method.EmitMirSlot(OpCode.LDLOC, s, loc);
-                        method.EmitMirSlot(OpCode.STLOC, dst, loc);
+                        EmitLoadSlot(method, s, loc);
+                        EmitStoreSlot(method, dst, loc);
                     }
                 }
                 else
                 {
                     emitValue(srcVal, loc);
-                    method.EmitMirSlot(OpCode.STLOC, dst, loc);
+                    EmitStoreSlot(method, dst, loc);
                 }
             }
             else
             {
                 // Remaining entries form disjoint register cycles; break one cycle using the NeoVM eval stack (0 local slots).
-                byte startDst = pending[0].Dst;
-                method.EmitMirSlot(OpCode.LDLOC, startDst, loc);
-                byte curDst = startDst;
+                SlotLoc startDst = pending[0].Dst;
+                EmitLoadSlot(method, startDst, loc);
+                SlotLoc curDst = startDst;
                 while (true)
                 {
                     int idx = pending.FindIndex(c => c.Dst == curDst);
-                    byte src = pending[idx].SrcSlot!.Value;
+                    SlotLoc src = pending[idx].SrcSlot!.Value;
                     pending.RemoveAt(idx);
                     if (src == startDst)
                     {
-                        method.EmitMirSlot(OpCode.STLOC, curDst, loc);
+                        EmitStoreSlot(method, curDst, loc);
                         break;
                     }
-                    method.EmitMirSlot(OpCode.LDLOC, src, loc);
-                    method.EmitMirSlot(OpCode.STLOC, curDst, loc);
+                    EmitLoadSlot(method, src, loc);
+                    EmitStoreSlot(method, curDst, loc);
                     curDst = src;
                 }
             }
@@ -1224,18 +1552,10 @@ internal static class MirLowerer
         }
     }
 
-    private static void EmitEnsureRange(MethodConvert method, MirIntWidth width, bool isChecked, LocationInformation? loc, bool throwValue = false)
+    private static void EmitEnsureRange(MethodConvert method, MirIntWidth width, bool isChecked, LocationInformation? loc)
     {
         if (width == MirIntWidth.BigInt || !MirType.TryGetIntRange(width, out BigInteger min, out BigInteger max, out BigInteger mask))
             return;
-
-        Instruction EmitOverflow()
-        {
-            // The BigInteger conversion handlers throw the original integer on the stack.
-            Instruction? message = throwValue ? null : method.EmitMirPushString("Overflow", loc);
-            Instruction fault = method.EmitMirOp(OpCode.THROW, loc);
-            return message ?? fault;
-        }
 
         JumpTarget endTarget = new();
         if (min < 0)
@@ -1246,7 +1566,7 @@ internal static class MirLowerer
             method.EmitMirJump(OpCode.JMPLE_L, endTarget, loc);
             if (isChecked)
             {
-                EmitOverflow();
+                method.EmitMirOp(OpCode.THROW, loc);
             }
             else
             {
@@ -1270,7 +1590,7 @@ internal static class MirLowerer
                 method.EmitMirOp(OpCode.DUP, loc);
                 method.EmitMirPushInt(max, loc);
                 method.EmitMirJump(OpCode.JMPLE_L, endTarget, loc);
-                throwTarget.Instruction = EmitOverflow();
+                throwTarget.Instruction = method.EmitMirOp(OpCode.THROW, loc);
             }
             else
             {

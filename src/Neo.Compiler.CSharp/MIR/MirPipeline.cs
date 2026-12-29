@@ -26,8 +26,8 @@ internal static class MirPipeline
             mir is null || directCallees is null || externCallees is null)
             return false;
 
-        if (!context.Options.NoInline)
-            MirInliner.Run(mir, method.Symbol, model, directCallees, externCallees);
+        if (!context.Options.NoInline && !MirInliner.Run(mir, method.Symbol, model, directCallees, externCallees))
+            return false;
         MirSroa.Run(mir);
         MirSsaBuilder.PromoteScalars(mir);
         MirSccp.Run(mir);

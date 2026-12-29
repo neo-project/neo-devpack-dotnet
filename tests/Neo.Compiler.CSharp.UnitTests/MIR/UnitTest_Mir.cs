@@ -824,8 +824,8 @@ public class UnitTest_Mir
     [DataRow("int x = 7, y = 0; int dead = x % y;", "Divide by zero")]
     [DataRow("int x = -2147483648, y = -1; int dead = x / y;", "Overflow")]
     [DataRow("int x = -2147483648, y = -1; int dead = x % y;", "Overflow")]
-    [DataRow("int x = 2147483647; int dead = checked(x + 1);", "Overflow")]
-    public void TestFoldedOperandsKeepRuntimeExceptions(string body, string message)
+    [DataRow("int x = 2147483647; int dead = checked(x + 1);", null)]
+    public void TestFoldedOperandsKeepRuntimeExceptions(string body, string? message)
     {
         string source = $$"""
             using Neo.SmartContract.Framework;
@@ -834,11 +834,24 @@ public class UnitTest_Mir
                 public static int Calc(int a, int b) { {{body}} return 1; }
             }
             """;
+        var baseRes = Compile(source, useMir: false, emitDump: false);
         var res = Compile(source, useMir: true, emitDump: true);
         StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        var baseContract = new TestEngine(true).Deploy<MathContract>(baseRes.nef, baseRes.manifest);
         var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        var baseError = Assert.ThrowsExactly<TestException>(() => baseContract.Calc(0, 0));
         var error = Assert.ThrowsExactly<TestException>(() => contract.Calc(0, 0));
-        Assert.AreEqual(message, ((VMUnhandledException)error.InnerException!).ExceptionObject.GetString());
+        if (message is not null)
+        {
+            Assert.AreEqual(message, ((VMUnhandledException)error.InnerException!).ExceptionObject.GetString());
+        }
+        else
+        {
+            Assert.AreEqual(
+                ((VMUnhandledException)baseError.InnerException!).ExceptionObject.GetInteger(),
+                ((VMUnhandledException)error.InnerException!).ExceptionObject.GetInteger());
+            Assert.AreEqual(new BigInteger(2147483648), ((VMUnhandledException)error.InnerException!).ExceptionObject.GetInteger());
+        }
     }
 
     [TestMethod]
@@ -2493,5 +2506,113 @@ public class UnitTest_Mir
         protected CovMoreContract(SmartContractInitialize initialize) : base(initialize) { }
         [DisplayName("reorder")]
         public abstract BigInteger Reorder(BigInteger a, BigInteger b, string s, string t, byte[] x, byte[] y, byte[] buf);
+    }
+
+    [TestMethod]
+    public void TestMirZeroRegress()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Native;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+            using System.Runtime.CompilerServices;
+            public class ZeroReg : SmartContract
+            {
+                public static bool BoolAnd(bool x, bool y) => x && y;
+                public static bool BoolOr(bool x, bool y) => x || y;
+                public static int DropRet(BigInteger n) { StdLib.Itoa(n); return 7; }
+                public static BigInteger SwapLoop(BigInteger a, BigInteger b, BigInteger n)
+                {
+                    for (BigInteger i = 0; i < n; i++)
+                    {
+                        BigInteger t = a;
+                        a = b;
+                        b = t + 1;
+                    }
+                    return a * 100 + b;
+                }
+                public static bool VerifyEd(byte[] msg, byte[] pub, byte[] sig) =>
+                    CryptoLib.VerifyWithEd25519((ByteString)msg, (ByteString)pub, (ByteString)sig);
+                public static int NegShort(short x) => -x;
+                public static int NegShortChk(short x) => checked(-x);
+                public static int NegInt(int x) => -x;
+                public static long NegLong(long x) => -x;
+                public static int DenseSw(int x)
+                {
+                    switch (x)
+                    {
+                        case 0: return 10; case 1: return 11; case 2: return 12; case 3: return 13;
+                        case 4: return 14; case 5: return 15; case 6: return 16; case 7: return 17;
+                        case 8: return 18; case 9: return 19; case 10: return 20; case 11: return 21;
+                        case 12: return 22; case 13: return 23; case 14: return 24; case 15: return 25;
+                        default: return -1;
+                    }
+                }
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                private static int AggPat(object? o) => o is string s ? s.Length : -1;
+                public static int CallAgg(object? o) => AggPat(o) + AggPat("ab");
+            }
+            """;
+
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        string dump = mirRes.ctx.DumpMir();
+        StringAssert.Contains(dump, "fn BoolAnd(");
+        StringAssert.Contains(dump, "fn BoolOr(");
+        StringAssert.Contains(dump, "fn DropRet(");
+        StringAssert.Contains(dump, "fn SwapLoop(");
+        StringAssert.Contains(dump, "fn VerifyEd(");
+        StringAssert.Contains(dump, "fn NegShort(");
+        StringAssert.Contains(dump, "fn NegInt(");
+        StringAssert.Contains(dump, "fn NegLong(");
+        StringAssert.Contains(dump, "fn DenseSw(");
+        Assert.IsFalse(dump.Contains("fn CallAgg(", StringComparison.Ordinal));
+
+        OpCode[] ops = Opcodes(mirRes.nef);
+        Assert.IsTrue(ops.Contains(OpCode.DROP));
+        Assert.IsTrue(ops.Contains(OpCode.STARG0));
+        Assert.IsTrue(ops.Contains(OpCode.STARG1));
+        Assert.IsLessThanOrEqualTo(baseRes.nef.Script.Length, mirRes.nef.Script.Length,
+            $"Expected MIR ({mirRes.nef.Script.Length}) <= Base ({baseRes.nef.Script.Length})");
+
+        var bC = new TestEngine(true).Deploy<ZeroRegContract>(baseRes.nef, baseRes.manifest);
+        var mC = new TestEngine(true).Deploy<ZeroRegContract>(mirRes.nef, mirRes.manifest);
+        Assert.AreEqual(bC.BoolAnd(true, false), mC.BoolAnd(true, false));
+        Assert.AreEqual(bC.BoolOr(false, true), mC.BoolOr(false, true));
+        Assert.AreEqual(bC.DropRet(42), mC.DropRet(42));
+        Assert.AreEqual(bC.SwapLoop(3, 8, 20), mC.SwapLoop(3, 8, 20));
+        Assert.AreEqual(bC.NegShort(-32768), mC.NegShort(-32768));
+        Assert.AreEqual(bC.NegShortChk(-32768), mC.NegShortChk(-32768));
+        Assert.AreEqual(bC.NegInt(int.MinValue), mC.NegInt(int.MinValue));
+        Assert.AreEqual(bC.NegLong(long.MinValue), mC.NegLong(long.MinValue));
+        Assert.AreEqual(bC.DenseSw(14), mC.DenseSw(14));
+        Assert.AreEqual(bC.DenseSw(99), mC.DenseSw(99));
+        Assert.AreEqual(bC.CallAgg("neo"), mC.CallAgg("neo"));
+    }
+
+    public abstract class ZeroRegContract : SmartContract.Testing.SmartContract
+    {
+        protected ZeroRegContract(SmartContractInitialize initialize) : base(initialize) { }
+        [DisplayName("boolAnd")]
+        public abstract bool BoolAnd(bool x, bool y);
+        [DisplayName("boolOr")]
+        public abstract bool BoolOr(bool x, bool y);
+        [DisplayName("dropRet")]
+        public abstract BigInteger DropRet(BigInteger n);
+        [DisplayName("swapLoop")]
+        public abstract BigInteger SwapLoop(BigInteger a, BigInteger b, BigInteger n);
+        [DisplayName("negShort")]
+        public abstract BigInteger NegShort(BigInteger x);
+        [DisplayName("negShortChk")]
+        public abstract BigInteger NegShortChk(BigInteger x);
+        [DisplayName("negInt")]
+        public abstract BigInteger NegInt(BigInteger x);
+        [DisplayName("negLong")]
+        public abstract BigInteger NegLong(BigInteger x);
+        [DisplayName("denseSw")]
+        public abstract BigInteger DenseSw(BigInteger x);
+        [DisplayName("callAgg")]
+        public abstract BigInteger CallAgg(object o);
     }
 }

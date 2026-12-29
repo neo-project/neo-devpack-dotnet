@@ -140,9 +140,33 @@ internal static class MirLicm
                 foreach (int a in ins.Args)
                 {
                     if (defBlock.TryGetValue(a, out int ab) && loopBlocks.Contains(ab))
+                    {
+                        if (defByVal.TryGetValue(a, out MirInst? ad) && ad.Op is MirOp.Const or MirOp.Param)
+                            continue;
                         return false;
+                    }
                 }
                 return true;
+            }
+
+            void HoistInvariantLeafArgs(MirInst ins, MirBlock curBlock, ref int curIdx)
+            {
+                foreach (int a in ins.Args)
+                {
+                    if (!defBlock.TryGetValue(a, out int ab) || !loopBlocks.Contains(ab))
+                        continue;
+                    if (!defByVal.TryGetValue(a, out MirInst? ad) || ad.Op is not (MirOp.Const or MirOp.Param))
+                        continue;
+                    MirBlock srcBlk = byId[ab];
+                    int pos = srcBlk.Insts.IndexOf(ad);
+                    if (pos < 0)
+                        continue;
+                    srcBlk.Insts.RemoveAt(pos);
+                    if (srcBlk == curBlock && pos < curIdx)
+                        curIdx--;
+                    preheader!.Insts.Insert(preheader.Insts.Count - 1, ad);
+                    defBlock[a] = preheader.Id;
+                }
             }
 
             bool changed = true;
@@ -164,6 +188,7 @@ internal static class MirLicm
                         (IsSpeculatable(ins, defByVal) || (prefixClean && IsHeaderReadOnly(ins, defByVal))))
                     {
                         EnsurePreheader();
+                        HoistInvariantLeafArgs(ins, header, ref i);
                         header.Insts.RemoveAt(i--);
                         preheader!.Insts.Insert(preheader.Insts.Count - 1, ins);
                         defBlock[ins.Result] = preheader.Id;
@@ -190,6 +215,7 @@ internal static class MirLicm
                         if (!IsSpeculatable(ins, defByVal) || !IsInvariant(ins))
                             continue;
                         EnsurePreheader();
+                        HoistInvariantLeafArgs(ins, blk, ref i);
                         blk.Insts.RemoveAt(i--);
                         preheader!.Insts.Insert(preheader.Insts.Count - 1, ins);
                         defBlock[ins.Result] = preheader.Id;
