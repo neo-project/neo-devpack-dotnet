@@ -1056,7 +1056,8 @@ internal sealed class MirBuilder
                 Type = targetType,
                 CastWidth = targetType.IntWidth,
                 Args = { srcVal },
-                IsChecked = IsInCheckedContext(conv.Syntax),
+                // BigInteger's explicit conversions check the range even in unchecked code.
+                IsChecked = srcType.IntWidth == MirIntWidth.BigInt || IsInCheckedContext(conv.Syntax),
                 Location = Loc(conv.Syntax),
             });
             return true;

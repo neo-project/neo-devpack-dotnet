@@ -16,6 +16,7 @@ using Neo.SmartContract.Testing;
 using Neo.SmartContract.Testing.Exceptions;
 using Neo.VM;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -1023,6 +1024,137 @@ public class UnitTest_Mir
             Assert.AreEqual(new BigInteger(42), contract.Calc(1, 42));
             var error = Assert.ThrowsExactly<TestException>(() => contract.Calc(useMin ? -bound : bound - 1, 42));
             Assert.IsInstanceOfType<ArgumentException>(error.GetBaseException());
+        }
+    }
+
+    private static IEnumerable<MathContract> CompileBoth(string source, string method = "Calc")
+    {
+        foreach (bool enabled in new[] { false, true })
+        {
+            var res = Compile(source, enabled, emitDump: true);
+            if (enabled)
+                StringAssert.Contains(res.ctx.DumpMir(), $"fn {method}(");
+            yield return new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("if (x > 1) x = 7;")]
+    [DataRow("while (x < 1) x++;")]
+    [DataRow("switch (x) { case 2: x = 7; break; default: x = 1; break; }")]
+    public void TestMirCriticalEdgeAfterPruning(string prefix)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Pick : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    int x = 1;
+                    {{prefix}}
+                    if (a > b) x = a;
+                    return x;
+                }
+            }
+            """;
+        foreach (var contract in CompileBoth(source))
+        {
+            Assert.AreEqual(new BigInteger(8), contract.Calc(8, 4));
+            Assert.AreEqual(BigInteger.One, contract.Calc(4, 8));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("return unchecked((byte)x);", 255, 255, 256)]
+    [DataRow("return unchecked((byte)x);", 0, 0, -1)]
+    [DataRow("byte ignored = unchecked((byte)x); return b;", 255, 4, 256)]
+    [DataRow("return checked((byte)x);", 255, 255, 256)]
+    [DataRow("return unchecked((sbyte)x);", -128, -128, -129)]
+    public void TestMirBigIntegerCastFault(string body, int valid, int expected, int invalid)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class Narrow : SmartContract
+            {
+                public static int Calc(int a, int b) { BigInteger x = a; {{body}} }
+            }
+            """;
+        foreach (var contract in CompileBoth(source))
+        {
+            Assert.AreEqual(new BigInteger(expected), contract.Calc(valid, 4));
+            var error = Assert.ThrowsExactly<TestException>(() => contract.Calc(invalid, 4));
+            var payload = ((VMUnhandledException)error.InnerException!).ExceptionObject;
+            Assert.AreEqual(Neo.VM.Types.StackItemType.Integer, payload.Type);
+            Assert.AreEqual(new BigInteger(invalid), payload.GetInteger());
+        }
+    }
+
+    [TestMethod]
+    [DataRow("a + b", "MaxItemSize")]
+    [DataRow("a == b", "maximum comparable size")]
+    [DataRow("a != b", "maximum comparable size")]
+    public void TestMirUnusedStringOperation(string expression, string message)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Strings : SmartContract
+            {
+                public static string Text(string a, string b) { var ignored = {{expression}}; return "ok"; }
+            }
+            """;
+        int length = expression == "a + b"
+            ? (int)ExecutionEngineLimits.Default.MaxItemSize / 2
+            : (int)ExecutionEngineLimits.Default.MaxComparableSize;
+        string input = new('x', length);
+        foreach (var contract in CompileBoth(source, "Text"))
+        {
+            Assert.AreEqual("ok", contract.Text(input, input));
+            var error = Assert.ThrowsExactly<TestException>(() => contract.Text(input + "x", input));
+            StringAssert.Contains(error.GetBaseException().Message, message);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("s == null", "Eq")]
+    [DataRow("\"x\" != s", "Ne")]
+    public void TestMirOversizedLiteralComparison(string comparison, string op)
+    {
+        string literal = new string('\u00e9', (int)ExecutionEngineLimits.Default.MaxComparableSize / 2) + "x";
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Compare : SmartContract
+            {
+                public static bool Check(int a, int b) { string s = "{{literal}}"; return {{comparison}}; }
+            }
+            """;
+        var res = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), $" = {op} ");
+    }
+
+    [TestMethod]
+    [DataRow("s += \"x\";", "maximum comparable size")]
+    [DataRow("s += s;", "MaxItemSize")]
+    public void TestMirFoldedStringOperation(string lastStep, string message)
+    {
+        string doublings = string.Concat(Enumerable.Repeat("s += s; ", 15));
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class FoldedStrings : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    string s = "\u00e9";
+                    {{doublings}}
+                    {{lastStep}}
+                    return s == "x" ? 1 : b;
+                }
+            }
+            """;
+        foreach (var contract in CompileBoth(source))
+        {
+            var error = Assert.ThrowsExactly<TestException>(() => contract.Calc(0, 4));
+            StringAssert.Contains(error.GetBaseException().Message, message);
         }
     }
 

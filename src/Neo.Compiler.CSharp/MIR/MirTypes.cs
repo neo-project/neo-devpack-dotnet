@@ -392,6 +392,8 @@ internal sealed class MirFunction(
     IReadOnlyList<MirType> paramTypes,
     IReadOnlyList<string> paramNames)
 {
+    private int _nextBlockId;
+
     public string Name { get; } = name;
     public MirType ReturnType { get; } = returnType;
     public IReadOnlyList<MirType> ParamTypes { get; } = paramTypes;
@@ -405,7 +407,8 @@ internal sealed class MirFunction(
 
     public MirBlock NewBlock()
     {
-        var block = new MirBlock(Blocks.Count);
+        // Pruning leaves gaps in the IDs before critical edges are split.
+        var block = new MirBlock(_nextBlockId++);
         Blocks.Add(block);
         return block;
     }

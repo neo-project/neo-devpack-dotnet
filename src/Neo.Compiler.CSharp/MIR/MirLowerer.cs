@@ -416,7 +416,8 @@ internal static class MirLowerer
                     case MirOp.Convert:
                         EmitValue(ins.Args[0], loc);
                         if (ins.CastWidth != MirIntWidth.BigInt && ins.Type.Kind == MirTypeKind.Int)
-                            EmitEnsureRange(method, ins.CastWidth, ins.IsChecked, loc);
+                            EmitEnsureRange(method, ins.CastWidth, ins.IsChecked, loc,
+                                throwValue: defByVal[ins.Args[0]].Type.IntWidth == MirIntWidth.BigInt);
                         break;
 
                     case MirOp.AllocAggregate:
@@ -977,10 +978,18 @@ internal static class MirLowerer
         }
     }
 
-    private static void EmitEnsureRange(MethodConvert method, MirIntWidth width, bool isChecked, LocationInformation? loc)
+    private static void EmitEnsureRange(MethodConvert method, MirIntWidth width, bool isChecked, LocationInformation? loc, bool throwValue = false)
     {
         if (width == MirIntWidth.BigInt || !MirType.TryGetIntRange(width, out BigInteger min, out BigInteger max, out BigInteger mask))
             return;
+
+        Instruction EmitOverflow()
+        {
+            // The BigInteger conversion handlers throw the original integer on the stack.
+            Instruction? message = throwValue ? null : method.EmitMirPushString("Overflow", loc);
+            Instruction fault = method.EmitMirOp(OpCode.THROW, loc);
+            return message ?? fault;
+        }
 
         JumpTarget endTarget = new();
         if (min < 0)
@@ -991,8 +1000,7 @@ internal static class MirLowerer
             method.EmitMirJump(OpCode.JMPLE_L, endTarget, loc);
             if (isChecked)
             {
-                method.EmitMirPushString("Overflow", loc);
-                method.EmitMirOp(OpCode.THROW, loc);
+                EmitOverflow();
             }
             else
             {
@@ -1016,8 +1024,7 @@ internal static class MirLowerer
                 method.EmitMirOp(OpCode.DUP, loc);
                 method.EmitMirPushInt(max, loc);
                 method.EmitMirJump(OpCode.JMPLE_L, endTarget, loc);
-                throwTarget.Instruction = method.EmitMirPushString("Overflow", loc);
-                method.EmitMirOp(OpCode.THROW, loc);
+                throwTarget.Instruction = EmitOverflow();
             }
             else
             {

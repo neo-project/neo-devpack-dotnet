@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.VM;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -295,11 +296,19 @@ internal static class MirSccp
         result = default;
         if (ins.Type.Kind == MirTypeKind.String && ins.Op == MirOp.Add && a.Value is string sa && b.Value is string sb)
         {
+            // Keep folded concatenations within PUSHDATA1. Repeated doubling can otherwise
+            // turn a small program into a huge literal before CAT reaches MaxItemSize.
+            if ((long)Utility.StrictUTF8.GetByteCount(sa) + Utility.StrictUTF8.GetByteCount(sb) > byte.MaxValue)
+                return false;
             result = MirConst.FromString(sa + sb);
             return true;
         }
         if (ins.Op is MirOp.Eq or MirOp.Ne)
         {
+            // ByteString.Equals checks the left operand before testing the right for null.
+            if (a.Value is string lhs && (Utility.StrictUTF8.GetByteCount(lhs) > ExecutionEngineLimits.Default.MaxComparableSize ||
+                b.Value is string rhs && Utility.StrictUTF8.GetByteCount(rhs) > ExecutionEngineLimits.Default.MaxComparableSize))
+                return false;
             if (a.Value is string s1 && b.Value is string s2)
             {
                 result = MirConst.FromBool(ins.Op == MirOp.Eq ? s1 == s2 : s1 != s2);
