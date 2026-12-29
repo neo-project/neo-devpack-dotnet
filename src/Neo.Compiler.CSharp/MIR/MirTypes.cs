@@ -41,6 +41,8 @@ internal enum MirTypeKind : byte
     Int,
     String,
     Bytes,
+    ByteString,
+    Array,
     Null,
     Aggregate,
     Unknown,
@@ -52,6 +54,7 @@ internal sealed class MirType : IEquatable<MirType>
     public static readonly MirType Bool = new(MirTypeKind.Bool);
     public static readonly MirType String = new(MirTypeKind.String);
     public static readonly MirType Bytes = new(MirTypeKind.Bytes);
+    public static readonly MirType ByteString = new(MirTypeKind.ByteString);
     public static readonly MirType Null = new(MirTypeKind.Null);
     public static readonly MirType Unknown = new(MirTypeKind.Unknown);
     public static readonly MirType BigInt = new(MirTypeKind.Int, MirIntWidth.BigInt);
@@ -65,19 +68,29 @@ internal sealed class MirType : IEquatable<MirType>
     public static readonly MirType UInt16 = new(MirTypeKind.Int, MirIntWidth.UInt16);
     public static readonly MirType Char = new(MirTypeKind.Int, MirIntWidth.Char);
 
-    private MirType(MirTypeKind kind, MirIntWidth intWidth = MirIntWidth.None, MirType[]? fields = null, string? name = null)
+    private MirType(
+        MirTypeKind kind,
+        MirIntWidth intWidth = MirIntWidth.None,
+        MirType[]? fields = null,
+        string? name = null,
+        MirType? elementType = null)
     {
         Kind = kind;
         IntWidth = intWidth;
         Fields = fields ?? [];
         Name = name;
+        ElementType = elementType;
     }
 
     public MirTypeKind Kind { get; }
     public MirIntWidth IntWidth { get; }
     public IReadOnlyList<MirType> Fields { get; }
     public string? Name { get; }
-    public bool IsScalar => Kind is MirTypeKind.Bool or MirTypeKind.Int or MirTypeKind.String or MirTypeKind.Bytes or MirTypeKind.Null or MirTypeKind.Unknown;
+    public MirType? ElementType { get; }
+    public bool IsScalar => Kind is
+        MirTypeKind.Bool or MirTypeKind.Int or MirTypeKind.String or
+        MirTypeKind.Bytes or MirTypeKind.ByteString or MirTypeKind.Array or
+        MirTypeKind.Null or MirTypeKind.Unknown;
     public bool IsAggregate => Kind == MirTypeKind.Aggregate;
 
     public static MirType FromIntWidth(MirIntWidth width) => width switch
@@ -96,6 +109,8 @@ internal sealed class MirType : IEquatable<MirType>
     };
 
     public static MirType Aggregate(string name, MirType[] fields) => new(MirTypeKind.Aggregate, MirIntWidth.None, fields, name);
+
+    public static MirType ArrayOf(MirType elem) => new(MirTypeKind.Array, MirIntWidth.None, elementType: elem);
 
     public static bool TryGetIntRange(MirIntWidth width, out BigInteger min, out BigInteger max, out BigInteger mask)
     {
@@ -178,9 +193,36 @@ internal sealed class MirType : IEquatable<MirType>
             type = String;
             return true;
         }
-        if (symbol is IArrayTypeSymbol { ElementType.SpecialType: SpecialType.System_Byte })
+        if (symbol.SpecialType == SpecialType.System_Object)
         {
-            type = Bytes;
+            type = Unknown;
+            return true;
+        }
+        if (symbol is IArrayTypeSymbol { Rank: 1 } arrSym)
+        {
+            if (arrSym.ElementType.SpecialType == SpecialType.System_Byte)
+            {
+                type = Bytes;
+                return true;
+            }
+            if (TryFromRoslyn(arrSym.ElementType, out MirType elemType) && elemType.IsScalar)
+            {
+                type = ArrayOf(elemType);
+                return true;
+            }
+            return false;
+        }
+        string? ns = symbol.ContainingNamespace?.ToDisplayString();
+        if (ns == "Neo.SmartContract.Framework" &&
+            symbol.Name is "ByteString" or "UInt160" or "UInt256" or "ECPoint")
+        {
+            type = ByteString;
+            return true;
+        }
+        if (ns == "Neo.SmartContract.Framework.Services" &&
+            symbol.Name is "StorageContext" or "StorageMap")
+        {
+            type = Unknown;
             return true;
         }
         if (symbol.TypeKind == TypeKind.Enum && symbol is INamedTypeSymbol { EnumUnderlyingType: not null } enumSym)
@@ -246,6 +288,8 @@ internal sealed class MirType : IEquatable<MirType>
     {
         if (ReferenceEquals(this, other)) return true;
         if (other is null || Kind != other.Kind || IntWidth != other.IntWidth) return false;
+        if (Kind == MirTypeKind.Array)
+            return ElementType is not null && ElementType.Equals(other.ElementType);
         if (Kind != MirTypeKind.Aggregate) return true;
         if (Fields.Count != other.Fields.Count) return false;
         for (int i = 0; i < Fields.Count; i++)
@@ -261,6 +305,7 @@ internal sealed class MirType : IEquatable<MirType>
         hc.Add(Kind);
         hc.Add(IntWidth);
         hc.Add(Name, StringComparer.Ordinal);
+        hc.Add(ElementType);
         foreach (MirType f in Fields)
             hc.Add(f);
         return hc.ToHashCode();
@@ -273,6 +318,8 @@ internal sealed class MirType : IEquatable<MirType>
         MirTypeKind.Int => IntWidth.ToString(),
         MirTypeKind.String => "string",
         MirTypeKind.Bytes => "bytes",
+        MirTypeKind.ByteString => "bytestring",
+        MirTypeKind.Array => $"{ElementType}[]",
         MirTypeKind.Null => "null",
         MirTypeKind.Aggregate => Name ?? "struct",
         _ => "any",
@@ -341,7 +388,12 @@ internal enum MirOp : byte
     FieldGet,
     FieldSet,
 
+    Len,
+    ElemGet,
+    ElemSet,
+
     CallDirect,
+    CallExtern,
 
     Br,
     BrIf,
@@ -526,7 +578,17 @@ internal sealed class MirFunction(
                     case MirOp.FieldSet:
                         sb.Append($" v{ins.Args[0]}.{ins.FieldIndex} = v{ins.Args[1]}");
                         break;
+                    case MirOp.Len:
+                        sb.Append($" v{ins.Args[0]}");
+                        break;
+                    case MirOp.ElemGet:
+                        sb.Append($" v{ins.Args[0]}[v{ins.Args[1]}]");
+                        break;
+                    case MirOp.ElemSet:
+                        sb.Append($" v{ins.Args[0]}[v{ins.Args[1]}] = v{ins.Args[2]}");
+                        break;
                     case MirOp.CallDirect:
+                    case MirOp.CallExtern:
                         sb.Append($" {ins.CalleeSymbol?.Name}(");
                         for (int i = 0; i < ins.Args.Count; i++)
                         {

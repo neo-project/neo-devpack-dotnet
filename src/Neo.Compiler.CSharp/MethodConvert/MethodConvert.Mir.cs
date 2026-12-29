@@ -109,4 +109,26 @@ internal partial class MethodConvert
         EmitMirJump(OpCode.JMP_L, _returnTarget, loc);
 
     internal void EmitCallDirect(MethodConvert target) => EmitCall(target);
+
+    internal void EmitExternInline(MethodConvert target, LocationInformation? loc)
+    {
+        _callees.Add(target);
+        foreach (MethodConvert delegateTarget in target._delegateTargets)
+            _delegateTargets.Add(delegateTarget);
+        for (int i = 0; i < target._instructions.Count - 1; i++)
+        {
+            Instruction source = target._instructions[i];
+            Instruction cloned = source.Clone();
+            cloned.Location ??= loc;
+            _instructions.Add(cloned);
+            if (target._virtualCallInstructions.TryGetValue(source, out var vcall))
+                _virtualCallInstructions[cloned] = vcall;
+            if (target._pushaTargets.TryGetValue(source, out var pushaTarget))
+                _pushaTargets[cloned] = pushaTarget;
+            if (target._directCallTargets.TryGetValue(source, out var directTarget))
+                _directCallTargets[cloned] = directTarget;
+            if (target._delegateCallSignatures.TryGetValue(source, out var delegateSig))
+                _delegateCallSignatures[cloned] = delegateSig;
+        }
+    }
 }

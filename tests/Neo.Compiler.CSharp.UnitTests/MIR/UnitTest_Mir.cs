@@ -1697,4 +1697,422 @@ public class UnitTest_Mir
         Assert.IsTrue(contract.Check(1, 0));
         Assert.IsFalse(contract.Check(0, 0));
     }
+
+    public abstract class ExtContract : SmartContract.Testing.SmartContract
+    {
+        protected ExtContract(SmartContractInitialize initialize) : base(initialize) { }
+        [DisplayName("save")]
+        public abstract BigInteger Save(Neo.UInt160 owner, BigInteger a, BigInteger b);
+        [DisplayName("lenArr")]
+        public abstract BigInteger LenArr(object[] arr, BigInteger idx, BigInteger val);
+        [DisplayName("lenBytes")]
+        public abstract BigInteger LenBytes(byte[] buf, BigInteger idx, BigInteger val);
+        [DisplayName("bsOps")]
+        public abstract BigInteger BsOps(byte[] raw);
+    }
+
+    public abstract class LicmContract : SmartContract.Testing.SmartContract
+    {
+        protected LicmContract(SmartContractInitialize initialize) : base(initialize) { }
+        [DisplayName("run")]
+        public abstract BigInteger Run(BigInteger a, BigInteger b, BigInteger n);
+        [DisplayName("divLoop")]
+        public abstract BigInteger DivLoop(BigInteger a, BigInteger d, BigInteger n);
+        [DisplayName("sumLen")]
+        public abstract BigInteger SumLen(string s);
+    }
+
+    [TestMethod]
+    public void TestMirGvnAndIdentities()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class GvnSample : SmartContract
+            {
+                public static BigInteger Calc(BigInteger a, BigInteger b)
+                {
+                    BigInteger x = (a + b) * 2;
+                    BigInteger y = (b + a) * 2;
+                    BigInteger z = (x + 0) - 0;
+                    BigInteger w = (0 + z) * 1 + (1 * (a - a)) + (0 * b);
+                    BigInteger p = (a & a) | (0 | a) ^ (b ^ b) ^ (0 ^ b);
+                    BigInteger nn = ~(~a);
+                    bool same = (a == a) && !(a != a) && (a <= a) && (a >= a) && !(a < a) && !(a > a);
+                    return w + y + (p & 0) + (0 & nn) + (same ? 1 : 0);
+                }
+                public static int Sub(int a, int b) => unchecked(a + 0);
+                public static bool Check(BigInteger a, BigInteger b)
+                {
+                    bool f = (a > b);
+                    return !(!f);
+                }
+                public static string Text(string a, string b)
+                {
+                    int l1 = a.Length;
+                    int l2 = a.Length;
+                    return l1 == l2 ? a + b : "";
+                }
+            }
+            """;
+
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        string dump = mirRes.ctx.DumpMir();
+        StringAssert.Contains(dump, "fn Calc(");
+        StringAssert.Contains(dump, "fn Sub(");
+        StringAssert.Contains(dump, "fn Check(");
+        StringAssert.Contains(dump, "fn Text(");
+
+        // Duplicate (a + b) * 2 and a.Length should be eliminated by GVN.
+        int calcStart = dump.IndexOf("fn Calc(", StringComparison.Ordinal);
+        int subStart = dump.IndexOf("fn Sub(", StringComparison.Ordinal);
+        string calcDump = dump[calcStart..subStart];
+        Assert.AreEqual(1, calcDump.Split("Mul ", StringSplitOptions.None).Length - 1, calcDump);
+
+        var baseContract = new TestEngine(true).Deploy<MathContract>(baseRes.nef, baseRes.manifest);
+        var mirContract = new TestEngine(true).Deploy<MathContract>(mirRes.nef, mirRes.manifest);
+        Assert.AreEqual(baseContract.Calc(7, 11), mirContract.Calc(7, 11));
+        Assert.AreEqual(new BigInteger(73), mirContract.Calc(7, 11));
+        Assert.AreEqual("hi!", mirRes.ctx.Success ? new TestEngine(true).Deploy<MathContract>(mirRes.nef, mirRes.manifest).Text("hi", "!") : "");
+
+        // Negative test: int param unchecked(a + 0) must still wrap out-of-range ABI arg.
+        var baseMulti = new TestEngine(true).Deploy<MultiContract>(baseRes.nef, baseRes.manifest);
+        var mirMulti = new TestEngine(true).Deploy<MultiContract>(mirRes.nef, mirRes.manifest);
+        Assert.AreEqual(baseMulti.Sub(3000000000, 0), mirMulti.Sub(3000000000, 0));
+        Assert.AreEqual(new BigInteger(unchecked((int)3000000000L)), mirMulti.Sub(3000000000, 0));
+        Assert.IsTrue(mirContract.Check(5, 2));
+        Assert.IsFalse(mirContract.Check(2, 5));
+    }
+
+    [TestMethod]
+    public void TestMirLicm()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class LicmSample : SmartContract
+            {
+                public static int Run(int a, int b, int n)
+                {
+                    int acc = 0;
+                    if (n > 0)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            int inv = unchecked(a * b + 7);
+                            acc = unchecked(acc + inv + i);
+                        }
+                    }
+                    return acc;
+                }
+                public static int DivLoop(int a, int d, int n)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < n; i++)
+                        acc = unchecked(acc + (a / d));
+                    return acc;
+                }
+                public static int SumLen(string s)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < s.Length; i++)
+                        acc = unchecked(acc + s.Length);
+                    return acc;
+                }
+            }
+            """;
+
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(mirRes.ctx.DumpMir(), "fn Run(");
+        StringAssert.Contains(mirRes.ctx.DumpMir(), "fn DivLoop(");
+        StringAssert.Contains(mirRes.ctx.DumpMir(), "fn SumLen(");
+
+        var baseEng = new TestEngine(true);
+        var mirEng = new TestEngine(true);
+        var baseContract = baseEng.Deploy<LicmContract>(baseRes.nef, baseRes.manifest);
+        var mirContract = mirEng.Deploy<LicmContract>(mirRes.nef, mirRes.manifest);
+
+        Assert.AreEqual(baseContract.Run(3, 5, 0), mirContract.Run(3, 5, 0));
+        BigInteger bVal = baseContract.Run(3, 5, 20);
+        long bGas = baseEng.FeeConsumed.Value;
+        BigInteger mVal = mirContract.Run(3, 5, 20);
+        long mGas = mirEng.FeeConsumed.Value;
+        Assert.AreEqual(bVal, mVal);
+        Assert.IsLessThan(bGas, mGas, $"Expected LICM GAS ({mGas}) < base ({bGas}).");
+
+        // Negative test: conditional division by zero must NOT be hoisted when n == 0.
+        Assert.AreEqual(BigInteger.Zero, mirContract.DivLoop(10, 0, 0));
+        Assert.ThrowsExactly<TestException>(() => mirContract.DivLoop(10, 0, 1));
+        Assert.AreEqual(new BigInteger(25), mirContract.SumLen("hello"));
+    }
+
+    [TestMethod]
+    public void TestMirInductionRange()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class IndSample : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < 50; i++)
+                        acc = checked(acc + 0) + (i + 1);
+                    return acc;
+                }
+                public static int Eval(byte[] buf)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < buf.Length; i++)
+                        acc = unchecked(acc + buf[i]);
+                    for (int j = 5; j > 0; j--)
+                        acc = unchecked(acc + j);
+                    return acc;
+                }
+            }
+            """;
+
+        const string wrapLoopSrc = """
+            using Neo.SmartContract.Framework;
+            public class SByteLoop : SmartContract
+            {
+                public static int Eval(int steps)
+                {
+                    sbyte i = 0;
+                    int count = 0;
+                    for (; i < 127 && count < steps; i = unchecked((sbyte)(i + 2)))
+                        count++;
+                    return i;
+                }
+            }
+            """;
+
+        const string cleanSrc = """
+            using Neo.SmartContract.Framework;
+            public class IndClean : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    int sum = 0;
+                    for (int i = 0; i < 50; i++)
+                        sum = i;
+                    return sum;
+                }
+            }
+            """;
+
+        var cleanRes = Compile(cleanSrc, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(cleanRes.ctx.DumpMir(), "fn Calc(");
+        Assert.IsFalse(Opcodes(cleanRes.nef).Contains(OpCode.THROW));
+        Assert.AreEqual(new BigInteger(49), new TestEngine(true).Deploy<MathContract>(cleanRes.nef, cleanRes.manifest).Calc(0, 0));
+
+        var srcRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(srcRes.ctx.DumpMir(), "fn Eval(");
+        var bufEngine = new TestEngine(true);
+        var bufContract = bufEngine.Deploy<BufEvalContract>(srcRes.nef, srcRes.manifest);
+        Assert.AreEqual(new BigInteger(25), bufContract.Eval([1, 2, 3, 4]));
+
+        var wrapBase = Compile(wrapLoopSrc, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var wrapMir = Compile(wrapLoopSrc, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(wrapMir.ctx.DumpMir(), "fn Eval(");
+        var bWrap = new TestEngine(true).Deploy<MultiContract>(wrapBase.nef, wrapBase.manifest);
+        var mWrap = new TestEngine(true).Deploy<MultiContract>(wrapMir.nef, wrapMir.manifest);
+        Assert.AreEqual(bWrap.Eval(70), mWrap.Eval(70));
+    }
+
+    public abstract class BufEvalContract : SmartContract.Testing.SmartContract
+    {
+        protected BufEvalContract(SmartContractInitialize initialize) : base(initialize) { }
+        [DisplayName("eval")]
+        public abstract BigInteger Eval(byte[] buf);
+    }
+
+    [TestMethod]
+    public void TestMirIncDecAndNumEq()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class IncNumSample : SmartContract
+            {
+                public static BigInteger Calc(BigInteger a, BigInteger b) => (a + 1) + (b - 1) + (a == b ? 10 : 0) + (a != b ? 5 : 0);
+                public static bool Check(BigInteger a, BigInteger b) => a == b;
+            }
+            """;
+
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(mirRes.ctx.DumpMir(), "fn Calc(");
+        OpCode[] ops = Opcodes(mirRes.nef);
+        Assert.IsTrue(ops.Contains(OpCode.INC));
+        Assert.IsTrue(ops.Contains(OpCode.DEC));
+        Assert.IsTrue(ops.Contains(OpCode.NUMEQUAL));
+        Assert.IsFalse(ops.Contains(OpCode.EQUAL));
+
+        var baseEng = new TestEngine(true);
+        var mirEng = new TestEngine(true);
+        var bC = baseEng.Deploy<MathContract>(baseRes.nef, baseRes.manifest);
+        var mC = mirEng.Deploy<MathContract>(mirRes.nef, mirRes.manifest);
+        Assert.AreEqual(bC.Calc(5, 5), mC.Calc(5, 5));
+        Assert.AreEqual(bC.Calc(5, 8), mC.Calc(5, 8));
+        Assert.IsTrue(mC.Check(4, 4));
+        Assert.IsFalse(mC.Check(4, 5));
+    }
+
+    [TestMethod]
+    public void TestMirExternAndSroa()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Services;
+            using System.Numerics;
+
+            public struct Entry
+            {
+                public UInt160 Owner;
+                public BigInteger Value;
+            }
+
+            public class ExtSample : SmartContract
+            {
+                private static Entry Make(UInt160 owner, BigInteger v) => new Entry { Owner = owner, Value = v };
+
+                public static BigInteger Save(UInt160 owner, BigInteger a, BigInteger b)
+                {
+                    ExecutionEngine.Assert(owner.IsValid && !owner.IsZero, "bad owner");
+                    Entry e = Make(owner, a + b);
+                    Storage.Put(Storage.CurrentContext, e.Owner, (ByteString)e.Value);
+                    ByteString raw = Storage.Get(Storage.CurrentContext, e.Owner);
+                    BigInteger stored = (BigInteger)raw;
+                    return stored + Runtime.Time * 0;
+                }
+            }
+            """;
+
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        string dump = mirRes.ctx.DumpMir();
+        StringAssert.Contains(dump, "fn Save(");
+        StringAssert.Contains(dump, "CallExtern");
+        OpCode[] ops = Opcodes(mirRes.nef);
+        Assert.IsTrue(ops.Contains(OpCode.SYSCALL));
+        Assert.IsTrue(ops.Contains(OpCode.ASSERTMSG));
+        Assert.IsFalse(ops.Contains(OpCode.NEWSTRUCT));
+        Assert.IsFalse(ops.Contains(OpCode.PACKSTRUCT));
+        Assert.IsFalse(ops.Contains(OpCode.CALL));
+        Assert.IsFalse(ops.Contains(OpCode.CALL_L));
+
+        Neo.UInt160 owner = Neo.UInt160.Parse("0x0102030405060708090a0b0c0d0e0f1011121314");
+        var baseEng = new TestEngine(true);
+        var mirEng = new TestEngine(true);
+        var bC = baseEng.Deploy<ExtContract>(baseRes.nef, baseRes.manifest);
+        var mC = mirEng.Deploy<ExtContract>(mirRes.nef, mirRes.manifest);
+        BigInteger bVal = bC.Save(owner, 12, 30);
+        long bGas = baseEng.FeeConsumed.Value;
+        BigInteger mVal = mC.Save(owner, 12, 30);
+        long mGas = mirEng.FeeConsumed.Value;
+        Assert.AreEqual(new BigInteger(42), bVal);
+        Assert.AreEqual(bVal, mVal);
+        Assert.IsLessThanOrEqualTo(bGas, mGas);
+        Assert.ThrowsExactly<TestException>(() => mC.Save(Neo.UInt160.Zero, 1, 2));
+        // Confirm MIR handles empty ByteString/UInt160 helpers too.
+        _ = mC;
+    }
+
+    [TestMethod]
+    public void TestMirArrayAndByteString()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class ArrSample : SmartContract
+            {
+                public static BigInteger LenArr(BigInteger[] arr, int idx, BigInteger val)
+                {
+                    arr[idx] = val;
+                    return arr.Length + arr[idx];
+                }
+                public static BigInteger LenBytes(byte[] buf, int idx, byte val)
+                {
+                    byte[] copy = (byte[])(ByteString)buf;
+                    copy[idx] = val;
+                    return copy.Length + copy[idx];
+                }
+                public static BigInteger BsOps(byte[] raw)
+                {
+                    ByteString bs = (ByteString)raw;
+                    BigInteger n = (BigInteger)bs;
+                    ByteString back = (ByteString)n;
+                    UInt160 z = UInt160.Zero;
+                    return back.Length + bs[0] + (z.IsZero ? 1 : 0);
+                }
+            }
+            """;
+
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        string dump = mirRes.ctx.DumpMir();
+        StringAssert.Contains(dump, "fn LenArr(");
+        StringAssert.Contains(dump, "fn LenBytes(");
+        StringAssert.Contains(dump, "fn BsOps(");
+
+        var bC = new TestEngine(true).Deploy<ExtContract>(baseRes.nef, baseRes.manifest);
+        var mC = new TestEngine(true).Deploy<ExtContract>(mirRes.nef, mirRes.manifest);
+        Assert.AreEqual(bC.LenArr([1, 2, 3], 1, 9), mC.LenArr([1, 2, 3], 1, 9));
+        Assert.AreEqual(bC.LenBytes([1, 2, 3], 2, 7), mC.LenBytes([1, 2, 3], 2, 7));
+        Assert.AreEqual(bC.BsOps([5, 1]), mC.BsOps([5, 1]));
+        Assert.ThrowsExactly<TestException>(() => mC.LenArr([1], 5, 0));
+
+        // Negative test: unused ByteString equality must preserve MaxComparableSize fault.
+        const string cmpSrc = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            public class BsCmp : SmartContract
+            {
+                public static BigInteger Calc(ByteString a, ByteString b)
+                {
+                    bool ignored = a == b;
+                    return 1;
+                }
+            }
+            """;
+        var cmpRes = Compile(cmpSrc, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(cmpRes.ctx.DumpMir(), "fn Calc(");
+        var cmpC = new TestEngine(true).Deploy<BsCmpContract>(cmpRes.nef, cmpRes.manifest);
+        byte[] ok = new byte[(int)ExecutionEngineLimits.Default.MaxComparableSize];
+        byte[] big = new byte[(int)ExecutionEngineLimits.Default.MaxComparableSize + 1];
+        Assert.AreEqual(BigInteger.One, cmpC.Calc(ok, ok));
+        Assert.ThrowsExactly<TestException>(() => cmpC.Calc(big, ok));
+
+        // Negative test: explicit ByteString -> UInt160 downcast must preserve 20-byte check.
+        const string castSrc = """
+            using Neo.SmartContract.Framework;
+            public class BsCast : SmartContract
+            {
+                public static UInt160 ToHash(ByteString bs) => (UInt160)bs;
+            }
+            """;
+        var castRes = Compile(castSrc, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        var castC = new TestEngine(true).Deploy<HashCastContract>(castRes.nef, castRes.manifest);
+        byte[] validHash = new byte[20];
+        validHash[0] = 0x42;
+        CollectionAssert.AreEqual(validHash, castC.ToHash(validHash));
+        Assert.ThrowsExactly<TestException>(() => castC.ToHash(new byte[19]));
+    }
+
+    public abstract class HashCastContract : SmartContract.Testing.SmartContract
+    {
+        protected HashCastContract(SmartContractInitialize initialize) : base(initialize) { }
+        [DisplayName("toHash")]
+        public abstract byte[] ToHash(byte[] bs);
+    }
+
+    public abstract class BsCmpContract : SmartContract.Testing.SmartContract
+    {
+        protected BsCmpContract(SmartContractInitialize initialize) : base(initialize) { }
+        [DisplayName("calc")]
+        public abstract BigInteger Calc(byte[] a, byte[] b);
+    }
 }

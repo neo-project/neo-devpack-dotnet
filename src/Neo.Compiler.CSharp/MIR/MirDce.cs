@@ -55,6 +55,10 @@ internal static class MirDce
         {
             if (ins.Args.Count < 2 || ins.IsChecked)
                 return false;
+            if (ins.Type.IntWidth != MirIntWidth.BigInt &&
+                ins.SkipDivZero &&
+                (ins.SkipDivOverflow || ins.Type.IntWidth is not (MirIntWidth.Int32 or MirIntWidth.Int64)))
+                return true;
             if (!defByVal.TryGetValue(ins.Args[1], out MirInst? divDef) ||
                 divDef.Op != MirOp.Const ||
                 divDef.ConstValue?.Value is not BigInteger d ||
@@ -78,12 +82,15 @@ internal static class MirDce
                 // Even unchecked BigInteger operations can exceed the VM integer limit.
                 bool mayOverflow = ins.Type.IntWidth == MirIntWidth.BigInt &&
                     ins.Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg or MirOp.Div or MirOp.Shl;
-                // CAT can exceed MaxItemSize. ByteString.Equals checks MaxComparableSize
+                // CAT can exceed MaxItemSize. Non-integer/non-bool equality checks MaxComparableSize
                 // even when the result is unused or the right operand is null.
                 bool mayExceedStringLimit = ins.Op == MirOp.Add && ins.Type.Kind == MirTypeKind.String ||
-                    ins.Op is MirOp.Eq or MirOp.Ne && defByVal[ins.Args[0]].Type.Kind == MirTypeKind.String;
+                    ins.Op is MirOp.Eq or MirOp.Ne &&
+                    (defByVal[ins.Args[0]].Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool) ||
+                     defByVal[ins.Args[1]].Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool));
                 bool mustKeep = ins.IsTerminator || mayOverflow || mayExceedStringLimit ||
-                    ins.Op is MirOp.StoreLocal or MirOp.FieldSet or MirOp.CallDirect or MirOp.Throw ||
+                    ins.Op is MirOp.StoreLocal or MirOp.FieldSet or MirOp.ElemGet or MirOp.ElemSet or
+                        MirOp.Len or MirOp.CallDirect or MirOp.CallExtern or MirOp.Throw ||
                     ins.IsChecked ||
                     (ins.Op is MirOp.Div or MirOp.Mod && !IsSafeDivMod(ins)) ||
                     (ins.Op is MirOp.Shl or MirOp.Shr or MirOp.UShr && !IsSafeShift(ins));

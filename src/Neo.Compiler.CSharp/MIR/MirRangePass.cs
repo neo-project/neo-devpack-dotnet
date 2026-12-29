@@ -9,6 +9,7 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Neo.VM;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
@@ -121,6 +122,145 @@ internal static class MirRangePass
 
         IntRange Get(int valId) => baseRanges.GetValueOrDefault(valId, IntRange.Top);
 
+        bool Dominates(int a, int b)
+        {
+            int cur = b;
+            while (true)
+            {
+                if (cur == a) return true;
+                if (!dom.Idom.TryGetValue(cur, out int parent) || parent == cur) return false;
+                cur = parent;
+            }
+        }
+
+        bool CanReachWithoutHeader(int start, int target, int header)
+        {
+            if (start == target) return true;
+            if (start == header) return false;
+            HashSet<int> seen = [start, header];
+            Queue<int> q = new();
+            q.Enqueue(start);
+            while (q.Count > 0)
+            {
+                int cur = q.Dequeue();
+                foreach (int s in byId[cur].Succs)
+                {
+                    if (s == target) return true;
+                    if (seen.Add(s)) q.Enqueue(s);
+                }
+            }
+            return false;
+        }
+
+        bool TryInferInductionBound(MirBlock header, MirInst phi, out IntRange inferred)
+        {
+            inferred = IntRange.Top;
+            if (phi.Args.Count != 2 || phi.Type.Kind != MirTypeKind.Int)
+                return false;
+            if (!dom.Idom.ContainsKey(header.Id))
+                return false;
+
+            int initVal, nextVal, latchPred;
+            bool d0 = dom.Idom.ContainsKey(phi.PhiBlocks[0]) && Dominates(header.Id, phi.PhiBlocks[0]);
+            bool d1 = dom.Idom.ContainsKey(phi.PhiBlocks[1]) && Dominates(header.Id, phi.PhiBlocks[1]);
+            if (d0 == d1)
+                return false;
+            if (d1)
+            {
+                initVal = phi.Args[0];
+                nextVal = phi.Args[1];
+                latchPred = phi.PhiBlocks[1];
+            }
+            else
+            {
+                initVal = phi.Args[1];
+                nextVal = phi.Args[0];
+                latchPred = phi.PhiBlocks[0];
+            }
+
+            if (!defByVal.TryGetValue(nextVal, out MirInst? stepIns) ||
+                stepIns.Op is not (MirOp.Add or MirOp.Sub) ||
+                stepIns.Args.Count != 2 ||
+                stepIns.Type.Kind != MirTypeKind.Int)
+                return false;
+
+            BigInteger step;
+            if (stepIns.Args[0] == phi.Result &&
+                defByVal.TryGetValue(stepIns.Args[1], out MirInst? rStepDef) &&
+                rStepDef.Op == MirOp.Const && rStepDef.ConstValue?.Value is BigInteger rs)
+            {
+                step = stepIns.Op == MirOp.Add ? rs : -rs;
+            }
+            else if (stepIns.Op == MirOp.Add &&
+                stepIns.Args[1] == phi.Result &&
+                defByVal.TryGetValue(stepIns.Args[0], out MirInst? lStepDef) &&
+                lStepDef.Op == MirOp.Const && lStepDef.ConstValue?.Value is BigInteger ls)
+            {
+                step = ls;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (step.IsZero)
+                return false;
+
+            if (header.Terminator is not { Op: MirOp.BrIf } term ||
+                term.TrueBlock == term.FalseBlock ||
+                !defByVal.TryGetValue(term.Args[0], out MirInst? cmp) ||
+                cmp.Args.Count != 2 ||
+                cmp.Op is not (MirOp.Lt or MirOp.Le or MirOp.Gt or MirOp.Ge))
+                return false;
+
+            bool bodyIsTrue = CanReachWithoutHeader(term.TrueBlock, latchPred, header.Id) &&
+                !CanReachWithoutHeader(term.FalseBlock, latchPred, header.Id);
+            bool bodyIsFalse = CanReachWithoutHeader(term.FalseBlock, latchPred, header.Id) &&
+                !CanReachWithoutHeader(term.TrueBlock, latchPred, header.Id);
+            if (!bodyIsTrue && !bodyIsFalse)
+                return false;
+
+            MirOp op = bodyIsTrue ? cmp.Op : InvertComparison(cmp.Op);
+            int boundVal;
+            if (cmp.Args[0] == phi.Result)
+            {
+                boundVal = cmp.Args[1];
+            }
+            else if (cmp.Args[1] == phi.Result)
+            {
+                boundVal = cmp.Args[0];
+                op = FlipComparison(op);
+            }
+            else
+            {
+                return false;
+            }
+
+            IntRange initRange = Get(initVal);
+            IntRange boundRange = Get(boundVal);
+            bool hasWidth = MirType.TryGetIntRange(phi.Type.IntWidth, out BigInteger wMin, out BigInteger wMax, out _);
+
+            if (step > 0 && initRange.HasMin && op is MirOp.Lt or MirOp.Le && boundRange.HasMax)
+            {
+                BigInteger bodyMax = op == MirOp.Lt ? boundRange.Max - 1 : boundRange.Max;
+                if (!hasWidth || (initRange.Min >= wMin && bodyMax + step <= wMax))
+                {
+                    inferred = new IntRange(true, initRange.Min, false, default);
+                    return true;
+                }
+            }
+            if (step < 0 && initRange.HasMax && op is MirOp.Gt or MirOp.Ge && boundRange.HasMin)
+            {
+                BigInteger bodyMin = op == MirOp.Gt ? boundRange.Min + 1 : boundRange.Min;
+                if (!hasWidth || (initRange.Max <= wMax && bodyMin + step >= wMin))
+                {
+                    inferred = new IntRange(false, default, true, initRange.Max);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         void Walk(int blockId)
         {
             MirBlock b = byId[blockId];
@@ -142,7 +282,7 @@ internal static class MirRangePass
                 cmp.Op is MirOp.Eq or MirOp.Ne or MirOp.Lt or MirOp.Le or MirOp.Gt or MirOp.Ge)
             {
                 bool isTrue = term.TrueBlock == blockId;
-                if (TryExtractBranchRefinement(cmp, isTrue, defByVal, out int targetVal, out IntRange refined))
+                if (TryExtractBranchRefinement(cmp, isTrue, defByVal, Get, out int targetVal, out IntRange refined))
                     ApplyRefinement(targetVal, refined);
             }
 
@@ -166,7 +306,9 @@ internal static class MirRangePass
                 if (!ins.HasResult || ins.Type.Kind != MirTypeKind.Int)
                     continue;
 
-                IntRange result = EvalIntInst(ins, Get, defByVal);
+                IntRange result = ins.Op == MirOp.Phi && TryInferInductionBound(b, ins, out IntRange indRange)
+                    ? indRange
+                    : EvalIntInst(ins, Get, defByVal);
                 baseRanges[ins.Result] = result;
             }
 
@@ -188,51 +330,71 @@ internal static class MirRangePass
         MirInst cmp,
         bool isTrueBranch,
         Dictionary<int, MirInst> defByVal,
+        System.Func<int, IntRange> get,
         out int targetVal,
         out IntRange refined)
     {
         targetVal = -1;
         refined = IntRange.Top;
 
-        BigInteger lc = default;
-        BigInteger rc = default;
-        bool leftIsConst = defByVal.TryGetValue(cmp.Args[0], out MirInst? lDef) &&
-            lDef.Op == MirOp.Const && lDef.ConstValue?.Value is BigInteger lVal && (lc = lVal, true).Item2;
-        bool rightIsConst = defByVal.TryGetValue(cmp.Args[1], out MirInst? rDef) &&
-            rDef.Op == MirOp.Const && rDef.ConstValue?.Value is BigInteger rVal && (rc = rVal, true).Item2;
-
-        if (leftIsConst == rightIsConst)
-            return false;
-
         MirOp op = isTrueBranch ? cmp.Op : InvertComparison(cmp.Op);
-        BigInteger c;
-        if (rightIsConst)
+        IntRange lRange = get(cmp.Args[0]);
+        IntRange rRange = get(cmp.Args[1]);
+
+        bool lExact = lRange.HasMin && lRange.HasMax && lRange.Min == lRange.Max;
+        bool rExact = rRange.HasMin && rRange.HasMax && rRange.Min == rRange.Max;
+
+        if (rExact && !lExact)
         {
             targetVal = cmp.Args[0];
-            c = rc;
+            refined = RefineAgainstConst(op, rRange.Min);
+        }
+        else if (lExact && !rExact)
+        {
+            targetVal = cmp.Args[1];
+            refined = RefineAgainstConst(FlipComparison(op), lRange.Min);
+        }
+        else if (rRange.HasMin || rRange.HasMax)
+        {
+            targetVal = cmp.Args[0];
+            refined = RefineAgainstRange(op, rRange);
+        }
+        else if (lRange.HasMin || lRange.HasMax)
+        {
+            targetVal = cmp.Args[1];
+            refined = RefineAgainstRange(FlipComparison(op), lRange);
         }
         else
         {
-            targetVal = cmp.Args[1];
-            c = lc;
-            op = FlipComparison(op);
+            return false;
         }
 
         if (!defByVal.TryGetValue(targetVal, out MirInst? targetDef) || targetDef.Type.Kind != MirTypeKind.Int)
             return false;
 
-        refined = op switch
-        {
-            MirOp.Eq => IntRange.Exact(c),
-            MirOp.Ne => IntRange.Top.WithNotEqual(c),
-            MirOp.Lt => new IntRange(false, default, true, c - 1),
-            MirOp.Le => new IntRange(false, default, true, c),
-            MirOp.Gt => new IntRange(true, c + 1, false, default),
-            MirOp.Ge => new IntRange(true, c, false, default),
-            _ => IntRange.Top,
-        };
-        return true;
+        return refined.HasMin || refined.HasMax || refined.NotEqual is not null;
     }
+
+    private static IntRange RefineAgainstConst(MirOp op, BigInteger c) => op switch
+    {
+        MirOp.Eq => IntRange.Exact(c),
+        MirOp.Ne => IntRange.Top.WithNotEqual(c),
+        MirOp.Lt => new IntRange(false, default, true, c - 1),
+        MirOp.Le => new IntRange(false, default, true, c),
+        MirOp.Gt => new IntRange(true, c + 1, false, default),
+        MirOp.Ge => new IntRange(true, c, false, default),
+        _ => IntRange.Top,
+    };
+
+    private static IntRange RefineAgainstRange(MirOp op, IntRange other) => op switch
+    {
+        MirOp.Eq => new IntRange(other.HasMin, other.Min, other.HasMax, other.Max),
+        MirOp.Lt when other.HasMax => new IntRange(false, default, true, other.Max - 1),
+        MirOp.Le when other.HasMax => new IntRange(false, default, true, other.Max),
+        MirOp.Gt when other.HasMin => new IntRange(true, other.Min + 1, false, default),
+        MirOp.Ge when other.HasMin => new IntRange(true, other.Min, false, default),
+        _ => IntRange.Top,
+    };
 
     private static MirOp InvertComparison(MirOp op) => op switch
     {
@@ -378,6 +540,32 @@ internal static class MirRangePass
                         if (!hasWidthRange)
                             return IntRange.Bounded(lo, hi);
                     }
+                    return hasWidthRange ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
+                }
+
+            case MirOp.Len:
+                return IntRange.Bounded(BigInteger.Zero, ExecutionEngineLimits.Default.MaxItemSize);
+
+            case MirOp.ElemGet:
+                return defByVal.TryGetValue(ins.Args[0], out MirInst? arrDef) && arrDef.Type.Kind == MirTypeKind.Bytes
+                    ? IntRange.Bounded(BigInteger.Zero, byte.MaxValue)
+                    : IntRange.Top;
+
+            case MirOp.Div:
+                {
+                    IntRange a = get(ins.Args[0]);
+                    IntRange b = get(ins.Args[1]);
+                    if (a.IsBounded && b.IsBounded && a.Min >= 0 && b.Min >= 1)
+                        return IntRange.Bounded(a.Min / b.Max, a.Max / b.Min);
+                    return hasWidthRange ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
+                }
+
+            case MirOp.Mod:
+                {
+                    IntRange a = get(ins.Args[0]);
+                    IntRange b = get(ins.Args[1]);
+                    if (a.IsBounded && b.IsBounded && a.Min >= 0 && b.Min >= 1)
+                        return IntRange.Bounded(BigInteger.Zero, BigInteger.Min(a.Max, b.Max - 1));
                     return hasWidthRange ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
                 }
 

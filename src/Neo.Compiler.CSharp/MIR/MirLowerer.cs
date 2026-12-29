@@ -15,6 +15,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Neo.Compiler.MIR;
 
@@ -28,7 +29,8 @@ internal static class MirLowerer
     public static bool TryLower(
         MirFunction fn,
         MethodConvert method,
-        IReadOnlyDictionary<IMethodSymbol, MethodConvert> callees)
+        IReadOnlyDictionary<IMethodSymbol, MethodConvert> callees,
+        IReadOnlyDictionary<IMethodSymbol, MethodConvert> externCallees)
     {
         if (fn.Blocks.Count == 0)
             return false;
@@ -56,6 +58,20 @@ internal static class MirLowerer
             }
         }
 
+        // Pre-verify every direct and extern callee exists before mutating MethodConvert state.
+        foreach (MirBlock b in fn.Blocks)
+        {
+            foreach (MirInst ins in b.Insts)
+            {
+                if (ins.Op == MirOp.CallDirect &&
+                    (ins.CalleeSymbol is null || !callees.ContainsKey(ins.CalleeSymbol)))
+                    return false;
+                if (ins.Op == MirOp.CallExtern &&
+                    (ins.CalleeSymbol is null || !externCallees.ContainsKey(ins.CalleeSymbol)))
+                    return false;
+            }
+        }
+
         // Identify rematerializable values (Params, compact Consts, and transparent wrappers around them).
         HashSet<int> remat = [];
         HashSet<MirInst> rematInsts = new(ReferenceEqualityComparer.Instance);
@@ -64,7 +80,7 @@ internal static class MirLowerer
         // Identify single-use intra-block stackified expressions (contiguous reverse-arg tree match).
         HashSet<int> stackified = [];
         HashSet<MirInst> stackifiedInsts = new(ReferenceEqualityComparer.Instance);
-        ComputeStackified(fn, defByVal, valBlock, useCount, remat, rematInsts, stackified, stackifiedInsts);
+        ComputeStackified(fn, defByVal, valBlock, useCount, remat, rematInsts, externCallees, stackified, stackifiedInsts);
 
         // Compute loop depths for hot-slot priority (slots 0..6 use 1-byte LDLOC0..6/STLOC0..6).
         Dictionary<int, int> blockDepth = ComputeLoopDepths(fn);
@@ -192,17 +208,6 @@ internal static class MirLowerer
         if (totalSlots > byte.MaxValue)
             return false;
 
-        // Pre-verify every direct callee exists before mutating MethodConvert state.
-        foreach (MirBlock b in fn.Blocks)
-        {
-            foreach (MirInst ins in b.Insts)
-            {
-                if (ins.Op == MirOp.CallDirect &&
-                    (ins.CalleeSymbol is null || !callees.ContainsKey(ins.CalleeSymbol)))
-                    return false;
-            }
-        }
-
         // Map outgoing edge (pred -> succ) to parallel Phi copies (reg or remat source).
         Dictionary<(int Pred, int Succ), List<(byte Dst, int SrcVal, byte? SrcSlot)>> phiCopies = [];
         foreach (MirBlock succ in fn.Blocks)
@@ -311,18 +316,39 @@ internal static class MirLowerer
                         }
                         else
                         {
-                            EmitValue(ins.Args[0], loc);
-                            EmitValue(ins.Args[1], loc);
-                            method.EmitMirOp(OpCode.ADD, loc);
+                            if (TryGetConstInt(defByVal, remat, ins.Args[1], out BigInteger addR) && (addR == 1 || addR == -1))
+                            {
+                                EmitValue(ins.Args[0], loc);
+                                method.EmitMirOp(addR == 1 ? OpCode.INC : OpCode.DEC, loc);
+                            }
+                            else if (TryGetConstInt(defByVal, remat, ins.Args[0], out BigInteger addL) && (addL == 1 || addL == -1))
+                            {
+                                EmitValue(ins.Args[1], loc);
+                                method.EmitMirOp(addL == 1 ? OpCode.INC : OpCode.DEC, loc);
+                            }
+                            else
+                            {
+                                EmitValue(ins.Args[0], loc);
+                                EmitValue(ins.Args[1], loc);
+                                method.EmitMirOp(OpCode.ADD, loc);
+                            }
                             if (!ins.SkipRangeCheck)
                                 EmitEnsureRange(method, ins.Type.IntWidth, ins.IsChecked, loc);
                         }
                         break;
 
                     case MirOp.Sub:
-                        EmitValue(ins.Args[0], loc);
-                        EmitValue(ins.Args[1], loc);
-                        method.EmitMirOp(OpCode.SUB, loc);
+                        if (TryGetConstInt(defByVal, remat, ins.Args[1], out BigInteger subR) && (subR == 1 || subR == -1))
+                        {
+                            EmitValue(ins.Args[0], loc);
+                            method.EmitMirOp(subR == 1 ? OpCode.DEC : OpCode.INC, loc);
+                        }
+                        else
+                        {
+                            EmitValue(ins.Args[0], loc);
+                            EmitValue(ins.Args[1], loc);
+                            method.EmitMirOp(OpCode.SUB, loc);
+                        }
                         if (!ins.SkipRangeCheck)
                             EmitEnsureRange(method, ins.Type.IntWidth, ins.IsChecked, loc);
                         break;
@@ -403,13 +429,13 @@ internal static class MirLowerer
                     case MirOp.Eq:
                         EmitValue(ins.Args[0], loc);
                         EmitValue(ins.Args[1], loc);
-                        method.EmitMirOp(OpCode.EQUAL, loc);
+                        method.EmitMirOp(IsBothInt(defByVal, ins) ? OpCode.NUMEQUAL : OpCode.EQUAL, loc);
                         break;
 
                     case MirOp.Ne:
                         EmitValue(ins.Args[0], loc);
                         EmitValue(ins.Args[1], loc);
-                        method.EmitMirOp(OpCode.NOTEQUAL, loc);
+                        method.EmitMirOp(IsBothInt(defByVal, ins) ? OpCode.NUMNOTEQUAL : OpCode.NOTEQUAL, loc);
                         break;
 
                     case MirOp.Lt:
@@ -488,11 +514,46 @@ internal static class MirLowerer
                         method.EmitMirOp(OpCode.SETITEM, loc);
                         break;
 
+                    case MirOp.Len:
+                        EmitValue(ins.Args[0], loc);
+                        method.EmitMirOp(OpCode.SIZE, loc);
+                        break;
+
+                    case MirOp.ElemGet:
+                        EmitValue(ins.Args[0], loc);
+                        EmitValue(ins.Args[1], loc);
+                        method.EmitMirOp(OpCode.PICKITEM, loc);
+                        break;
+
+                    case MirOp.ElemSet:
+                        EmitValue(ins.Args[0], loc);
+                        EmitValue(ins.Args[1], loc);
+                        EmitValue(ins.Args[2], loc);
+                        method.EmitMirOp(OpCode.SETITEM, loc);
+                        break;
+
                     case MirOp.CallDirect:
                         // CallingConvention.Cdecl pushes arguments in reverse order so LDARG0 is arg 0.
                         for (int i = ins.Args.Count - 1; i >= 0; i--)
                             EmitValue(ins.Args[i], loc);
                         method.EmitCallDirect(callees[ins.CalleeSymbol!]);
+                        break;
+
+                    case MirOp.CallExtern:
+                        {
+                            MethodConvert extTarget = externCallees[ins.CalleeSymbol!];
+                            if (extTarget.CallingConvention == CallingConvention.Cdecl)
+                            {
+                                for (int i = ins.Args.Count - 1; i >= 0; i--)
+                                    EmitValue(ins.Args[i], loc);
+                            }
+                            else
+                            {
+                                for (int i = 0; i < ins.Args.Count; i++)
+                                    EmitValue(ins.Args[i], loc);
+                            }
+                            method.EmitExternInline(extTarget, loc);
+                        }
                         break;
 
                     case MirOp.Br:
@@ -715,6 +776,30 @@ internal static class MirLowerer
         _ => throw new InvalidOperationException($"Unsupported fused jump op: {op}"),
     };
 
+    private static bool IsBothInt(Dictionary<int, MirInst> defByVal, MirInst ins) =>
+        defByVal.TryGetValue(ins.Args[0], out MirInst? lhs) &&
+        defByVal.TryGetValue(ins.Args[1], out MirInst? rhs) &&
+        lhs.Type.Kind == MirTypeKind.Int &&
+        rhs.Type.Kind == MirTypeKind.Int;
+
+    private static bool TryGetConstInt(
+        Dictionary<int, MirInst> defByVal,
+        HashSet<int> remat,
+        int valId,
+        out BigInteger value)
+    {
+        value = default;
+        if (remat.Contains(valId) &&
+            defByVal.TryGetValue(valId, out MirInst? def) &&
+            def.Op == MirOp.Const &&
+            def.ConstValue?.Value is BigInteger bi)
+        {
+            value = bi;
+            return true;
+        }
+        return false;
+    }
+
     private static void ComputeStackified(
         MirFunction fn,
         Dictionary<int, MirInst> defByVal,
@@ -722,6 +807,7 @@ internal static class MirLowerer
         Dictionary<int, int> useCount,
         HashSet<int> remat,
         HashSet<MirInst> rematInsts,
+        IReadOnlyDictionary<IMethodSymbol, MethodConvert> externCallees,
         HashSet<int> stackified,
         HashSet<MirInst> stackifiedInsts)
     {
@@ -731,14 +817,17 @@ internal static class MirLowerer
 
         bool IsSafeReorder(MirInst def)
         {
-            if (!def.IsPure || def.Op == MirOp.FieldGet)
+            if (!def.IsPure || def.Op is MirOp.FieldGet or MirOp.ElemGet or MirOp.Len or MirOp.CallExtern)
                 return false;
             if (def.Type.IntWidth == MirIntWidth.BigInt && def.Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg)
                 return false;
             if (def.Type.Kind == MirTypeKind.String && def.Op == MirOp.Add)
                 return false;
-            if (def.Op is MirOp.Eq or MirOp.Ne && def.Args.Count > 0 &&
-                defByVal.TryGetValue(def.Args[0], out MirInst? lhs) && lhs.Type.Kind == MirTypeKind.String)
+            if (def.Op is MirOp.Eq or MirOp.Ne && def.Args.Count >= 2 &&
+                (!defByVal.TryGetValue(def.Args[0], out MirInst? lhs) ||
+                 !defByVal.TryGetValue(def.Args[1], out MirInst? rhs) ||
+                 lhs.Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool) ||
+                 rhs.Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool)))
                 return false;
             return true;
         }
@@ -764,9 +853,10 @@ internal static class MirLowerer
             if (user.Op == MirOp.FieldSet)
                 return;
 
-            // CallDirect and AllocAggregate push args in reverse order (last arg first), so their
-            // immediately-preceding stackified producer is Args[0] instead of Args[^1].
-            bool reversePush = user.Op is MirOp.CallDirect or MirOp.AllocAggregate;
+            // CallDirect, AllocAggregate, and Cdecl CallExtern push args in reverse order (last arg first),
+            // so their immediately-preceding stackified producer is Args[0] instead of Args[^1].
+            bool reversePush = user.Op is MirOp.CallDirect or MirOp.AllocAggregate ||
+                (user.Op == MirOp.CallExtern && externCallees[user.CalleeSymbol!].CallingConvention == CallingConvention.Cdecl);
             bool allowImpure = !reversePush || user.Args.Count == 1;
 
             if (reversePush)

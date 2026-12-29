@@ -35,6 +35,7 @@ internal sealed class MirBuilder
     private readonly Dictionary<IParameterSymbol, int> _paramLocalIds = new(SymbolEqualityComparer.Default);
     private readonly Stack<(ILabelSymbol BreakLabel, int BreakBlock, ILabelSymbol ContinueLabel, int ContinueBlock)> _loops = new();
     private readonly HashSet<IMethodSymbol> _directCallees = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> _externCallees = new(SymbolEqualityComparer.Default);
     private MirBlock _current;
 
     private MirBuilder(SemanticModel model, MirFunction fn)
@@ -48,13 +49,15 @@ internal sealed class MirBuilder
         MethodConvert method,
         SemanticModel model,
         out MirFunction? mir,
-        out List<IMethodSymbol>? directCallees)
+        out List<IMethodSymbol>? directCallees,
+        out List<IMethodSymbol>? externCallees)
     {
         mir = null;
         directCallees = null;
+        externCallees = null;
         if (method.SyntaxNode is not MethodDeclarationSyntax syntax)
             return false;
-        return TryBuild(method.Symbol, syntax, model, method.InitialCheckedState, out mir, out directCallees);
+        return TryBuild(method.Symbol, syntax, model, method.InitialCheckedState, out mir, out directCallees, out externCallees);
     }
 
     internal static bool TryBuild(
@@ -63,10 +66,12 @@ internal sealed class MirBuilder
         SemanticModel model,
         bool initialChecked,
         out MirFunction? mir,
-        out List<IMethodSymbol>? directCallees)
+        out List<IMethodSymbol>? directCallees,
+        out List<IMethodSymbol>? externCallees)
     {
         mir = null;
         directCallees = null;
+        externCallees = null;
 
         if (symbol.MethodKind != MethodKind.Ordinary ||
             !symbol.IsStatic ||
@@ -211,6 +216,7 @@ internal sealed class MirBuilder
         fn.RebuildCfgEdges();
         mir = fn;
         directCallees = builder._directCallees.ToList();
+        externCallees = builder._externCallees.ToList();
         return true;
     }
 
@@ -880,6 +886,12 @@ internal sealed class MirBuilder
             case IFieldReferenceOperation fieldRef:
                 return TryVisitFieldGet(fieldRef, out result);
 
+            case IPropertyReferenceOperation propRef:
+                return TryVisitPropertyGet(propRef, out result);
+
+            case IArrayElementReferenceOperation elemRef:
+                return TryVisitElemGet(elemRef, out result);
+
             case IInvocationOperation call:
                 return TryVisitCall(call, out result, discardResult);
 
@@ -1100,12 +1112,37 @@ internal sealed class MirBuilder
     private bool TryVisitConversion(IConversionOperation conv, out int result)
     {
         result = -1;
-        if ((conv.Conversion.IsUserDefined && conv.OperatorMethod is null) || !IsBuiltinOrBigIntegerOp(conv.OperatorMethod))
-            return false;
         if (!MirType.TryFromRoslyn(conv.Type, out MirType targetType))
             return false;
 
-        if (conv.Operand.ConstantValue is { HasValue: true, Value: null } && targetType.Kind is MirTypeKind.String or MirTypeKind.Bytes)
+        if (conv.Conversion.IsUserDefined)
+        {
+            if (conv.OperatorMethod is { } opMethod && HasDeclarativeExtern(opMethod))
+            {
+                if (!TryVisitExpr(conv.Operand, out int opSrc, discardResult: false))
+                    return false;
+                _externCallees.Add(opMethod);
+                result = Emit(new MirInst
+                {
+                    Op = MirOp.CallExtern,
+                    Result = _fn.NewValue(),
+                    Type = targetType,
+                    CalleeSymbol = opMethod,
+                    Args = { opSrc },
+                    Location = Loc(conv.Syntax),
+                });
+                return true;
+            }
+            if (conv.OperatorMethod is null || !IsBuiltinOrBigIntegerOp(conv.OperatorMethod))
+                return false;
+        }
+        else if (!IsBuiltinOrBigIntegerOp(conv.OperatorMethod))
+        {
+            return false;
+        }
+
+        if (conv.Operand.ConstantValue is { HasValue: true, Value: null } &&
+            targetType.Kind is MirTypeKind.String or MirTypeKind.Bytes or MirTypeKind.ByteString or MirTypeKind.Array or MirTypeKind.Unknown)
         {
             result = EmitConst(MirConst.Null, conv.Syntax);
             return true;
@@ -1119,6 +1156,23 @@ internal sealed class MirBuilder
 
         if (srcType.Equals(targetType))
         {
+            if (srcType.Kind is MirTypeKind.ByteString or MirTypeKind.Array or MirTypeKind.Unknown &&
+                !conv.Conversion.IsImplicit &&
+                !SymbolEqualityComparer.Default.Equals(conv.Operand.Type, conv.Type))
+            {
+                return false;
+            }
+            result = srcVal;
+            return true;
+        }
+
+        if (srcType.Kind == MirTypeKind.Unknown && targetType.Kind != MirTypeKind.Unknown)
+            return false;
+
+        if (targetType.Kind == MirTypeKind.Unknown)
+        {
+            if (conv.Type?.SpecialType != SpecialType.System_Object || !srcType.IsScalar)
+                return false;
             result = srcVal;
             return true;
         }
@@ -1141,7 +1195,8 @@ internal sealed class MirBuilder
             return true;
         }
 
-        if (srcType.Kind == MirTypeKind.Null && targetType.Kind is MirTypeKind.String or MirTypeKind.Bytes)
+        if (srcType.Kind == MirTypeKind.Null &&
+            targetType.Kind is MirTypeKind.String or MirTypeKind.Bytes or MirTypeKind.ByteString or MirTypeKind.Array or MirTypeKind.Unknown)
         {
             result = srcVal;
             return true;
@@ -1232,6 +1287,26 @@ internal sealed class MirBuilder
     private bool TryVisitSimpleAssignment(ISimpleAssignmentOperation assign, out int result)
     {
         result = -1;
+        if (assign.Target is IArrayElementReferenceOperation elemRef &&
+            elemRef.Indices.Length == 1 &&
+            MirType.TryFromRoslyn(elemRef.ArrayReference.Type, out MirType arrType) &&
+            arrType.Kind is MirTypeKind.Bytes or MirTypeKind.Array)
+        {
+            if (!TryVisitExpr(elemRef.ArrayReference, out int arrVal, discardResult: false) ||
+                !TryVisitExpr(elemRef.Indices[0], out int idxVal, discardResult: false) ||
+                !TryVisitExpr(assign.Value, out int elemRhs, discardResult: false))
+                return false;
+            Emit(new MirInst
+            {
+                Op = MirOp.ElemSet,
+                Type = MirType.Void,
+                Args = { arrVal, idxVal, elemRhs },
+                Location = Loc(assign.Syntax),
+            });
+            result = elemRhs;
+            return true;
+        }
+
         if (!TryVisitExpr(assign.Value, out int rhs, discardResult: false))
             return false;
 
@@ -1472,6 +1547,8 @@ internal sealed class MirBuilder
             return false;
         if (create.Arguments.Length != 0 || (create.Constructor is not null && !create.Constructor.IsImplicitlyDeclared))
             return false;
+        if (type.DeclaringSyntaxReferences.IsEmpty)
+            return false;
         if (!MirType.TryFromRoslyn(type, out MirType aggType) || !aggType.IsAggregate)
             return false;
 
@@ -1581,10 +1658,153 @@ internal sealed class MirBuilder
         return true;
     }
 
+    private static bool HasDeclarativeExtern(IMethodSymbol target)
+    {
+        if (!target.IsExtern ||
+            target.IsGenericMethod ||
+            !target.ContainingType.TypeArguments.IsEmpty ||
+            target.Parameters.Any(static p => p.RefKind != RefKind.None || p.IsParams))
+            return false;
+
+        if (target.GetAttributes().Any(static a =>
+                a.AttributeClass?.Name is nameof(SyscallAttribute) or nameof(OpCodeAttribute)))
+            return true;
+
+        return target.ContainingType.GetAttributes().Any(static a =>
+            a.AttributeClass?.Name == nameof(ContractAttribute));
+    }
+
+    private bool TryVisitPropertyGet(IPropertyReferenceOperation propRef, out int result)
+    {
+        result = -1;
+        if (propRef.Instance is not null &&
+            propRef.Arguments.IsEmpty &&
+            propRef.Property.Name == "Length" &&
+            MirType.TryFromRoslyn(propRef.Instance.Type, out MirType recvType) &&
+            recvType.Kind is MirTypeKind.String or MirTypeKind.Bytes or MirTypeKind.ByteString or MirTypeKind.Array)
+        {
+            if (!TryVisitExpr(propRef.Instance, out int recvVal, discardResult: false))
+                return false;
+            result = Emit(new MirInst
+            {
+                Op = MirOp.Len,
+                Result = _fn.NewValue(),
+                Type = MirType.Int32,
+                Args = { recvVal },
+                Location = Loc(propRef.Syntax),
+            });
+            return true;
+        }
+
+        if (propRef.Property.GetMethod is { } getter && HasDeclarativeExtern(getter))
+        {
+            if (!MirType.TryFromRoslyn(getter.ReturnType, out MirType retType) || retType.Kind == MirTypeKind.Void)
+                return false;
+            MirInst callInst = new()
+            {
+                Op = MirOp.CallExtern,
+                Result = _fn.NewValue(),
+                Type = retType,
+                CalleeSymbol = getter,
+                Location = Loc(propRef.Syntax),
+            };
+            if (!getter.IsStatic)
+            {
+                if (propRef.Instance is null || !TryVisitExpr(propRef.Instance, out int recvVal, discardResult: false))
+                    return false;
+                callInst.Args.Add(recvVal);
+            }
+            int[] argVals = new int[getter.Parameters.Length];
+            for (int i = 0; i < propRef.Arguments.Length; i++)
+            {
+                IArgumentOperation arg = propRef.Arguments[i];
+                if (arg.Parameter is null || !TryVisitExpr(arg.Value, out int v, discardResult: false))
+                    return false;
+                argVals[arg.Parameter.Ordinal] = v;
+            }
+            callInst.Args.AddRange(argVals);
+            _externCallees.Add(getter);
+            result = Emit(callInst);
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryVisitElemGet(IArrayElementReferenceOperation elemRef, out int result)
+    {
+        result = -1;
+        if (elemRef.Indices.Length != 1 ||
+            !MirType.TryFromRoslyn(elemRef.ArrayReference.Type, out MirType arrType))
+            return false;
+
+        MirType elemType;
+        if (arrType.Kind == MirTypeKind.Bytes)
+            elemType = MirType.Byte;
+        else if (arrType.Kind == MirTypeKind.Array && arrType.ElementType is not null)
+            elemType = arrType.ElementType;
+        else
+            return false;
+
+        if (!TryVisitExpr(elemRef.ArrayReference, out int arrVal, discardResult: false) ||
+            !TryVisitExpr(elemRef.Indices[0], out int idxVal, discardResult: false))
+            return false;
+
+        result = Emit(new MirInst
+        {
+            Op = MirOp.ElemGet,
+            Result = _fn.NewValue(),
+            Type = elemType,
+            Args = { arrVal, idxVal },
+            Location = Loc(elemRef.Syntax),
+        });
+        return true;
+    }
+
     private bool TryVisitCall(IInvocationOperation call, out int result, bool discardResult)
     {
         result = -1;
         IMethodSymbol target = call.TargetMethod;
+        if (target.Name == "Parse" &&
+            target.ContainingType.Name is "UInt160" or "UInt256" or "ECPoint" &&
+            target.ContainingType.ContainingNamespace?.ToDisplayString() == "Neo.SmartContract.Framework")
+            return false;
+        if (HasDeclarativeExtern(target))
+        {
+            if (!MirType.TryFromRoslyn(target.ReturnType, out MirType extRetType))
+                return false;
+            MirInst extInst = new()
+            {
+                Op = MirOp.CallExtern,
+                Result = extRetType.Kind == MirTypeKind.Void ? -1 : _fn.NewValue(),
+                Type = extRetType,
+                CalleeSymbol = target,
+                Location = Loc(call.Syntax),
+            };
+            if (!target.IsStatic)
+            {
+                if (call.Instance is null || !TryVisitExpr(call.Instance, out int recvVal, discardResult: false))
+                    return false;
+                extInst.Args.Add(recvVal);
+            }
+            int[] extArgs = new int[target.Parameters.Length];
+            for (int i = 0; i < call.Arguments.Length; i++)
+            {
+                IArgumentOperation arg = call.Arguments[i];
+                if (arg.Parameter is null)
+                    return false;
+                int ordinal = arg.Parameter.Ordinal;
+                if (!TryVisitExpr(arg.Value, out int v, discardResult: false))
+                    return false;
+                extArgs[ordinal] = v;
+            }
+            extInst.Args.AddRange(extArgs);
+            _externCallees.Add(target);
+            result = Emit(extInst);
+            _ = discardResult;
+            return true;
+        }
+
         if (!target.IsStatic ||
             target.IsExtern ||
             target.IsVirtual ||

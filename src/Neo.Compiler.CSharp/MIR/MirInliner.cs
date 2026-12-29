@@ -36,21 +36,26 @@ internal static class MirInliner
         MirFunction fn,
         IMethodSymbol rootSymbol,
         SemanticModel rootModel,
-        List<IMethodSymbol> directCallees)
+        List<IMethodSymbol> directCallees,
+        List<IMethodSymbol> externCallees)
     {
         HashSet<IMethodSymbol> active = new(SymbolEqualityComparer.Default) { rootSymbol };
         InlineInto(fn, rootModel.Compilation, active, depth: 0);
         fn.RebuildCfgEdges();
 
-        // Rebuild direct callees from remaining CallDirect instructions so fully-inlined helpers are skipped.
-        HashSet<IMethodSymbol> remaining = new(SymbolEqualityComparer.Default);
+        // Rebuild direct and extern callees from remaining calls so fully-inlined helpers are skipped.
+        HashSet<IMethodSymbol> remainingDirect = new(SymbolEqualityComparer.Default);
+        HashSet<IMethodSymbol> remainingExtern = new(SymbolEqualityComparer.Default);
         directCallees.Clear();
+        externCallees.Clear();
         foreach (MirBlock b in fn.Blocks)
         {
             foreach (MirInst ins in b.Insts)
             {
-                if (ins.Op == MirOp.CallDirect && ins.CalleeSymbol is not null && remaining.Add(ins.CalleeSymbol))
+                if (ins.Op == MirOp.CallDirect && ins.CalleeSymbol is not null && remainingDirect.Add(ins.CalleeSymbol))
                     directCallees.Add(ins.CalleeSymbol);
+                else if (ins.Op == MirOp.CallExtern && ins.CalleeSymbol is not null && remainingExtern.Add(ins.CalleeSymbol))
+                    externCallees.Add(ins.CalleeSymbol);
             }
         }
     }
@@ -98,7 +103,7 @@ internal static class MirInliner
                 if (!compilation.ContainsSyntaxTree(calleeSyntax.SyntaxTree))
                     continue;
                 SemanticModel calleeModel = compilation.GetSemanticModel(calleeSyntax.SyntaxTree);
-                if (!MirBuilder.TryBuild(calleeSym, calleeSyntax, calleeModel, caller.IsCheckedDefault, out MirFunction? callee, out _) ||
+                if (!MirBuilder.TryBuild(calleeSym, calleeSyntax, calleeModel, caller.IsCheckedDefault, out MirFunction? callee, out _, out _) ||
                     callee is null)
                     continue;
 

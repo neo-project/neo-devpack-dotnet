@@ -112,7 +112,7 @@ internal static class MirSccp
             if (ins.Op == MirOp.Const && ins.ConstValue is { } cst)
                 return LatticeVal.Constant(cst);
 
-            if (ins.Op is MirOp.Param or MirOp.LoadLocal or MirOp.CallDirect or MirOp.FieldGet or MirOp.AllocAggregate or MirOp.CopyAggregate)
+            if (ins.Op is MirOp.Param or MirOp.LoadLocal or MirOp.CallDirect or MirOp.CallExtern or MirOp.ElemGet or MirOp.ElemSet or MirOp.FieldGet or MirOp.AllocAggregate or MirOp.CopyAggregate)
                 return LatticeVal.Bottom;
 
             if (ins.Op == MirOp.Copy)
@@ -270,6 +270,9 @@ internal static class MirSccp
         result = default;
         switch (ins.Op)
         {
+            case MirOp.Len when a.Value is string str:
+                result = MirConst.FromInt(Utility.StrictUTF8.GetByteCount(str), MirIntWidth.Int32);
+                return true;
             case MirOp.Not when a.Value is bool b:
                 result = MirConst.FromBool(!b);
                 return true;
