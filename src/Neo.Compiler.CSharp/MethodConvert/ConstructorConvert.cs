@@ -792,6 +792,10 @@ internal partial class MethodConvert
             JumpExitTarget? returnTarget = null;
             // Reuse the walk's fallthrough and continue paths when checking catch reachability.
             HashSet<SyntaxNode>? reachableLoopTails = null;
+            Dictionary<ExpressionSyntax, bool>? coalesceRightMayRun = null;
+            Dictionary<ISymbol, ISymbol>? refLocals = null;
+            Dictionary<int, Dictionary<ISymbol, NullState>>? capturedNullWrites = null;
+            Dictionary<int, ISymbol>? capturedCalls = null;
             Stack<DelegateEnv> tryThrowEnvStack = new();
             bool isAnonymousScope = syntax is AnonymousFunctionExpressionSyntax;
 
@@ -980,8 +984,9 @@ internal partial class MethodConvert
                 }
             }
 
-            void FlushCapturedSymbolsForInvoke(DelegateValueSet? receiverVal, DelegateEnv env)
+            void FlushCapturedSymbolsForInvoke(DelegateValueSet? receiverVal, DelegateEnv env, bool definite = false)
             {
+                ApplyCapturedNullWrites(receiverVal, env, definite);
                 if (receiverVal is null || receiverVal.UnknownTypes.Count > 0 || receiverVal.Parameters.Count > 0 ||
                     receiverVal.Fields.Count > 0 || receiverVal.CapturedSymbols.Count > 0)
                 {
@@ -1136,8 +1141,57 @@ internal partial class MethodConvert
                 }
             }
 
+            // Like BindRefLocal, bind to the original storage, not a copy of its current value.
+            // ValidateRefReassignment permits rebinding only in straight-line code.
+            ISymbol ResolveLocal(ISymbol symbol) => refLocals?.GetValueOrDefault(symbol) ?? symbol;
+
+            void BindLocalAlias(ISymbol alias, RefExpressionSyntax reference)
+            {
+                if (UnwrapDelegateReceiver(reference.Expression) is IdentifierNameSyntax id &&
+                    semanticModel.GetSymbolInfo(id).Symbol is { } target && target is ILocalSymbol or IParameterSymbol)
+                    (refLocals ??= new(SymbolEqualityComparer.Default))[alias] = ResolveLocal(target);
+                else
+                    refLocals?.Remove(alias);
+            }
+
+            void SetNullState(ISymbol symbol, NullState state, DelegateEnv env)
+            {
+                env.NullStates[symbol] = state;
+                foreach (DelegateEnv throwEnv in tryThrowEnvStack)
+                    if (throwEnv.NullStates.TryGetValue(symbol, out var prior) && state != prior)
+                        throwEnv.NullStates[symbol] = NullState.Unknown;
+            }
+
+            void ApplyCapturedNullWrites(DelegateValueSet? targets, DelegateEnv env, bool definite)
+            {
+                if (capturedNullWrites is null)
+                    return;
+                // A relay captures the variable. Resolve it at invocation, after any reassignment.
+                // Bound the number of hops to handle cycles.
+                for (int remaining = capturedCalls?.Count ?? 0; ; remaining--)
+                {
+                    var knownIds = targets is { UnknownTypes.Count: 0, Parameters.Count: 0, Fields.Count: 0, CapturedSymbols.Count: 0 }
+                        ? targets.DeferredIds : null;
+                    foreach (var (id, writes) in capturedNullWrites)
+                    {
+                        if (knownIds is not null && !knownIds.Contains(id))
+                            continue;
+                        foreach (var (symbol, state) in writes)
+                        {
+                            if (env.NullStates.GetValueOrDefault(symbol) != state)
+                                SetNullState(symbol, definite && knownIds?.Count == 1 ? state : NullState.Unknown, env);
+                        }
+                    }
+                    if (remaining == 0 || knownIds?.Count != 1 || !capturedCalls!.TryGetValue(knownIds.Single(), out var receiver))
+                        break;
+                    targets = env.Values.GetValueOrDefault(receiver);
+                }
+            }
+
             NullState GetExpressionNullState(ExpressionSyntax expr, DelegateEnv env)
             {
+                if (semanticModel.GetConversion(expr).IsUserDefined)
+                    return NullState.Unknown;
                 expr = UnwrapDelegateReceiver(expr);
                 if (expr is LiteralExpressionSyntax lit && lit.IsKind(SyntaxKind.NullLiteralExpression))
                     return NullState.DefinitelyNull;
@@ -1155,6 +1209,7 @@ internal partial class MethodConvert
                 if (expr is IdentifierNameSyntax && !IsQualifiedNameChild(expr) &&
                     semanticModel.GetSymbolInfo(expr).Symbol is ISymbol sym)
                 {
+                    sym = ResolveLocal(sym);
                     if (sym is IParameterSymbol param && constantParamValues is not null &&
                         constantParamValues.TryGetValue(param.OriginalDefinition, out object? paramConst))
                     {
@@ -1177,6 +1232,18 @@ internal partial class MethodConvert
             bool? EvalStaticBool(ExpressionSyntax expression)
                 => TryGetStaticBoolWithParams(semanticModel, expression, constantParamValues);
 
+            NullState GetCoalesceLeftState(ExpressionSyntax left, DelegateEnv env)
+            {
+                var state = GetExpressionNullState(left, env);
+                if (tryThrowEnvStack.Count > 0)
+                {
+                    // A loop can visit the same expression with different incoming values.
+                    coalesceRightMayRun ??= new();
+                    coalesceRightMayRun[left] = state != NullState.DefinitelyNonNull || coalesceRightMayRun.GetValueOrDefault(left);
+                }
+                return state;
+            }
+
             void MarkAssignmentTargetsUnknown(SyntaxNode targetNode, DelegateEnv env)
             {
                 foreach (SyntaxNode descendant in targetNode.DescendantNodesAndSelf())
@@ -1189,7 +1256,8 @@ internal partial class MethodConvert
                     };
                     if (sym is not null)
                     {
-                        env.NullStates[sym] = NullState.Unknown;
+                        sym = ResolveLocal(sym);
+                        SetNullState(sym, NullState.Unknown, env);
                         if (env.Arrays.TryGetValue(sym, out var arr))
                         {
                             EscapeArrayState(arr, env);
@@ -1408,6 +1476,12 @@ internal partial class MethodConvert
 
                             if (declarator.Initializer is not null)
                             {
+                                if (declarator.Initializer.Value is RefExpressionSyntax reference)
+                                {
+                                    BindLocalAlias(declaredLocal, reference);
+                                    WalkNode(reference.Expression, env, valueConsumed: true);
+                                    return null;
+                                }
                                 if (IsDelegateType(localType))
                                 {
                                     DelegateValueSet? initVal = WalkNode(declarator.Initializer.Value, env, valueConsumed: true);
@@ -1444,7 +1518,7 @@ internal partial class MethodConvert
 
                             if (isCoalesceAssign)
                             {
-                                NullState lhsNull = GetExpressionNullState(targetLeft, env);
+                                NullState lhsNull = GetCoalesceLeftState(assignment.Left, env);
                                 DelegateValueSet? lhsVal = WalkNode(assignment.Left, env, valueConsumed: true);
                                 if (lhsNull == NullState.DefinitelyNonNull)
                                 {
@@ -1459,7 +1533,8 @@ internal partial class MethodConvert
                                         !IsQualifiedNameChild(targetLeft) &&
                                         semanticModel.GetSymbolInfo(targetLeft).Symbol is ISymbol leftNullSym)
                                     {
-                                        env.NullStates[leftNullSym] = GetExpressionNullState(assignment.Right, env);
+                                        leftNullSym = ResolveLocal(leftNullSym);
+                                        SetNullState(leftNullSym, GetExpressionNullState(assignment.Right, env), env);
                                         if (IsTrackedDelegateSymbol(leftNullSym))
                                             AssignTrackedSymbol(TryGetTrackedStaticDelegateStorage(leftNullSym) ?? leftNullSym, rhsVal, isStrong: true, env);
                                     }
@@ -1474,7 +1549,8 @@ internal partial class MethodConvert
                                     !IsQualifiedNameChild(targetLeft) &&
                                     semanticModel.GetSymbolInfo(targetLeft).Symbol is ISymbol leftMaybeSym)
                                 {
-                                    rightEnv.NullStates[leftMaybeSym] = GetExpressionNullState(assignment.Right, rightEnv);
+                                    leftMaybeSym = ResolveLocal(leftMaybeSym);
+                                    SetNullState(leftMaybeSym, GetExpressionNullState(assignment.Right, rightEnv), rightEnv);
                                     if (IsTrackedDelegateSymbol(leftMaybeSym))
                                         AssignTrackedSymbol(TryGetTrackedStaticDelegateStorage(leftMaybeSym) ?? leftMaybeSym, condRhs, isStrong: false, rightEnv);
                                 }
@@ -1518,6 +1594,14 @@ internal partial class MethodConvert
                             if ((targetLeft is IdentifierNameSyntax or MemberAccessExpressionSyntax) && !IsQualifiedNameChild(targetLeft))
                             {
                                 ISymbol? leftSym = semanticModel.GetSymbolInfo(targetLeft).Symbol;
+                                if (leftSym is ILocalSymbol && assignment.Right is RefExpressionSyntax reference)
+                                {
+                                    BindLocalAlias(leftSym, reference);
+                                    env.NullStates.Remove(leftSym);
+                                    return WalkNode(reference.Expression, env, valueConsumed);
+                                }
+                                if (leftSym is not null)
+                                    leftSym = ResolveLocal(leftSym);
                                 if (leftSym is IDiscardSymbol && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
                                 {
                                     WalkNode(assignment.Right, env, valueConsumed: true);
@@ -1535,7 +1619,7 @@ internal partial class MethodConvert
                                     bool isSimple = assignment.IsKind(SyntaxKind.SimpleAssignmentExpression);
                                     AssignTrackedSymbol(storage, rhs, isStrong: isSimple, env);
                                     if (isSimple && targetLeft is IdentifierNameSyntax && !IsStaticDelegateStorage(storage))
-                                        env.NullStates[storage] = GetExpressionNullState(assignment.Right, env);
+                                        SetNullState(storage, GetExpressionNullState(assignment.Right, env), env);
                                     DelegateValueSet? result = isSimple
                                         ? rhs?.Clone()
                                         : env.Values.TryGetValue(storage, out var cur) ? cur.Clone() : rhs?.Clone();
@@ -1565,8 +1649,19 @@ internal partial class MethodConvert
                                     assignment.IsKind(SyntaxKind.SimpleAssignmentExpression))
                                 {
                                     DelegateValueSet? simpleRhs = WalkNode(assignment.Right, env, valueConsumed: false);
-                                    env.NullStates[leftSym] = GetExpressionNullState(assignment.Right, env);
+                                    SetNullState(leftSym, GetExpressionNullState(assignment.Right, env), env);
                                     return simpleRhs;
+                                }
+                                if (leftSym is ILocalSymbol or IParameterSymbol && targetLeft is IdentifierNameSyntax &&
+                                    semanticModel.GetOperation(assignment) is ICompoundAssignmentOperation { IsLifted: true } compound)
+                                {
+                                    var left = GetExpressionNullState(targetLeft, env);
+                                    WalkNode(assignment.Right, env, valueConsumed: false);
+                                    var right = GetExpressionNullState(assignment.Right, env);
+                                    SetNullState(leftSym, compound.OperatorMethod is null &&
+                                        left == NullState.DefinitelyNonNull && right == NullState.DefinitelyNonNull
+                                        ? NullState.DefinitelyNonNull : NullState.Unknown, env);
+                                    return null;
                                 }
                             }
 
@@ -1626,7 +1721,8 @@ internal partial class MethodConvert
                         {
                             CheckExpressionConversions(condAccess);
                             DelegateValueSet? receiverVal = WalkNode(condAccess.Expression, env, valueConsumed: true);
-                            if (GetExpressionNullState(condAccess.Expression, env) == NullState.DefinitelyNull)
+                            var receiverState = GetExpressionNullState(condAccess.Expression, env);
+                            if (receiverState == NullState.DefinitelyNull)
                                 return null;
 
                             if (condAccess.WhenNotNull is InvocationExpressionSyntax condInv &&
@@ -1642,7 +1738,7 @@ internal partial class MethodConvert
                                 if (semanticModel.GetSymbolInfo(UnwrapDelegateReceiver(condAccess.Expression)).Symbol is not IEventSymbol &&
                                     SubstituteType(condInvokeMethod.ContainingType, typeMap, compilation) is INamedTypeSymbol condDelegateType)
                                 {
-                                    FlushCapturedSymbolsForInvoke(receiverVal, env);
+                                    FlushCapturedSymbolsForInvoke(receiverVal, env, receiverState == NullState.DefinitelyNonNull);
                                     RecordInvokedDelegateValue(delegateState, receiverVal, condDelegateType, recordReadFields, registerVTables);
                                 }
                                 return GetExpressionDelegateFallback(condAccess, valueConsumed);
@@ -1671,7 +1767,7 @@ internal partial class MethodConvert
                                 if (semanticModel.GetSymbolInfo(UnwrapDelegateReceiver(receiverExpr)).Symbol is not IEventSymbol &&
                                     SubstituteType(invokeMethod.ContainingType, typeMap, compilation) is INamedTypeSymbol delegateType)
                                 {
-                                    FlushCapturedSymbolsForInvoke(receiverVal, env);
+                                    FlushCapturedSymbolsForInvoke(receiverVal, env, definite: true);
                                     RecordInvokedDelegateValue(delegateState, receiverVal, delegateType, recordReadFields, registerVTables);
                                 }
                                 return GetExpressionDelegateFallback(invocation, valueConsumed);
@@ -1787,8 +1883,17 @@ internal partial class MethodConvert
                                 }
 
                                 var regularArgs = WalkCallArguments(invocation.ArgumentList, substitutedMethod, env);
-                                bool alreadyScanned = visitedMembers.Contains(substitutedMethod);
                                 ScanMethodAndOverrides(substitutedMethod, visitedMembers, virtualMethods, scannedOverrides, delegateState, recordReadFields, registerVTables, receiverType, allowVirtual);
+                                // The deferred scan runs after the caller. Propagate an invoked callback
+                                // through forwarding methods now, before the caller reads captured locals.
+                                for (int i = 0; i < regularArgs?.Length; i++)
+                                {
+                                    if (regularArgs[i] is not { } argument || !delegateState.InvokedParameters.Contains((substitutedMethod, i)))
+                                        continue;
+                                    ApplyCapturedNullWrites(argument, env, definite: false);
+                                    foreach (var forwarded in argument.Parameters)
+                                        RecordInvokedDelegateParameter(delegateState, forwarded, recordReadFields, registerVTables);
+                                }
                                 FlushStaticFieldsForCall(substitutedMethod, env, calleeCompleted: methodReadFields.ContainsKey(substitutedMethod) && (!allowVirtual || !IsVirtualOrInterfaceDispatch(substitutedMethod)));
                                 var targets = GetKnownDelegateReturn(substitutedMethod, allowVirtual);
                                 if (targets is null)
@@ -1812,7 +1917,6 @@ internal partial class MethodConvert
                                 }
                                 if (!valueConsumed)
                                     EscapeDelegateValueLocal(result, env);
-                                _ = alreadyScanned;
                                 return result;
                             }
 
@@ -1974,10 +2078,12 @@ internal partial class MethodConvert
 
                             if (binary.IsKind(SyntaxKind.CoalesceExpression))
                             {
-                                NullState leftNull = GetExpressionNullState(binary.Left, env);
+                                NullState leftNull = GetCoalesceLeftState(binary.Left, env);
                                 DelegateValueSet? leftVal = WalkNode(binary.Left, env, valueConsumed: true);
+                                if (leftNull == NullState.DefinitelyNull)
+                                    return WalkNode(binary.Right, env, valueConsumed);
                                 DelegateValueSet? result = leftVal?.Clone();
-                                if (leftNull != NullState.DefinitelyNonNull && !IsShortCircuitedRightOperand(semanticModel, binary))
+                                if (leftNull == NullState.Unknown)
                                 {
                                     var rightEnv = env.Clone();
                                     DelegateValueSet? rightVal = WalkNode(binary.Right, rightEnv, valueConsumed: true);
@@ -2014,18 +2120,16 @@ internal partial class MethodConvert
                             }
 
                             WalkNode(binary.Left, env, valueConsumed: false);
-                            if (!IsShortCircuitedRightOperand(semanticModel, binary, constantParamValues))
+                            switch (ShouldEvaluateRightOperand(semanticModel, binary, constantParamValues))
                             {
-                                if (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression))
-                                {
+                                case true:
+                                    WalkNode(binary.Right, env, valueConsumed: false);
+                                    break;
+                                case null:
                                     var rightEnv = env.Clone();
                                     WalkNode(binary.Right, rightEnv, valueConsumed: false);
                                     env.MergeFrom(rightEnv);
-                                }
-                                else
-                                {
-                                    WalkNode(binary.Right, env, valueConsumed: false);
-                                }
+                                    break;
                             }
                             return null;
                         }
@@ -2194,7 +2298,7 @@ internal partial class MethodConvert
                                 if (tryStmt.Finally is not null)
                                     finallyThrowEnv = throwEnv.Clone();
 
-                                bool tryMayThrow = BlockMayThrow(tryStmt.Block, semanticModel, constantParamValues, reachableLoopTails);
+                                bool tryMayThrow = BlockMayThrow(tryStmt.Block, semanticModel, constantParamValues, reachableLoopTails, coalesceRightMayRun);
                                 if (tryMayThrow)
                                 {
                                     if (finallyThrowEnv is not null)
@@ -2449,6 +2553,8 @@ internal partial class MethodConvert
                             if (env.IsReachable)
                             {
                                 ISymbol? nodeSymbol = semanticModel.GetSymbolInfo(node).Symbol;
+                                if (nodeSymbol is ILocalSymbol)
+                                    nodeSymbol = ResolveLocal(nodeSymbol);
                                 if (nodeSymbol is IMethodSymbol mgMethod && !IsQualifiedNameChild(node) &&
                                     TryRecordDeferredMethodGroup(node, mgMethod, out int mgId))
                                 {
@@ -2754,7 +2860,8 @@ internal partial class MethodConvert
                         InitializeClass(substitutedField.ContainingType);
                     }
 
-                    env.NullStates[targetSym] = NullState.Unknown;
+                    targetSym = ResolveLocal(targetSym);
+                    SetNullState(targetSym, NullState.Unknown, env);
                     if (isRef && env.Arrays.TryGetValue(targetSym, out var refArr))
                         EscapeArrayState(refArr, env);
                     env.Arrays.Remove(targetSym);
@@ -2793,7 +2900,8 @@ internal partial class MethodConvert
                         DelegateValueSet? argVal = WalkNode(arg.Expression, env, valueConsumed: true);
                         if (recordGlobalParamIncoming)
                             RecordParameterIncomingValue((substitutedCallee, paramOrdinal), argVal);
-                        if (IsDelegateType(substitutedCallee.ReturnType) || !recordGlobalParamIncoming)
+                        if (IsDelegateType(substitutedCallee.ReturnType) || !recordGlobalParamIncoming ||
+                            capturedNullWrites is not null || argVal?.Parameters.Count > 0)
                         {
                             arguments ??= new DelegateValueSet?[substitutedCallee.Parameters.Length];
                             arguments[paramOrdinal] = argVal;
@@ -3118,7 +3226,39 @@ internal partial class MethodConvert
                 if (GetDelegateTypeForCreation(anonymousFunction) is not { } delegateType)
                     return -1;
                 var (reads, writes) = CollectCapturedAccesses(anonymousFunction, semanticModel);
-                return AddDeferredDelegate(new DeferredDelegate(delegateType, anonymousFunction, assembly, typeMap, null, null, false, reads, writes));
+                int id = AddDeferredDelegate(new DeferredDelegate(delegateType, anonymousFunction, assembly, typeMap, null, null, false, reads, writes));
+                if (semanticModel.AnalyzeDataFlow((SyntaxNode)anonymousFunction) is { Succeeded: true } flow)
+                {
+                    // A simple assignment has a known result. For more complex callbacks invalidate
+                    // captured state only on invocation, not when a lambda is created.
+                    var expression = anonymousFunction.Body is BlockSyntax { Statements: [ExpressionStatementSyntax statement] }
+                        ? statement.Expression : anonymousFunction.Body as ExpressionSyntax;
+                    var receiver = expression switch
+                    {
+                        InvocationExpressionSyntax invocation when semanticModel.GetOperation(invocation) is IInvocationOperation
+                        { TargetMethod.MethodKind: MethodKind.DelegateInvoke, Instance.Syntax: IdentifierNameSyntax target } => target,
+                        ConditionalAccessExpressionSyntax
+                        {
+                            Expression: IdentifierNameSyntax target, WhenNotNull:
+                            InvocationExpressionSyntax { Expression: MemberBindingExpressionSyntax { Name.Identifier.ValueText: "Invoke" } }
+                        } => target,
+                        _ => null
+                    };
+                    if (receiver is not null && semanticModel.GetSymbolInfo(receiver).Symbol is { } captured && reads.Contains(captured))
+                        (capturedCalls ??= new())[id] = captured;
+                    foreach (var symbol in flow.CapturedInside.Intersect(flow.WrittenInside, SymbolEqualityComparer.Default))
+                    {
+                        if (symbol is not (ILocalSymbol or IParameterSymbol) || IsTrackedDelegateSymbol(symbol))
+                            continue;
+                        capturedNullWrites ??= new();
+                        if (!capturedNullWrites.TryGetValue(id, out var effects))
+                            capturedNullWrites[id] = effects = new(SymbolEqualityComparer.Default);
+                        effects[symbol] = expression is AssignmentExpressionSyntax assignment && assignment.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
+                            SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(assignment.Left).Symbol, symbol)
+                            ? GetExpressionNullState(assignment.Right, new DelegateEnv()) : NullState.Unknown;
+                    }
+                }
+                return id;
             }
 
             bool TryRecordDeferredMethodGroup(SyntaxNode node, IMethodSymbol method, out int id)
@@ -4174,7 +4314,10 @@ internal partial class MethodConvert
                 if (constVal is bool or int or long or short or sbyte or byte or ushort or uint or string)
                 {
                     binding[origParam] = constVal;
-                    keyParts.Add($"{ordinal}={constVal.GetType().Name}:{constVal}");
+                    // A string argument may itself contain a separator and the next parameter's prefix.
+                    keyParts.Add(constVal is string s
+                        ? $"{ordinal}=String:{s.Length}:{s}"
+                        : FormattableString.Invariant($"{ordinal}={constVal.GetType().Name}:{constVal}"));
                 }
                 else if (constVal is null)
                 {
@@ -4191,9 +4334,13 @@ internal partial class MethodConvert
         }
 
         static bool BlockMayThrow(SyntaxNode node, SemanticModel semanticModel,
-            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues, IReadOnlySet<SyntaxNode>? reachableLoopTails)
+            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues, IReadOnlySet<SyntaxNode>? reachableLoopTails,
+            IReadOnlyDictionary<ExpressionSyntax, bool>? coalesceRightMayRun)
         {
-            bool MayThrow(SyntaxNode child) => BlockMayThrow(child, semanticModel, constantParamValues, reachableLoopTails);
+            bool MayThrow(SyntaxNode child) => BlockMayThrow(child, semanticModel, constantParamValues, reachableLoopTails, coalesceRightMayRun);
+
+            bool MayEvaluateFallback(ExpressionSyntax left) =>
+                coalesceRightMayRun is null || !coalesceRightMayRun.TryGetValue(left, out bool mayRun) || mayRun;
 
             bool? EvalStaticBool(ExpressionSyntax condition) => TryGetStaticBoolWithParams(semanticModel, condition, constantParamValues);
 
@@ -4402,11 +4549,11 @@ internal partial class MethodConvert
                 case IdentifierNameSyntax id:
                     return semanticModel.GetSymbolInfo(id).Symbol is not (ILocalSymbol or IParameterSymbol);
                 case AssignmentExpressionSyntax assign:
-                    if (!assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
+                    if (!assign.IsKind(SyntaxKind.SimpleAssignmentExpression) && !assign.IsKind(SyntaxKind.CoalesceAssignmentExpression))
                         return true;
                     return assign.Left is not IdentifierNameSyntax leftId ||
                            semanticModel.GetSymbolInfo(leftId).Symbol is not (ILocalSymbol or IParameterSymbol) ||
-                           MayThrow(assign.Right);
+                           ((assign.IsKind(SyntaxKind.SimpleAssignmentExpression) || MayEvaluateFallback(assign.Left)) && MayThrow(assign.Right));
                 case PrefixUnaryExpressionSyntax prefix:
                     if (semanticModel.GetSymbolInfo(prefix).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
                         return true;
@@ -4414,6 +4561,10 @@ internal partial class MethodConvert
                 case BinaryExpressionSyntax binary:
                     if (semanticModel.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
                         return true;
+                    if (binary.IsKind(SyntaxKind.CoalesceExpression))
+                        return MayThrow(binary.Left) ||
+                               semanticModel.GetOperation(binary) is ICoalesceOperation { ValueConversion.IsUserDefined: true } ||
+                               (MayEvaluateFallback(binary.Left) && MayThrow(binary.Right));
                     if (binary.IsKind(SyntaxKind.LogicalAndExpression) ||
                         binary.IsKind(SyntaxKind.LogicalOrExpression) ||
                         binary.IsKind(SyntaxKind.BitwiseAndExpression) ||
@@ -4427,7 +4578,7 @@ internal partial class MethodConvert
                         binary.IsKind(SyntaxKind.GreaterThanOrEqualExpression))
                     {
                         return MayThrow(binary.Left) ||
-                               (!IsShortCircuitedRightOperand(semanticModel, binary, constantParamValues) && MayThrow(binary.Right));
+                               (ShouldEvaluateRightOperand(semanticModel, binary, constantParamValues) != false && MayThrow(binary.Right));
                     }
                     return true;
                 default:
@@ -4435,22 +4586,17 @@ internal partial class MethodConvert
             }
         }
 
-        static bool IsShortCircuitedRightOperand(SemanticModel semanticModel, BinaryExpressionSyntax binary,
-            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues = null)
+        static bool? ShouldEvaluateRightOperand(SemanticModel semanticModel, BinaryExpressionSyntax binary,
+            IReadOnlyDictionary<IParameterSymbol, object?>? constantParamValues)
         {
-            if (binary.IsKind(SyntaxKind.CoalesceExpression))
-                return semanticModel.GetConstantValue(binary.Left) is { HasValue: true, Value: not null };
-
             if (!binary.IsKind(SyntaxKind.LogicalAndExpression) && !binary.IsKind(SyntaxKind.LogicalOrExpression))
-                return false;
+                return true;
 
             if (semanticModel.GetSymbolInfo(binary).Symbol is IMethodSymbol { MethodKind: MethodKind.UserDefinedOperator })
-                return false;
+                return null;
 
             bool? leftConst = TryGetStaticBoolWithParams(semanticModel, binary.Left, constantParamValues);
-            return binary.IsKind(SyntaxKind.LogicalAndExpression)
-                ? leftConst == false
-                : leftConst == true;
+            return binary.IsKind(SyntaxKind.LogicalAndExpression) ? leftConst : !leftConst;
         }
 
         static bool IsDelegateType(ITypeSymbol? type) =>
