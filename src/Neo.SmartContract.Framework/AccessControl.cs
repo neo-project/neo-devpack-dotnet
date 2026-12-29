@@ -93,6 +93,7 @@ namespace Neo.SmartContract.Framework
         public static bool HasRole(BigInteger role, UInt160 account)
         {
             ValidateRole(role);
+            ExecutionEngine.Assert(account.IsValid, "AccessControl: invalid account");
             return Map.Get(MemberKey(role, account)) is not null;
         }
 
@@ -229,6 +230,7 @@ namespace Neo.SmartContract.Framework
         protected static void RevokeRoleInternal(BigInteger role, UInt160 account, UInt160 sender)
         {
             ValidateRole(role);
+            ExecutionEngine.Assert(account.IsValidAndNotZero, "AccessControl: invalid account");
             var key = MemberKey(role, account);
             if (Map.Get(key) is null) return;
 
