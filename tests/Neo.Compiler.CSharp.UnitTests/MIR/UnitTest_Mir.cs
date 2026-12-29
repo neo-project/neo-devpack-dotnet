@@ -615,6 +615,11 @@ public class UnitTest_Mir
     [DataRow("return (int)((uint)a >>> b);", -1, 1, int.MaxValue)]
     [DataRow("return (int)((ulong)(uint)a >>> b);", -1, 1, int.MaxValue)]
     [DataRow("short x = (short)a; x >>>= b; return x;", -1, 17, 32767)]
+    [DataRow("sbyte x = (sbyte)a; unchecked { return x /= -1; }", -128, 0, -128)]
+    [DataRow("short x = (short)a; unchecked { return x /= -1; }", -32768, 0, -32768)]
+    [DataRow("if (a < 0 || a > 63) return -1; return checked((byte)(1 * a));", 63, 0, 63)]
+    [DataRow("if (a < -10 || a > 10) return -1; return checked((sbyte)(-a));", -10, 0, 10)]
+    [DataRow("if (a < 0 || a > 10) return -1; System.Numerics.BigInteger n = a; return (int)(-(n * n - n) + 1);", 10, 0, -89)]
     [DataRow("int i = 0; while (i < a) { if (i++ == b) break; } return i;", 5, 2, 3)]
     [DataRow("int x = a > b ? (a += 1) : (b += 2); return a + b + x;", 3, 8, 23)]
     [DataRow("Pair p = new Pair { X = a, Y = b }; Pair q = default; q = p; p = q; p.X %= q.Y; return p.X + q.Y;", 7, 3, 4)]
@@ -705,6 +710,10 @@ public class UnitTest_Mir
     [DataRow("Limit += a; return Limit;", 5)]
     [DataRow("int[] values = { a, b }; return values[1];", 1)]
     [DataRow("if (a < b) throw new System.Exception(); return a;", 2)]
+    [DataRow("switch (a) { case > 0: return b; default: return a; }", 1)]
+    [DataRow("switch (a) { case int x when x > b: return x; default: return b; }", 2)]
+    [DataRow("if (a > b) goto Done; a = b; Done: return a;", 2)]
+    [DataRow("int x = (int)(object)a; return x + b;", 3)]
     public void TestMirFallbackPreservesWholeMethod(string body, int expected)
     {
         string source = $$"""
@@ -2127,6 +2136,57 @@ public class UnitTest_Mir
         protected BsCmpContract(SmartContractInitialize initialize) : base(initialize) { }
         [DisplayName("calc")]
         public abstract BigInteger Calc(byte[] a, byte[] b);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TestMirLicmSplitsConditionalLoopEntry(bool enterOnTrue)
+    {
+        // Only one arm of the entry branch reaches the loop. Moving the bound to
+        // the entry block would execute it on the bypass path as well.
+        MirFunction fn = new("Count", MirType.Int32, [MirType.Int32, MirType.Bool], ["n", "gate"]);
+        var entry = fn.NewBlock();
+        var header = fn.NewBlock();
+        var body = fn.NewBlock();
+        var exit = fn.NewBlock();
+        int n = fn.NewValue(), gate = fn.NewValue(), zero = fn.NewValue(), one = fn.NewValue();
+        int i = fn.NewValue(), next = fn.NewValue(), copy = fn.NewValue();
+        int bound = fn.NewValue(), test = fn.NewValue(), result = fn.NewValue();
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.Int32, ParamIndex = 0, Result = n });
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.Bool, ParamIndex = 1, Result = gate });
+        entry.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, ConstValue = MirConst.FromInt(0, MirIntWidth.Int32), Result = zero });
+        entry.Insts.Add(new MirInst
+        {
+            Op = MirOp.BrIf,
+            Args = { gate },
+            TrueBlock = enterOnTrue ? header.Id : exit.Id,
+            FalseBlock = enterOnTrue ? exit.Id : header.Id
+        });
+        var phi = new MirInst { Op = MirOp.Phi, Type = MirType.Int32, Result = i, Args = { copy, zero }, PhiBlocks = { body.Id, entry.Id } };
+        header.Insts.Add(phi);
+        header.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, ConstValue = MirConst.FromInt(1, MirIntWidth.Int32), Result = one });
+        header.Insts.Add(new MirInst { Op = MirOp.Shr, Type = MirType.Int32, Args = { n, one }, Result = bound });
+        header.Insts.Add(new MirInst { Op = MirOp.Lt, Type = MirType.Bool, Args = { i, bound }, Result = test });
+        header.Insts.Add(new MirInst { Op = MirOp.BrIf, Args = { test }, TrueBlock = body.Id, FalseBlock = exit.Id });
+        body.Insts.Add(new MirInst { Op = MirOp.Add, Type = MirType.Int32, Args = { i, one }, Result = next });
+        body.Insts.Add(new MirInst { Op = MirOp.Copy, Type = MirType.Int32, Args = { next }, Result = copy });
+        body.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = header.Id });
+        exit.Insts.Add(new MirInst { Op = MirOp.Phi, Type = MirType.Int32, Result = result, Args = { zero, i }, PhiBlocks = { entry.Id, header.Id } });
+        exit.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { result } });
+
+        // Copy propagation rewrites the back edge. Hoisting must only retarget the entry edge.
+        MirGvn.Run(fn);
+        CollectionAssert.AreEqual(new[] { next, zero }, phi.Args);
+        MirRangePass.Run(fn);
+        Assert.AreEqual(1, MirLicm.Run(fn));
+        var preheader = fn.Blocks.Single(b => b.Preds.SequenceEqual([entry.Id]));
+        Assert.AreEqual(header.Id, preheader.Succs.Single());
+        Assert.AreEqual(preheader.Id, enterOnTrue ? entry.Terminator!.TrueBlock : entry.Terminator!.FalseBlock);
+        Assert.AreEqual(exit.Id, enterOnTrue ? entry.Terminator!.FalseBlock : entry.Terminator!.TrueBlock);
+        CollectionAssert.AreEqual(new[] { one, bound }, preheader.Insts.Where(x => x.HasResult).Select(x => x.Result).ToArray());
+        CollectionAssert.AreEqual(new[] { body.Id, preheader.Id }, phi.PhiBlocks);
+        CollectionAssert.AreEqual(new[] { next, zero }, phi.Args);
     }
 
     [TestMethod]
