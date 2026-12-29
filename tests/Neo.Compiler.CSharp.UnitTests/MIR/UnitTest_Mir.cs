@@ -1543,4 +1543,158 @@ public class UnitTest_Mir
         Assert.AreEqual(new BigInteger(int.MaxValue), contract.Eval(int.MaxValue - 1));
         Assert.ThrowsExactly<TestException>(() => contract.Eval(int.MaxValue));
     }
+
+    [TestMethod]
+    public void TestShortCircuitValues()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class ShortVal : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    bool both = a > 0 && b > 0;
+                    bool either = a < 0 || b < 0;
+                    return both && !either ? 1 : 0;
+                }
+            }
+            """;
+        var res = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(BigInteger.One, contract.Calc(1, 2));
+        Assert.AreEqual(BigInteger.Zero, contract.Calc(1, -2));
+        Assert.AreEqual(BigInteger.Zero, contract.Calc(0, 2));
+    }
+
+    [TestMethod]
+    public void TestRangeBranchesAndOps()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class RangeOps : SmartContract
+            {
+                public static int Calc(int x, int d)
+                {
+                    int masked = (x & 7) + (15 & d);
+                    int r = masked;
+                    if (0 <= x && 10 >= x)
+                    {
+                        int a = checked((byte)(100 - x * 3 + (-x)));
+                        int b = checked((byte)masked);
+                        r = a + b;
+                    }
+                    if (0 < d && 10 > d && d != 5)
+                    {
+                        if (d == 2)
+                            r += checked((byte)(d + 10));
+                        else
+                            r += checked((byte)(x / d));
+                    }
+                    if (d != 0 && d != -1)
+                        r += x / d;
+                    int joined = d > 0 ? (x & 7) : (x & 15);
+                    return r + checked((byte)joined);
+                }
+            }
+            """;
+        var baseRes = Compile(source, useMir: false, opt: CompilationOptions.OptimizationType.All);
+        var mirRes = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(mirRes.ctx.DumpMir(), "fn Calc(");
+        var baseContract = new TestEngine(true).Deploy<MathContract>(baseRes.nef, baseRes.manifest);
+        var mirContract = new TestEngine(true).Deploy<MathContract>(mirRes.nef, mirRes.manifest);
+        foreach (var (x, d) in new[] { (4, 2), (4, 3), (12, -2), (10, 5), (0, 0) })
+            Assert.AreEqual(baseContract.Calc(x, d), mirContract.Calc(x, d));
+
+        const string noThrowSrc = """
+            using Neo.SmartContract.Framework;
+            public class RangeClean : SmartContract
+            {
+                public static int Calc(int x, int d)
+                {
+                    if (d != 0 && d != -1)
+                        return x / d;
+                    if (0 < x && 10 > x)
+                        return checked((byte)(20 - x * 2 + (-x) + 30));
+                    return 0;
+                }
+            }
+            """;
+        var cleanRes = Compile(noThrowSrc, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(cleanRes.ctx.DumpMir(), "fn Calc(");
+        Assert.IsFalse(Opcodes(cleanRes.nef).Contains(OpCode.THROW));
+        var cleanContract = new TestEngine(true).Deploy<MathContract>(cleanRes.nef, cleanRes.manifest);
+        Assert.AreEqual(new BigInteger(int.MinValue / 2), cleanContract.Calc(int.MinValue, 2));
+        Assert.AreEqual(new BigInteger(35), cleanContract.Calc(5, 0));
+        Assert.AreEqual(BigInteger.Zero, cleanContract.Calc(20, -1));
+    }
+
+    [TestMethod]
+    public void TestInlinerPolicies()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Runtime.CompilerServices;
+            public static class InlHelp
+            {
+                [MethodImpl(MethodImplOptions.AggressiveInlining)]
+                public static int PubInl(int x) => x + 5;
+            }
+            public class InlPol : SmartContract
+            {
+                private static int Clamp(int x)
+                {
+                    if (x < 0) return 0;
+                    if (x > 10) return 10;
+                    return x;
+                }
+                private static int Inner(int x) => x + 1;
+                private static int Outer(int x) => Inner(x) * 2;
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static int Keep(int x) => x + 7;
+                public static int PubKeep(int x) => x + 3;
+                public static int Calc(int a, int b) => Clamp(a) + Outer(b) + Keep(a) + PubKeep(b) + InlHelp.PubInl(a);
+            }
+            """;
+        var res = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        string dump = res.ctx.DumpMir();
+        int calcIdx = dump.IndexOf("fn Calc(", StringComparison.Ordinal);
+        Assert.IsGreaterThanOrEqualTo(0, calcIdx, dump);
+        string calcDump = dump[calcIdx..];
+        StringAssert.Contains(calcDump, "$in_ret");
+        StringAssert.Contains(calcDump, "CallDirect");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(0 + 8 + 4 + 6 + 2), contract.Calc(-3, 3));
+        Assert.AreEqual(new BigInteger(10 + 12 + 22 + 8 + 20), contract.Calc(15, 5));
+    }
+
+    [TestMethod]
+    public void TestCallArgReorder()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using System.Numerics;
+            using System.Runtime.CompilerServices;
+            public class ArgOrder : SmartContract
+            {
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static BigInteger TakeBig(BigInteger x, BigInteger y) => x - y;
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                private static bool TakeStr(string x, bool eq) => eq && x != "";
+                public static BigInteger Calc(BigInteger a, BigInteger b) => TakeBig(a + b, b * 2);
+                public static bool Check(BigInteger a, BigInteger b)
+                {
+                    string s = a > 0 ? "a" : "b";
+                    return TakeStr(s + "x", s == "a");
+                }
+            }
+            """;
+        var res = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All, emitDump: true);
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Calc(");
+        StringAssert.Contains(res.ctx.DumpMir(), "fn Check(");
+        var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
+        Assert.AreEqual(new BigInteger(5 + 3 - 6), contract.Calc(5, 3));
+        Assert.IsTrue(contract.Check(1, 0));
+        Assert.IsFalse(contract.Check(0, 0));
+    }
 }
