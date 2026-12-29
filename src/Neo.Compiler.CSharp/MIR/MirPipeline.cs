@@ -16,7 +16,7 @@ namespace Neo.Compiler.MIR;
 
 /// <summary>
 /// Orchestrates the Phase 2 Typed SSA MIR pipeline:
-/// IOperation -> Pre-SSA MIR -> SROA -> SSA Mem2Reg -> SCCP -> DCE -> Stackification &amp; Slot Coloring.
+/// IOperation -> Pre-SSA MIR -> Inline -> SROA -> SSA Mem2Reg -> SCCP -> DCE -> Range -> Stackification &amp; Slot Coloring.
 /// </summary>
 internal static class MirPipeline
 {
@@ -26,10 +26,13 @@ internal static class MirPipeline
             mir is null || directCallees is null)
             return false;
 
+        if (!context.Options.NoInline)
+            MirInliner.Run(mir, method.Symbol, model, directCallees);
         MirSroa.Run(mir);
         MirSsaBuilder.PromoteScalars(mir);
         MirSccp.Run(mir);
         MirDce.Run(mir);
+        MirRangePass.Run(mir);
 
         Dictionary<IMethodSymbol, MethodConvert> convertedCallees = new(SymbolEqualityComparer.Default);
         foreach (IMethodSymbol calleeSym in directCallees)

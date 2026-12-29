@@ -29,7 +29,6 @@ namespace Neo.Compiler.MIR;
 /// </summary>
 internal sealed class MirBuilder
 {
-    private readonly MethodConvert _method;
     private readonly SemanticModel _model;
     private readonly MirFunction _fn;
     private readonly Dictionary<ILocalSymbol, int> _localIds = new(SymbolEqualityComparer.Default);
@@ -38,9 +37,8 @@ internal sealed class MirBuilder
     private readonly HashSet<IMethodSymbol> _directCallees = new(SymbolEqualityComparer.Default);
     private MirBlock _current;
 
-    private MirBuilder(MethodConvert method, SemanticModel model, MirFunction fn)
+    private MirBuilder(SemanticModel model, MirFunction fn)
     {
-        _method = method;
         _model = model;
         _fn = fn;
         _current = fn.NewBlock();
@@ -54,8 +52,22 @@ internal sealed class MirBuilder
     {
         mir = null;
         directCallees = null;
+        if (method.SyntaxNode is not MethodDeclarationSyntax syntax)
+            return false;
+        return TryBuild(method.Symbol, syntax, model, method.InitialCheckedState, out mir, out directCallees);
+    }
 
-        IMethodSymbol symbol = method.Symbol;
+    internal static bool TryBuild(
+        IMethodSymbol symbol,
+        MethodDeclarationSyntax syntax,
+        SemanticModel model,
+        bool initialChecked,
+        out MirFunction? mir,
+        out List<IMethodSymbol>? directCallees)
+    {
+        mir = null;
+        directCallees = null;
+
         if (symbol.MethodKind != MethodKind.Ordinary ||
             !symbol.IsStatic ||
             symbol.IsExtern ||
@@ -63,8 +75,7 @@ internal sealed class MirBuilder
             symbol.IsVirtual ||
             symbol.IsOverride ||
             symbol.IsGenericMethod ||
-            !symbol.ContainingType.TypeArguments.IsEmpty ||
-            method.SyntaxNode is not MethodDeclarationSyntax syntax)
+            !symbol.ContainingType.TypeArguments.IsEmpty)
             return false;
 
         if (symbol.GetAttributesWithInherited().Any(static a =>
@@ -102,9 +113,9 @@ internal sealed class MirBuilder
 
         MirFunction fn = new(symbol.Name, retType, paramTypes, paramNames)
         {
-            IsCheckedDefault = method.InitialCheckedState,
+            IsCheckedDefault = initialChecked,
         };
-        MirBuilder builder = new(method, model, fn);
+        MirBuilder builder = new(model, fn);
 
         // Copy incoming parameters into entry locals so parameter reassignment enters SSA uniformly.
         for (int i = 0; i < symbol.Parameters.Length; i++)
@@ -171,59 +182,9 @@ internal sealed class MirBuilder
             {
                 ok = builder.TryVisitExpr(exprOp, out _, discardResult: true);
             }
-            else if (exprOp.ConstantValue is { HasValue: true, Value: null } &&
-                     retType.Kind is MirTypeKind.String or MirTypeKind.Bytes)
-            {
-                int nullVal = builder.EmitConst(MirConst.Null, exprOp.Syntax);
-                builder.Emit(new MirInst
-                {
-                    Op = MirOp.Ret,
-                    Type = MirType.Void,
-                    Args = { nullVal },
-                    Location = Loc(exprOp.Syntax),
-                });
-                ok = true;
-            }
-            else if (MirType.TryFromRoslyn(exprOp.Type, out MirType exprType) &&
-                     builder.TryVisitExpr(exprOp, out int retVal, discardResult: false))
-            {
-                if (!exprType.Equals(retType))
-                {
-                    if (exprType.Kind == MirTypeKind.Int && retType.Kind == MirTypeKind.Int)
-                    {
-                        retVal = builder.Emit(new MirInst
-                        {
-                            Op = MirOp.Convert,
-                            Result = fn.NewValue(),
-                            Type = retType,
-                            CastWidth = retType.IntWidth,
-                            Args = { retVal },
-                            IsChecked = builder.IsInCheckedContext(exprOp.Syntax),
-                            Location = Loc(exprOp.Syntax),
-                        });
-                    }
-                    else
-                    {
-                        return false;
-                    }
-                }
-                else
-                {
-                    retVal = builder.MaybeCopyAggregate(exprOp, retVal, retType);
-                }
-
-                builder.Emit(new MirInst
-                {
-                    Op = MirOp.Ret,
-                    Type = MirType.Void,
-                    Args = { retVal },
-                    Location = Loc(exprOp.Syntax),
-                });
-                ok = true;
-            }
             else
             {
-                ok = false;
+                ok = builder.VisitReturnValue(exprOp, exprOp.Syntax);
             }
         }
         else
@@ -402,37 +363,92 @@ internal sealed class MirBuilder
             return true;
         }
 
-        if (!TryVisitExpr(ret.ReturnedValue, out int val, discardResult: false))
+        return VisitReturnValue(ret.ReturnedValue, ret.Syntax);
+    }
+
+    private bool VisitReturnValue(IOperation valueOp, SyntaxNode locSyntax)
+    {
+        while (valueOp is IParenthesizedOperation paren)
+            valueOp = paren.Operand;
+
+        if (valueOp is IConditionalOperation { WhenFalse: not null } cond &&
+            MirType.TryFromRoslyn(cond.Type, out MirType condType) &&
+            condType.Equals(_fn.ReturnType))
+        {
+            MirBlock thenBlock = _fn.NewBlock();
+            MirBlock elseBlock = _fn.NewBlock();
+            if (!EmitCondBranch(cond.Condition, thenBlock.Id, elseBlock.Id))
+                return false;
+            SwitchBlock(thenBlock);
+            if (!VisitReturnValue(cond.WhenTrue, cond.WhenTrue.Syntax))
+                return false;
+            SwitchBlock(elseBlock);
+            return VisitReturnValue(cond.WhenFalse, cond.WhenFalse.Syntax);
+        }
+
+        if (valueOp.ConstantValue is { HasValue: true, Value: null } &&
+            _fn.ReturnType.Kind is MirTypeKind.String or MirTypeKind.Bytes)
+        {
+            int nullVal = EmitConst(MirConst.Null, locSyntax);
+            Emit(new MirInst
+            {
+                Op = MirOp.Ret,
+                Type = MirType.Void,
+                Args = { nullVal },
+                Location = Loc(locSyntax),
+            });
+            return true;
+        }
+
+        if (!MirType.TryFromRoslyn(valueOp.Type, out MirType exprType) ||
+            !TryVisitExpr(valueOp, out int val, discardResult: false))
             return false;
-        val = MaybeCopyAggregate(ret.ReturnedValue, val, _fn.ReturnType);
+
+        if (!exprType.Equals(_fn.ReturnType))
+        {
+            if (exprType.Kind == MirTypeKind.Int && _fn.ReturnType.Kind == MirTypeKind.Int)
+            {
+                bool widening = MirType.IsWideningInt(exprType.IntWidth, _fn.ReturnType.IntWidth);
+                val = Emit(new MirInst
+                {
+                    Op = MirOp.Convert,
+                    Result = _fn.NewValue(),
+                    Type = _fn.ReturnType,
+                    CastWidth = _fn.ReturnType.IntWidth,
+                    Args = { val },
+                    IsChecked = !widening && (exprType.IntWidth == MirIntWidth.BigInt || IsInCheckedContext(locSyntax)),
+                    SkipRangeCheck = widening,
+                    Location = Loc(locSyntax),
+                });
+            }
+            else
+            {
+                return false;
+            }
+        }
+        else
+        {
+            val = MaybeCopyAggregate(valueOp, val, _fn.ReturnType);
+        }
+
         Emit(new MirInst
         {
             Op = MirOp.Ret,
             Type = MirType.Void,
             Args = { val },
-            Location = Loc(ret.Syntax),
+            Location = Loc(locSyntax),
         });
         return true;
     }
 
     private bool VisitConditionalStmt(IConditionalOperation cond)
     {
-        if (!TryVisitExpr(cond.Condition, out int condVal, discardResult: false))
-            return false;
-
         MirBlock thenBlock = _fn.NewBlock();
         MirBlock mergeBlock = _fn.NewBlock();
         MirBlock elseBlock = cond.WhenFalse is not null ? _fn.NewBlock() : mergeBlock;
 
-        Emit(new MirInst
-        {
-            Op = MirOp.BrIf,
-            Type = MirType.Void,
-            Args = { condVal },
-            TrueBlock = thenBlock.Id,
-            FalseBlock = elseBlock.Id,
-            Location = Loc(cond.Condition.Syntax),
-        });
+        if (!EmitCondBranch(cond.Condition, thenBlock.Id, elseBlock.Id))
+            return false;
 
         SwitchBlock(thenBlock);
         if (!VisitStmt(cond.WhenTrue))
@@ -476,19 +492,10 @@ internal sealed class MirBuilder
         if (loop.ConditionIsTop)
         {
             SwitchBlock(condBlock);
-            if (!TryVisitExpr(loop.Condition, out int condVal, discardResult: false))
+            int trueId = loop.ConditionIsUntil ? exitBlock.Id : bodyBlock.Id;
+            int falseId = loop.ConditionIsUntil ? bodyBlock.Id : exitBlock.Id;
+            if (!EmitCondBranch(loop.Condition, trueId, falseId))
                 return false;
-            if (loop.ConditionIsUntil)
-                condVal = EmitNot(condVal, loop.Condition.Syntax);
-            Emit(new MirInst
-            {
-                Op = MirOp.BrIf,
-                Type = MirType.Void,
-                Args = { condVal },
-                TrueBlock = bodyBlock.Id,
-                FalseBlock = exitBlock.Id,
-                Location = Loc(loop.Condition.Syntax),
-            });
 
             SwitchBlock(bodyBlock);
             if (!VisitStmt(loop.Body))
@@ -505,19 +512,10 @@ internal sealed class MirBuilder
                 Emit(new MirInst { Op = MirOp.Br, Type = MirType.Void, TrueBlock = condBlock.Id });
 
             SwitchBlock(condBlock);
-            if (!TryVisitExpr(loop.Condition, out int condVal, discardResult: false))
+            int trueId = loop.ConditionIsUntil ? exitBlock.Id : bodyBlock.Id;
+            int falseId = loop.ConditionIsUntil ? bodyBlock.Id : exitBlock.Id;
+            if (!EmitCondBranch(loop.Condition, trueId, falseId))
                 return false;
-            if (loop.ConditionIsUntil)
-                condVal = EmitNot(condVal, loop.Condition.Syntax);
-            Emit(new MirInst
-            {
-                Op = MirOp.BrIf,
-                Type = MirType.Void,
-                Args = { condVal },
-                TrueBlock = bodyBlock.Id,
-                FalseBlock = exitBlock.Id,
-                Location = Loc(loop.Condition.Syntax),
-            });
         }
 
         _loops.Pop();
@@ -552,17 +550,8 @@ internal sealed class MirBuilder
         SwitchBlock(condBlock);
         if (loop.Condition is not null)
         {
-            if (!TryVisitExpr(loop.Condition, out int condVal, discardResult: false))
+            if (!EmitCondBranch(loop.Condition, bodyBlock.Id, exitBlock.Id))
                 return false;
-            Emit(new MirInst
-            {
-                Op = MirOp.BrIf,
-                Type = MirType.Void,
-                Args = { condVal },
-                TrueBlock = bodyBlock.Id,
-                FalseBlock = exitBlock.Id,
-                Location = Loc(loop.Condition.Syntax),
-            });
         }
         else
         {
@@ -655,6 +644,9 @@ internal sealed class MirBuilder
         // Push exit label onto a temporary switch break target using a sentinel continue label.
         _loops.Push((sw.ExitLabel, exitBlock.Id, sw.ExitLabel, exitBlock.Id));
 
+        List<(BigInteger Value, MirBlock Body)> intCases = [];
+        bool useBinaryTree = switchType.Kind == MirTypeKind.Int;
+
         foreach (var (sc, vals, isDef) in parsed)
         {
             MirBlock bodyBlock = isDef ? defaultBlock : _fn.NewBlock();
@@ -662,31 +654,115 @@ internal sealed class MirBuilder
                 pendingDefaultCaseBlock = bodyBlock;
             caseBlocks.Add((sc, bodyBlock));
 
-            foreach (MirConst cst in vals)
+            if (useBinaryTree)
             {
-                int rhs = EmitConst(cst, sw.Value.Syntax);
-                int eq = Emit(new MirInst
+                foreach (MirConst cst in vals)
                 {
-                    Op = MirOp.Eq,
-                    Result = _fn.NewValue(),
-                    Type = MirType.Bool,
-                    Args = { keyVal, rhs },
-                    Location = Loc(sw.Value.Syntax),
-                });
-                MirBlock nextTest = _fn.NewBlock();
-                Emit(new MirInst
-                {
-                    Op = MirOp.BrIf,
-                    Type = MirType.Void,
-                    Args = { eq },
-                    TrueBlock = bodyBlock.Id,
-                    FalseBlock = nextTest.Id,
-                });
-                SwitchBlock(nextTest);
+                    if (cst.Value is BigInteger bi)
+                        intCases.Add((bi, bodyBlock));
+                    else
+                        useBinaryTree = false;
+                }
             }
         }
 
-        Emit(new MirInst { Op = MirOp.Br, Type = MirType.Void, TrueBlock = defaultBlock.Id });
+        if (useBinaryTree && intCases.Count >= 8)
+        {
+            intCases.Sort(static (a, b) => a.Value.CompareTo(b.Value));
+            EmitSwitchTree(0, intCases.Count);
+        }
+        else
+        {
+            for (int ci = 0; ci < parsed.Count; ci++)
+            {
+                MirBlock bodyBlock = caseBlocks[ci].Block;
+                foreach (MirConst cst in parsed[ci].Values)
+                {
+                    int rhs = EmitConst(cst, sw.Value.Syntax);
+                    int eq = Emit(new MirInst
+                    {
+                        Op = MirOp.Eq,
+                        Result = _fn.NewValue(),
+                        Type = MirType.Bool,
+                        Args = { keyVal, rhs },
+                        Location = Loc(sw.Value.Syntax),
+                    });
+                    MirBlock nextTest = _fn.NewBlock();
+                    Emit(new MirInst
+                    {
+                        Op = MirOp.BrIf,
+                        Type = MirType.Void,
+                        Args = { eq },
+                        TrueBlock = bodyBlock.Id,
+                        FalseBlock = nextTest.Id,
+                    });
+                    SwitchBlock(nextTest);
+                }
+            }
+            Emit(new MirInst { Op = MirOp.Br, Type = MirType.Void, TrueBlock = defaultBlock.Id });
+        }
+
+        void EmitSwitchTree(int lo, int hi)
+        {
+            int count = hi - lo;
+            if (count <= 0)
+            {
+                Emit(new MirInst { Op = MirOp.Br, Type = MirType.Void, TrueBlock = defaultBlock.Id });
+                return;
+            }
+            if (count <= 4)
+            {
+                for (int i = lo; i < hi; i++)
+                {
+                    int rhs = EmitConst(MirConst.FromInt(intCases[i].Value, switchType.IntWidth), sw.Value.Syntax);
+                    int eq = Emit(new MirInst
+                    {
+                        Op = MirOp.Eq,
+                        Result = _fn.NewValue(),
+                        Type = MirType.Bool,
+                        Args = { keyVal, rhs },
+                        Location = Loc(sw.Value.Syntax),
+                    });
+                    MirBlock nextTest = i + 1 < hi ? _fn.NewBlock() : defaultBlock;
+                    Emit(new MirInst
+                    {
+                        Op = MirOp.BrIf,
+                        Type = MirType.Void,
+                        Args = { eq },
+                        TrueBlock = intCases[i].Body.Id,
+                        FalseBlock = nextTest.Id,
+                    });
+                    if (i + 1 < hi)
+                        SwitchBlock(nextTest);
+                }
+                return;
+            }
+
+            int mid = lo + count / 2;
+            int pivotLt = EmitConst(MirConst.FromInt(intCases[mid].Value, switchType.IntWidth), sw.Value.Syntax);
+            int ltMid = Emit(new MirInst
+            {
+                Op = MirOp.Lt,
+                Result = _fn.NewValue(),
+                Type = MirType.Bool,
+                Args = { keyVal, pivotLt },
+                Location = Loc(sw.Value.Syntax),
+            });
+            MirBlock leftBlock = _fn.NewBlock();
+            MirBlock rightBlock = _fn.NewBlock();
+            Emit(new MirInst
+            {
+                Op = MirOp.BrIf,
+                Type = MirType.Void,
+                Args = { ltMid },
+                TrueBlock = leftBlock.Id,
+                FalseBlock = rightBlock.Id,
+            });
+            SwitchBlock(leftBlock);
+            EmitSwitchTree(lo, mid);
+            SwitchBlock(rightBlock);
+            EmitSwitchTree(mid, hi);
+        }
 
         foreach (var (sc, bodyBlock) in caseBlocks)
         {
@@ -916,7 +992,7 @@ internal sealed class MirBuilder
             Result = _fn.NewValue(),
             Type = resType,
             Args = { lv, rv },
-            IsChecked = bin.IsChecked && op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Div or MirOp.Mod,
+            IsChecked = IsInCheckedContext(bin.Syntax) && op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Div or MirOp.Mod,
             SkipDivOverflow = skipDivOverflow,
             Location = Loc(bin.Syntax),
         });
@@ -990,7 +1066,7 @@ internal sealed class MirBuilder
                     Result = _fn.NewValue(),
                     Type = resType,
                     Args = { operand },
-                    IsChecked = un.IsChecked,
+                    IsChecked = IsInCheckedContext(un.Syntax),
                     Location = Loc(un.Syntax),
                 });
                 return true;
@@ -1049,6 +1125,7 @@ internal sealed class MirBuilder
 
         if (srcType.Kind == MirTypeKind.Int && targetType.Kind == MirTypeKind.Int)
         {
+            bool widening = MirType.IsWideningInt(srcType.IntWidth, targetType.IntWidth);
             result = Emit(new MirInst
             {
                 Op = MirOp.Convert,
@@ -1057,7 +1134,8 @@ internal sealed class MirBuilder
                 CastWidth = targetType.IntWidth,
                 Args = { srcVal },
                 // BigInteger's explicit conversions check the range even in unchecked code.
-                IsChecked = srcType.IntWidth == MirIntWidth.BigInt || IsInCheckedContext(conv.Syntax),
+                IsChecked = !widening && (srcType.IntWidth == MirIntWidth.BigInt || IsInCheckedContext(conv.Syntax)),
+                SkipRangeCheck = widening,
                 Location = Loc(conv.Syntax),
             });
             return true;
@@ -1072,12 +1150,49 @@ internal sealed class MirBuilder
         return false;
     }
 
+    private bool EmitCondBranch(IOperation cond, int trueBlockId, int falseBlockId)
+    {
+        while (cond is IParenthesizedOperation paren)
+            cond = paren.Operand;
+
+        if (cond is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null } un &&
+            un.Type?.SpecialType == SpecialType.System_Boolean &&
+            un.Operand.Type?.SpecialType == SpecialType.System_Boolean)
+        {
+            return EmitCondBranch(un.Operand, falseBlockId, trueBlockId);
+        }
+
+        if (cond is IBinaryOperation { OperatorMethod: null } bin &&
+            bin.Type?.SpecialType == SpecialType.System_Boolean &&
+            bin.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
+        {
+            MirBlock rhsBlock = _fn.NewBlock();
+            bool isAnd = bin.OperatorKind == BinaryOperatorKind.ConditionalAnd;
+            if (!EmitCondBranch(bin.LeftOperand, isAnd ? rhsBlock.Id : trueBlockId, isAnd ? falseBlockId : rhsBlock.Id))
+                return false;
+            SwitchBlock(rhsBlock);
+            return EmitCondBranch(bin.RightOperand, trueBlockId, falseBlockId);
+        }
+
+        if (!TryVisitExpr(cond, out int condVal, discardResult: false))
+            return false;
+
+        Emit(new MirInst
+        {
+            Op = MirOp.BrIf,
+            Type = MirType.Void,
+            Args = { condVal },
+            TrueBlock = trueBlockId,
+            FalseBlock = falseBlockId,
+            Location = Loc(cond.Syntax),
+        });
+        return true;
+    }
+
     private bool TryVisitConditionalExpr(IConditionalOperation cond, out int result)
     {
         result = -1;
         if (cond.WhenFalse is null || !MirType.TryFromRoslyn(cond.Type, out MirType resType))
-            return false;
-        if (!TryVisitExpr(cond.Condition, out int condVal, discardResult: false))
             return false;
 
         MirLocal temp = _fn.NewLocal("$cond", resType);
@@ -1085,15 +1200,8 @@ internal sealed class MirBuilder
         MirBlock elseBlock = _fn.NewBlock();
         MirBlock mergeBlock = _fn.NewBlock();
 
-        Emit(new MirInst
-        {
-            Op = MirOp.BrIf,
-            Type = MirType.Void,
-            Args = { condVal },
-            TrueBlock = thenBlock.Id,
-            FalseBlock = elseBlock.Id,
-            Location = Loc(cond.Condition.Syntax),
-        });
+        if (!EmitCondBranch(cond.Condition, thenBlock.Id, elseBlock.Id))
+            return false;
 
         SwitchBlock(thenBlock);
         if (!TryVisitExpr(cond.WhenTrue, out int tv, discardResult: false))
@@ -1223,7 +1331,7 @@ internal sealed class MirBuilder
             Type = needsNarrowing ? MirType.Int32 : targetType,
             Args = { cur, rhs },
             SkipDivOverflow = isSmallDivision,
-            IsChecked = compound.IsChecked && op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Div or MirOp.Mod,
+            IsChecked = IsInCheckedContext(compound.Syntax) && op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Div or MirOp.Mod,
             Location = Loc(compound.Syntax),
         });
         if (needsNarrowing)
@@ -1261,7 +1369,7 @@ internal sealed class MirBuilder
             Result = _fn.NewValue(),
             Type = targetType,
             Args = { oldVal, one },
-            IsChecked = incDec.IsChecked,
+            IsChecked = IsInCheckedContext(incDec.Syntax),
             Location = Loc(incDec.Syntax),
         });
         write!(newVal);

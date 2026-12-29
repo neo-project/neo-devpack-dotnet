@@ -126,6 +126,19 @@ internal sealed class MirType : IEquatable<MirType>
     public static bool IsUnsigned(MirIntWidth width) =>
         width is MirIntWidth.Byte or MirIntWidth.UInt16 or MirIntWidth.Char or MirIntWidth.UInt32 or MirIntWidth.UInt64;
 
+    public static bool IsWideningInt(MirIntWidth src, MirIntWidth dst)
+    {
+        if (src == MirIntWidth.None || dst == MirIntWidth.None)
+            return false;
+        if (dst == MirIntWidth.BigInt)
+            return true;
+        if (src == MirIntWidth.BigInt || src == MirIntWidth.Char || dst == MirIntWidth.Char)
+            return false;
+        return TryGetIntRange(src, out BigInteger sMin, out BigInteger sMax, out _) &&
+            TryGetIntRange(dst, out BigInteger dMin, out BigInteger dMax, out _) &&
+            sMin >= dMin && sMax <= dMax;
+    }
+
     public static bool TryGetUnsignedShiftMask(MirIntWidth width, out BigInteger mask)
     {
         switch (width)
@@ -359,6 +372,8 @@ internal sealed class MirInst
     public MirIntWidth CastWidth { get; set; }
     public bool IsChecked { get; set; }
     public bool SkipDivOverflow { get; set; }
+    public bool SkipDivZero { get; set; }
+    public bool SkipRangeCheck { get; set; }
     public IMethodSymbol? CalleeSymbol { get; set; }
     public int TrueBlock { get; set; } = -1;
     public int FalseBlock { get; set; } = -1;
@@ -373,6 +388,7 @@ internal sealed class MirInst
         MirOp.Eq or MirOp.Ne or MirOp.Lt or MirOp.Le or MirOp.Gt or MirOp.Ge or
         MirOp.Not or MirOp.BitNot or
         MirOp.FieldGet ||
+        (Op == MirOp.Convert && SkipRangeCheck) ||
         (Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg or MirOp.Convert && !IsChecked);
 }
 
