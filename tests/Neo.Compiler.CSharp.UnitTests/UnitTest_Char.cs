@@ -166,6 +166,11 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.IsTrue(Contract.TestCharIsLetterOrDigitResult('B'));
             Assert.IsTrue(Contract.TestCharIsLetterOrDigitResult('1'));
             Assert.IsTrue(Contract.TestCharIsLetterOrDigitResult('\0'));
+
+            Assert.IsTrue(Contract.TestCharIsLetterOrDigit('9'));
+            Assert.IsFalse(Contract.TestCharIsLetterOrDigit(':'));
+            Assert.IsFalse(Contract.TestCharIsLetterOrDigit('['));
+            Assert.IsFalse(Contract.TestCharIsLetterOrDigit('{'));
         }
 
         [TestMethod]

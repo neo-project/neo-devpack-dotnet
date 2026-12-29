@@ -383,12 +383,9 @@ internal partial class MethodConvert
         methodConvert.Within((ushort)'0', (ushort)'9');            // Check if within digit range
         methodConvert.Dup();                                       // Dup the result, because JMPIF will pop the top of the stack
         methodConvert.JumpIfTrue(endTarget);                       // Jump if is digit
-        methodConvert.Drop();                                      // Drop the result if false
-        methodConvert.Dup();                                       // Duplicate character for uppercase check
-        methodConvert.Push(0x20);                                  // 'A' + 0x20 = 'a'
-        methodConvert.Or();                                        // to lower case
-        methodConvert.Within((ushort)'a', (ushort)'z');            // Check if within uppercase range
-        endTarget.Instruction = methodConvert.Nip();               // Drop the input character to consume it
+        methodConvert.Swap();                                      // Stack: false, character
+        EmitCharIsAsciiLetter(methodConvert);                      // Stack: false, isLetter
+        endTarget.Instruction = methodConvert.Nip();               // Keep only the Boolean result
     }
 
     /// <summary>
