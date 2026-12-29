@@ -103,7 +103,7 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.AreEqual(Path.GetFullPath(sourceFile), compile.Attribute("Include")!.Value);
             Assert.AreEqual("Neo\n\r\t'\"<&>", package.Attribute("Include")!.Value);
             Assert.AreEqual("3.9\n\r\t'\"<&>", package.Attribute("Version")!.Value);
-            Assert.AreEqual(projectFile, project.Attribute("Include")!.Value);
+            Assert.AreEqual(CompilationEngine.ResolveProjectPath(projectFile), project.Attribute("Include")!.Value);
         }
 
         private static string InvokeBuildTempProjectContent(CompilationSourceReferences references, string[] sourceFiles)
