@@ -280,7 +280,10 @@ internal static class IrInliner
                             0,
                             blocks[0].Instructions[0].Offset,
                             OpCode.INITSLOT,
-                            new byte[] { (byte)callerLocalCount, (byte)workingFn.ParameterSlotCount }));
+                            new byte[] { (byte)callerLocalCount, (byte)workingFn.ParameterSlotCount })
+                        {
+                            SourceLocation = blocks[0].Instructions[0].SourceLocation,
+                        });
                     }
                     else if (callerHasInitSlot && neededSlots > 0)
                     {

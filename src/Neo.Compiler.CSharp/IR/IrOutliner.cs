@@ -71,6 +71,7 @@ internal static partial class IrOutliner
                 return count >= 2 && count * (bytes - EstimatedCallSiteBytes) > bytes + 1;
             })
             .OrderByDescending(static g => g.Count() * g.First().ByteSize)
+            .ThenBy(static g => g.Key, StringComparer.Ordinal)
             .ToList();
 
         if (profitableGroups.Count == 0)

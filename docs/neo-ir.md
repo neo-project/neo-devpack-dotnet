@@ -15,37 +15,40 @@ C# / Roslyn AST
 
 Because NeoIR operates before NEF serialization, it has direct access to Roslyn types, method call contracts, and debug slot mappings without reconstructing method boundaries from flat bytecode.
 
-## One-Click Switch to NeoIR
+## Default Pipeline & Switches
 
-You can enable the full NeoIR pipeline (multi-pass IR optimization + compile-time `NC5002` stack verification + live size/instruction summary) with any of four single-switch mechanisms:
+NeoIR optimization and compile-time `NC5002` stack verification are **enabled by default** whenever `--optimize` is not `None` (including default `Basic` and `All`). When `--optimize=All` is enabled, the post-NEF optimizer runs after NeoIR for additional layout, peephole, CSE, and token/permission cleanup.
 
-1. **CLI flag (`--neoir`)**:
+You can control NeoIR with any of four mechanisms:
+
+1. **CLI flags (`--no-neoir` / `--neoir`)**:
    ```shell
    dotnet run --project src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj -- \
-       path/to/Contract.csproj --neoir
+       path/to/Contract.csproj --no-neoir
    ```
-   Compose with post-NEF optimization as well:
+   Compose with post-NEF control-flow cleanup as well:
    ```shell
    dotnet run --project src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj -- \
-       path/to/Contract.csproj --optimize=All --neoir
+       path/to/Contract.csproj --optimize=All
    ```
 2. **Optimization level flag (`--optimize=NeoIr` / `--optimize=All,NeoIr`)**:
    ```shell
    dotnet run --project src/Neo.Compiler.CSharp/Neo.Compiler.CSharp.csproj -- \
        path/to/Contract.csproj --optimize=All,NeoIr
    ```
-3. **Environment variable (`NEO_COMPILER_USE_NEOIR=1`)**:
-   Enables NeoIR globally across existing scripts, CI jobs, or builds without modifying CLI arguments (`1`, `true`, `yes`, or `on`).
+3. **Environment variable (`NEO_COMPILER_USE_NEOIR=0` / `1`)**:
+   Overrides the default NeoIR setting across scripts, CI jobs, or builds when `UseNeoIr`, `OptimizeIr`, and `VerifyIr` are not set explicitly (`0`/`false`/`no`/`off` disables; `1`/`true`/`yes`/`on` enables).
 4. **C# API (`CompilationOptions.UseNeoIr`)**:
    ```csharp
-   var options = new CompilationOptions { UseNeoIr = true };
+   var options = new CompilationOptions { UseNeoIr = false };
    ```
 
 ## CLI Options
 
 | Flag | Description |
 |------|-------------|
-| `--neoir` | One-click switch to the full NeoIR pipeline (`OptimizeIr` + `VerifyIr`) with a live before/after metrics summary. |
+| `--neoir` | Explicitly enables the full NeoIR pipeline (`OptimizeIr` + `VerifyIr`; already default when `--optimize` is not `None`). |
+| `--no-neoir` | Disables default NeoIR optimization and verification. |
 | `--compare-ir` | Benchmarks each compiled contract across `Basic`, `Basic+NeoIR`, `All`, and `All+NeoIR` and prints a side-by-side comparison table. |
 | `--ir` | Writes a deterministic, Stack-SSA annotated IR dump to `<Contract>.ir.txt`. |
 | `--verify-ir` | Runs `IrStackVerifier` at compile time and reports stack, slot, or handler violations as `NC5002` errors. |

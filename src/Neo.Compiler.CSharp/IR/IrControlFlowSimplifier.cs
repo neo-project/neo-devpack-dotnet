@@ -358,11 +358,11 @@ internal static class IrControlFlowSimplifier
                         instructionsEliminated++;
                         continue;
                     }
-                    cur.Instructions.Add(nextIns);
+                    // A leading NOP can replace a block's only jump. Prefer the NOP's own span.
+                    cur.Instructions.Add(nextIns.OpCode == OpCode.NOP && nextIns.SourceLocation is null
+                        ? nextIns.CloneWith(sourceLocation: curTerm.SourceLocation)
+                        : nextIns);
                 }
-
-                if (cur.Instructions.Count == 0)
-                    cur.Instructions.Add(new IrInstruction(0, 0, OpCode.NOP));
 
                 cur.PrimaryTargetBlockId = next.PrimaryTargetBlockId;
                 cur.SecondaryTargetBlockId = next.SecondaryTargetBlockId;
