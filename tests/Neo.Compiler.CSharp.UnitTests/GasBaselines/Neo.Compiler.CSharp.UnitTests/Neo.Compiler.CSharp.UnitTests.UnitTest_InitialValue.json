@@ -1,0 +1,7 @@
+{
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_InitialValue.ExplicitInitialValueTypesArePreserved#1": 270468,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_InitialValue.ExplicitInitialValueTypesArePreserved#2": 270435,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_InitialValue.SingleParameterInitialValueInfersFieldType#1": 270468,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_InitialValue.SingleParameterInitialValueInfersFieldType#2": 270435,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_InitialValue.SingleParameterInitialValueInfersFieldType#3": 270435
+}

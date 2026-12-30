@@ -1,0 +1,9 @@
+{
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Out_parameter_assigns_value#1": 271362,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Out_parameter_assigns_value#2": 271505,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Out_parameter_assigns_value#3": 273321,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Ref_parameter_allows_swapping#1": 273283,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Ref_parameter_updates_instance_field#1": 275266,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Ref_parameter_updates_local#1": 272095,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefSupport.Ref_parameter_updates_static_field#1": 272181
+}

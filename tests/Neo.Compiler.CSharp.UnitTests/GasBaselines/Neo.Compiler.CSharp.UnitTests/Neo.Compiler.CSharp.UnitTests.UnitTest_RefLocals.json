@@ -1,0 +1,8 @@
+{
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefLocals.Ref_local_can_rebind#1": 271386,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefLocals.Ref_local_tracks_array_element#1": 271660,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefLocals.Ref_local_updates_instance_field#1": 272128,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefLocals.Ref_local_updates_nested_holder#1": 273076,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefLocals.Ref_local_updates_static_field#1": 271410,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefLocals.Ref_local_updates_value_type#1": 271310
+}

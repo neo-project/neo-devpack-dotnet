@@ -13,12 +13,12 @@ public abstract class Contract_NameofUnboundGeneric(Neo.SmartContract.Testing.Sm
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_NameofUnboundGeneric"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""Dictionary"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":false},{""name"":""describeNested"",""parameters"":[],""returntype"":""String"",""offset"":33,""safe"":false},{""name"":""List"",""parameters"":[],""returntype"":""String"",""offset"":74,""safe"":false},{""name"":""describeNestedMembers"",""parameters"":[],""returntype"":""String"",""offset"":107,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.10.2"",""nef"":{""optimization"":""All""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_NameofUnboundGeneric"",""groups"":[],""features"":{},""supportedstandards"":[],""abi"":{""methods"":[{""name"":""Dictionary"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":false},{""name"":""describeNested"",""parameters"":[],""returntype"":""String"",""offset"":33,""safe"":false},{""name"":""List"",""parameters"":[],""returntype"":""String"",""offset"":74,""safe"":false},{""name"":""describeNestedMembers"",""parameters"":[],""returntype"":""String"",""offset"":107,""safe"":false}],""events"":[]},""permissions"":[],""trusts"":[],""extra"":{""Version"":""3.11.6"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
-    /// Optimization: "All"
+    /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM05lby5Db21waWxlci5DU2hhcnAgMy4xMC4yK2QzZDdjNDNmNWJjMjNmNDJmNDIxMWZmNzQ1MTkwYzgyNDguLi4AAAAAAJVXAgAMCkRpY3Rpb25hcnlwDARGdW5jcWgMATqLaYvbKEBXAgAMCkVudW1lcmF0b3JwDAxLZXlWYWx1ZVBhaXJxaAwBfItpi9soQFcCAAwETGlzdHAMClZhbHVlVHVwbGVxaAwBOotpi9soQFcCAAwNS2V5Q29sbGVjdGlvbnAMCkVudW1lcmF0b3JxaAwBfItpi9soQOr0flo=").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJVXAgAMCkRpY3Rpb25hcnlwDARGdW5jcWgMATqLaYvbKEBXAgAMCkVudW1lcmF0b3JwDAxLZXlWYWx1ZVBhaXJxaAwBfItpi9soQFcCAAwETGlzdHAMClZhbHVlVHVwbGVxaAwBOotpi9soQFcCAAwNS2V5Q29sbGVjdGlvbnAMCkVudW1lcmF0b3JxaAwBfItpi9soQMXYKMY=").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 

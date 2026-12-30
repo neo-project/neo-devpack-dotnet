@@ -1,0 +1,6 @@
+{
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NameofUnboundGeneric.DescribeDictionary_returns_generic_type_names#1": 271033,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NameofUnboundGeneric.DescribeLists_returns_open_generic_names#1": 271032,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NameofUnboundGeneric.DescribeNestedMembers_handles_member_types#1": 271038,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_NameofUnboundGeneric.DescribeNested_returns_nested_generic_names#1": 271037
+}

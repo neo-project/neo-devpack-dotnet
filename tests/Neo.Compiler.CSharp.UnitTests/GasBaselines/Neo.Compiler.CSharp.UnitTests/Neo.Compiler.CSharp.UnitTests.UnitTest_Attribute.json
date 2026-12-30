@@ -1,10 +1,3 @@
 {
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.AttributeTest#1": 270416,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.ExplicitInitialValueTypesArePreserved#1": 1000100610,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.ExplicitInitialValueTypesArePreserved#2": 270468,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.ExplicitInitialValueTypesArePreserved#3": 270435,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.SingleParameterInitialValueInfersFieldType#1": 1000100610,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.SingleParameterInitialValueInfersFieldType#2": 270468,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.SingleParameterInitialValueInfersFieldType#3": 270435,
-  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.SingleParameterInitialValueInfersFieldType#4": 270435
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_Attribute.AttributeTest#1": 270416
 }
