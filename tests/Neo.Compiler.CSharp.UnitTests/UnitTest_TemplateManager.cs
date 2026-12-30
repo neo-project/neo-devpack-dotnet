@@ -12,8 +12,10 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Microsoft.CodeAnalysis.CSharp;
 using Neo.Compiler;
+using Neo.SmartContract.Testing;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -98,6 +100,42 @@ namespace Neo.Compiler.CSharp.UnitTests
             Assert.IsTrue(csContent.Contains("EnsureOwner();"));
             Assert.IsTrue(csContent.Contains("[MethodImpl(MethodImplOptions.AggressiveInlining)]"));
             Assert.IsTrue(csContent.Contains("No authorization."));
+        }
+
+        public abstract class BasicContractProxy(SmartContractInitialize initialize)
+            : SmartContract.Testing.SmartContract(initialize)
+        {
+            [DisplayName("getOwner")]
+            public abstract UInt160 GetOwner();
+
+            [DisplayName("setMessage")]
+            public abstract void SetMessage(string key, string value);
+
+            [DisplayName("getStoredMessage")]
+            public abstract string GetStoredMessage(string key);
+        }
+
+        [TestMethod]
+        public void BasicContractStoresPublicMessagesSeparately()
+        {
+            const string projectName = "BasicMessages";
+            _templateManager.GenerateContract(ContractTemplate.Basic, projectName, _testOutputPath);
+            var path = Path.Combine(_testOutputPath, projectName, projectName + ".cs");
+            var context = TestHelper.CompileSingleContract(File.ReadAllText(path));
+            var (nef, manifest, _) = context.CreateResults();
+            var engine = new TestEngine();
+            engine.SetTransactionSigners(TestEngine.Alice);
+            using var contract = engine.Deploy<BasicContractProxy>(nef, manifest);
+            Assert.AreEqual(TestEngine.AliceAccount, contract.GetOwner());
+
+            engine.SetTransactionSigners(TestEngine.Bob);
+            contract.SetMessage("greeting", "Hello");
+            Assert.AreEqual("Hello", contract.GetStoredMessage("greeting"));
+            contract.SetMessage("greeting", "Hi");
+            Assert.AreEqual("Hi", contract.GetStoredMessage("greeting"));
+            Assert.AreEqual(TestEngine.AliceAccount, contract.GetOwner());
+            Assert.IsTrue(contract.Storage.Get("greeting").IsEmpty);
+            Assert.IsTrue(contract.Storage.Get("\u0001greeting").Span.SequenceEqual("Hi"u8));
         }
 
         [TestMethod]
