@@ -25,6 +25,7 @@ using scfx::Neo.SmartContract.Framework.Attributes;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.IO;
 using System.Linq;
@@ -47,6 +48,7 @@ namespace Neo.Compiler
         private readonly Dictionary<string, INamedTypeSymbol> _frameworkManifestAttributes = new(StringComparer.Ordinal);
         private readonly System.Collections.Generic.List<INamedTypeSymbol>? _nonDependencies;
         internal CompilationOptions Options => _engine.Options;
+        internal Compilation Compilation => _engine.Compilation!;
         private string? _displayName, _className;
         private readonly System.Collections.Generic.List<Diagnostic> _diagnostics = new();
         private readonly HashSet<string> _supportedStandards = new();
@@ -105,6 +107,7 @@ namespace Neo.Compiler
         private readonly Dictionary<byte, byte> _recursiveShadowSlots = new();
         private bool _hasRecursiveShadowSlots;
         private readonly ConcurrentDictionary<IMethodSymbol, bool> _needInstanceConstructorCache = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<ISymbol, ImmutableDictionary<ISymbol, int>> _genericExpansionChains = new(SymbolEqualityComparer.Default);
         internal readonly struct OutSyncTarget
         {
             public OutSyncTarget(ISymbol symbol, byte? instanceSlot = null, bool instanceSlotIsLocal = false)
@@ -141,6 +144,68 @@ namespace Neo.Compiler
         internal IEnumerable<(byte, ITypeSymbol)> VTables => _vtables.OrderBy(p => p.Value).Select(p => (p.Value, p.Key));
         internal IReadOnlyList<IReadOnlyDictionary<byte, byte>> ByRefAliasSignatures => _byRefAliasSignatures;
         internal int StaticFieldCount => _staticFields.Count + _anonymousStaticFields.Count + _vtables.Count;
+        internal static readonly ImmutableDictionary<ISymbol, int> EmptyGenericExpansionChain =
+            ImmutableDictionary.Create<ISymbol, int>(SymbolEqualityComparer.Default);
+
+        internal static bool IsBetterGenericExpansionChain(
+            ImmutableDictionary<ISymbol, int> candidate,
+            ImmutableDictionary<ISymbol, int> existing)
+        {
+            int candidateMax = 0;
+            foreach (int count in candidate.Values)
+                if (count > candidateMax) candidateMax = count;
+            int existingMax = 0;
+            foreach (int count in existing.Values)
+                if (count > existingMax) existingMax = count;
+            if (candidateMax != existingMax)
+                return candidateMax < existingMax;
+            return candidate.Count < existing.Count;
+        }
+
+        internal static bool TryAdvanceGenericExpansionChain(
+            ImmutableDictionary<ISymbol, int> parentChain,
+            ISymbol candidate,
+            int candidateTypeDepth,
+            int parentTypeDepth,
+            out ImmutableDictionary<ISymbol, int> nextChain)
+        {
+            ISymbol key = candidate switch
+            {
+                IMethodSymbol method => (method.ReducedFrom ?? method).OriginalDefinition,
+                _ => candidate.OriginalDefinition
+            };
+            if (!parentChain.TryGetValue(key, out int prevCount))
+            {
+                nextChain = parentChain.SetItem(key, 0);
+                return true;
+            }
+            int nextCount = candidateTypeDepth > parentTypeDepth ? prevCount + 1 : prevCount;
+            if (nextCount > MethodConvert.MaxGenericTypeDepth)
+            {
+                nextChain = parentChain;
+                return false;
+            }
+            nextChain = parentChain.SetItem(key, nextCount);
+            return true;
+        }
+
+        internal ImmutableDictionary<ISymbol, int> GetGenericExpansionChain(ISymbol? symbol)
+            => symbol is not null && _genericExpansionChains.TryGetValue(symbol, out ImmutableDictionary<ISymbol, int>? chain)
+                ? chain
+                : EmptyGenericExpansionChain;
+
+        internal void RecordGenericExpansionChain(ISymbol symbol, ImmutableDictionary<ISymbol, int> chain)
+        {
+            if (_genericExpansionChains.TryGetValue(symbol, out ImmutableDictionary<ISymbol, int>? existing))
+            {
+                if (IsBetterGenericExpansionChain(chain, existing))
+                    _genericExpansionChains[symbol] = chain;
+            }
+            else
+            {
+                _genericExpansionChains[symbol] = chain;
+            }
+        }
         private byte[] Script => _script ??= GetInstructions().Select(p => p.ToArray()).SelectMany(p => p).ToArray();
 
         /// <summary>

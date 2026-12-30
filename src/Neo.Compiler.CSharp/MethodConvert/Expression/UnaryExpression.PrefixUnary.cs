@@ -50,9 +50,9 @@ internal partial class MethodConvert
             ConvertExpression(model, expression.Operand);
             if (operation.IsLifted)
                 EmitLiftedUnaryOperation(model.GetTypeInfo(expression.Operand).Type,
-                    () => EmitCall(_context.ConvertMethod(model, symbol)));
+                    () => EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol))));
             else
-                EmitCall(_context.ConvertMethod(model, symbol));
+                EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol)));
             return;
         }
 
@@ -356,10 +356,10 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            LoadStaticField(symbol);
+            LoadStaticField(symbol, model.Compilation);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
             AddInstruction(OpCode.DUP);
-            StoreStaticField(symbol);
+            StoreStaticField(symbol, model.Compilation);
         }
         else
         {
@@ -433,10 +433,10 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            LoadStaticField(symbol);
+            LoadStaticField(symbol, model.Compilation);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
             AddInstruction(OpCode.DUP);
-            StoreStaticField(symbol);
+            StoreStaticField(symbol, model.Compilation);
         }
         else
         {
@@ -487,9 +487,9 @@ internal partial class MethodConvert
             IsDeclaredByCurrentCompilation(model, operatorSymbol))
         {
             if (model.GetOperation(operatorNode) is IIncrementOrDecrementOperation { IsLifted: true })
-                EmitLiftedUnaryOperation(typeSymbol, () => EmitCall(_context.ConvertMethod(model, operatorSymbol)));
+                EmitLiftedUnaryOperation(typeSymbol, () => EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, operatorSymbol))));
             else
-                EmitCall(_context.ConvertMethod(model, operatorSymbol));
+                EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, operatorSymbol)));
             return;
         }
 

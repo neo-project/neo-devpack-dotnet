@@ -165,10 +165,10 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            LoadStaticField(symbol);
+            LoadStaticField(symbol, model.Compilation);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
-            StoreStaticField(symbol);
+            StoreStaticField(symbol, model.Compilation);
         }
         else
         {
@@ -242,10 +242,10 @@ internal partial class MethodConvert
     {
         if (symbol.IsStatic)
         {
-            LoadStaticField(symbol);
+            LoadStaticField(symbol, model.Compilation);
             AddInstruction(OpCode.DUP);
             EmitIncrementOrDecrement(operatorToken, symbol.Type, model);
-            StoreStaticField(symbol);
+            StoreStaticField(symbol, model.Compilation);
         }
         else
         {

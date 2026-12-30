@@ -65,7 +65,7 @@ internal partial class MethodConvert
                         return;
                     }
 
-                    LoadStaticField(field);
+                    LoadStaticField(field, model.Compilation);
                 }
                 else
                 {
@@ -99,7 +99,7 @@ internal partial class MethodConvert
 
         if (fieldSymbol.IsStatic)
         {
-            LoadStaticField(fieldSymbol);
+            LoadStaticField(fieldSymbol, model.Compilation);
             return;
         }
 

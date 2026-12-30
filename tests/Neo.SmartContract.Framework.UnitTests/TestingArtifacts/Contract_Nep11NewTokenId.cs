@@ -13,12 +13,12 @@ public abstract class Contract_Nep11NewTokenId(Neo.SmartContract.Testing.SmartCo
 {
     #region Compiled data
 
-    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_Nep11NewTokenId"",""groups"":[],""features"":{},""supportedstandards"":[""NEP-11""],""abi"":{""methods"":[{""name"":""symbol"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":true},{""name"":""decimals"",""parameters"":[],""returntype"":""Integer"",""offset"":7,""safe"":true},{""name"":""totalSupply"",""parameters"":[],""returntype"":""Integer"",""offset"":9,""safe"":true},{""name"":""balanceOf"",""parameters"":[{""name"":""owner"",""type"":""Hash160""}],""returntype"":""Integer"",""offset"":32,""safe"":true},{""name"":""ownerOf"",""parameters"":[{""name"":""tokenId"",""type"":""ByteArray""}],""returntype"":""Hash160"",""offset"":106,""safe"":true},{""name"":""properties"",""parameters"":[{""name"":""tokenId"",""type"":""ByteArray""}],""returntype"":""Map"",""offset"":247,""safe"":true},{""name"":""tokens"",""parameters"":[],""returntype"":""InteropInterface"",""offset"":399,""safe"":true},{""name"":""tokensOf"",""parameters"":[{""name"":""owner"",""type"":""Hash160""}],""returntype"":""InteropInterface"",""offset"":409,""safe"":true},{""name"":""transfer"",""parameters"":[{""name"":""to"",""type"":""Hash160""},{""name"":""tokenId"",""type"":""ByteArray""},{""name"":""data"",""type"":""Any""}],""returntype"":""Boolean"",""offset"":475,""safe"":false},{""name"":""generateTokenId"",""parameters"":[],""returntype"":""ByteArray"",""offset"":932,""safe"":false},{""name"":""generateTokenIdWithSalt"",""parameters"":[{""name"":""salt"",""type"":""ByteArray""}],""returntype"":""ByteArray"",""offset"":935,""safe"":false}],""events"":[{""name"":""Transfer"",""parameters"":[{""name"":""from"",""type"":""Hash160""},{""name"":""to"",""type"":""Hash160""},{""name"":""amount"",""type"":""Integer""},{""name"":""tokenId"",""type"":""ByteArray""}]}]},""permissions"":[{""contract"":""0x726cb6e0cd8628a1350a611384688911ab75f51b"",""methods"":[""sha256""]},{""contract"":""0xacce6fd80d44e1796aa0c2c625e9e4e0ce39efc0"",""methods"":[""deserialize"",""serialize""]},{""contract"":""0xfffdc93764dbaddd97c48f252a53ea4643faa3fd"",""methods"":[""isContract""]},{""contract"":""*"",""methods"":[""onNEP11Payment""]}],""trusts"":[],""extra"":{""Version"":""3.11.6"",""nef"":{""optimization"":""All, NeoIr""}}}");
+    public static Neo.SmartContract.Manifest.ContractManifest Manifest => Neo.SmartContract.Manifest.ContractManifest.Parse(@"{""name"":""Contract_Nep11NewTokenId"",""groups"":[],""features"":{},""supportedstandards"":[""NEP-11""],""abi"":{""methods"":[{""name"":""symbol"",""parameters"":[],""returntype"":""String"",""offset"":0,""safe"":true},{""name"":""decimals"",""parameters"":[],""returntype"":""Integer"",""offset"":7,""safe"":true},{""name"":""totalSupply"",""parameters"":[],""returntype"":""Integer"",""offset"":9,""safe"":true},{""name"":""balanceOf"",""parameters"":[{""name"":""owner"",""type"":""Hash160""}],""returntype"":""Integer"",""offset"":32,""safe"":true},{""name"":""ownerOf"",""parameters"":[{""name"":""tokenId"",""type"":""ByteArray""}],""returntype"":""Hash160"",""offset"":106,""safe"":true},{""name"":""properties"",""parameters"":[{""name"":""tokenId"",""type"":""ByteArray""}],""returntype"":""Map"",""offset"":247,""safe"":true},{""name"":""tokens"",""parameters"":[],""returntype"":""InteropInterface"",""offset"":399,""safe"":true},{""name"":""tokensOf"",""parameters"":[{""name"":""owner"",""type"":""Hash160""}],""returntype"":""InteropInterface"",""offset"":409,""safe"":true},{""name"":""transfer"",""parameters"":[{""name"":""to"",""type"":""Hash160""},{""name"":""tokenId"",""type"":""ByteArray""},{""name"":""data"",""type"":""Any""}],""returntype"":""Boolean"",""offset"":475,""safe"":false},{""name"":""generateTokenId"",""parameters"":[],""returntype"":""ByteArray"",""offset"":926,""safe"":false},{""name"":""generateTokenIdWithSalt"",""parameters"":[{""name"":""salt"",""type"":""ByteArray""}],""returntype"":""ByteArray"",""offset"":934,""safe"":false}],""events"":[{""name"":""Transfer"",""parameters"":[{""name"":""from"",""type"":""Hash160""},{""name"":""to"",""type"":""Hash160""},{""name"":""amount"",""type"":""Integer""},{""name"":""tokenId"",""type"":""ByteArray""}]}]},""permissions"":[{""contract"":""0x726cb6e0cd8628a1350a611384688911ab75f51b"",""methods"":[""sha256""]},{""contract"":""0xacce6fd80d44e1796aa0c2c625e9e4e0ce39efc0"",""methods"":[""deserialize"",""serialize""]},{""contract"":""0xfffdc93764dbaddd97c48f252a53ea4643faa3fd"",""methods"":[""isContract""]},{""contract"":""*"",""methods"":[""onNEP11Payment""]}],""trusts"":[],""extra"":{""Version"":""3.11.6"",""nef"":{""optimization"":""All, NeoIr""}}}");
 
     /// <summary>
     /// Optimization: "All, NeoIr"
     /// </summary>
-    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATA7znO4OTpJcbCoGp54UQN2G/OrAtkZXNlcmlhbGl6ZQEAAQXA7znO4OTpJcbCoGp54UQN2G/OrAlzZXJpYWxpemUBAAEF/aP6Q0bqUyolj8SX3a3bZDfJ/f8KaXNDb250cmFjdAEAAQUb9XWrEYlohBNhCjWhKIbN4LZscgZzaGEyNTYBAAEFAAD94gMMBE5USURAEEAMAQBB9rRr4kGSXegxStgmBUUQQNshQFcAAXhK2SgkBkUJIgbKABSzJCUMIFRoZSBhcmd1bWVudCAib3duZXIiIGlzIGludmFsaWQuOgwBAXiLQdWNXuhK2CYFRRBA2yFAVwEBeMoAKzI8DDdUaGUgYXJndW1lbnQgInRva2VuSWQiIHNob3VsZCBiZSA0MyBvciBsZXNzIGJ5dGVzIGxvbmcuOnhwDAEDaItB1Y1e6ErYJjRFDC5UaGUgdG9rZW4gd2l0aCBnaXZlbiAidG9rZW5JZCIgZG9lcyBub3QgZXhpc3QuOnBoNwAAEM5AVwEBeMoAKzI8DDdUaGUgYXJndW1lbnQgInRva2VuSWQiIHNob3VsZCBiZSA0MyBvciBsZXNzIGJ5dGVzIGxvbmcuOnhwDAEDaItB1Y1e6ErYJjRFDC5UaGUgdG9rZW4gd2l0aCBnaXZlbiAidG9rZW5JZCIgZG9lcyBub3QgZXhpc3QuOnBoNwAAcMhKDARuYW1laBHO0EATDAEDQQd2UvNAVwABeErZKCQGRQkiBsoAFLMkJAwfVGhlIGFyZ3VtZW50ICJvd25lciIgaXMgaW52YWxpZDoMAQR4ixNQQQd2UvNAVwQDeErZKCQGRQkiBsoAFLMkIgwdVGhlIGFyZ3VtZW50ICJ0byIgaXMgaW52YWxpZC46ecoAKzI8DDdUaGUgYXJndW1lbnQgInRva2VuSWQiIHNob3VsZCBiZSA0MyBvciBsZXNzIGJ5dGVzIGxvbmcuOnlwDAEDaItyakHVjV7oStgmNEUMLlRoZSB0b2tlbiB3aXRoIGdpdmVuICJ0b2tlbklkIiBkb2VzIG5vdCBleGlzdC46cGg3AABxaRDOcGhB+CfsjCQECUBoeJgmG2kQeNBqaTcBAFBBOQzjCg95aDRPEXl4NEp6eXhxcnNqEWloFMAMCFRyYW5zZmVyQZUBb2Fp2CYFCSIGaTcCACYga2oRaBTAHwwOb25ORVAxMVBheW1lbnRpQWJ9W1JFCEBXAgN4cAwBAWiLcWlB1Y1e6ErYJgZFECIE2yFwaHqecGgQLgUJIhZosSQKaUF1VPWUIgloaUE5DOMKCEV5cAwBBHiLaItwehAyChBoQTkM4wpAaEF1VPWUQFcDAEHb/qh0cAwBAtswcmpB1Y1e6HFqaUrYJgZFECIE2yGcUEE5DOMKadgkD2hK2CYFRQwAaYvbKHBoNwMAQDTBQFcDAXhwDAEC2zByakHVjV7ocWppStgmBkUQIgTbIZxQQTkM4wpp2CQPaErYJgVFDABpi9socGg3AwBAP/DYQQ==").AsSerializable<Neo.SmartContract.NefFile>();
+    public static Neo.SmartContract.NefFile Nef => Convert.FromBase64String(@"TkVGM1Rlc3RpbmdFbmdpbmUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAATA7znO4OTpJcbCoGp54UQN2G/OrAtkZXNlcmlhbGl6ZQEAAQXA7znO4OTpJcbCoGp54UQN2G/OrAlzZXJpYWxpemUBAAEF/aP6Q0bqUyolj8SX3a3bZDfJ/f8KaXNDb250cmFjdAEAAQUb9XWrEYlohBNhCjWhKIbN4LZscgZzaGEyNTYBAAEFAAD9rQMMBE5USURAEEAMAQBB9rRr4kGSXegxStgmBUUQQNshQFcAAXhK2SgkBkUJIgbKABSzJCUMIFRoZSBhcmd1bWVudCAib3duZXIiIGlzIGludmFsaWQuOgwBAXiLQdWNXuhK2CYFRRBA2yFAVwEBeMoAKzI8DDdUaGUgYXJndW1lbnQgInRva2VuSWQiIHNob3VsZCBiZSA0MyBvciBsZXNzIGJ5dGVzIGxvbmcuOnhwDAEDaItB1Y1e6ErYJjRFDC5UaGUgdG9rZW4gd2l0aCBnaXZlbiAidG9rZW5JZCIgZG9lcyBub3QgZXhpc3QuOnBoNwAAEM5AVwEBeMoAKzI8DDdUaGUgYXJndW1lbnQgInRva2VuSWQiIHNob3VsZCBiZSA0MyBvciBsZXNzIGJ5dGVzIGxvbmcuOnhwDAEDaItB1Y1e6ErYJjRFDC5UaGUgdG9rZW4gd2l0aCBnaXZlbiAidG9rZW5JZCIgZG9lcyBub3QgZXhpc3QuOnBoNwAAcMhKDARuYW1laBHO0EATDAEDQQd2UvNAVwABeErZKCQGRQkiBsoAFLMkJAwfVGhlIGFyZ3VtZW50ICJvd25lciIgaXMgaW52YWxpZDoMAQR4ixNQQQd2UvNAVwQDeErZKCQGRQkiBsoAFLMkIgwdVGhlIGFyZ3VtZW50ICJ0byIgaXMgaW52YWxpZC46ecoAKzI8DDdUaGUgYXJndW1lbnQgInRva2VuSWQiIHNob3VsZCBiZSA0MyBvciBsZXNzIGJ5dGVzIGxvbmcuOnlwDAEDaItyakHVjV7oStgmNEUMLlRoZSB0b2tlbiB3aXRoIGdpdmVuICJ0b2tlbklkIiBkb2VzIG5vdCBleGlzdC46cGg3AABxaRDOcGhB+CfsjCQECUBoeJgmG2kQeNBqaTcBAFBBOQzjCg95aDRPEXl4NEp6eXhxcnNqEWloFMAMCFRyYW5zZmVyQZUBb2Fp2CYFCSIGaTcCACYga2oRaBTAHwwOb25ORVAxMVBheW1lbnRpQWJ9W1JFCEBXAgN4cAwBAWiLcWlB1Y1e6ErYJgZFECIE2yFwaHqecGgQLgUJIhZosSQKaUF1VPWUIgloaUE5DOMKCEV5cAwBBHiLaItwehAyChBoQTkM4wpAaEF1VPWUQFcCAQwBAtswcWlB1Y1e6HBpaErYJgZFECIE2yGcUEE5DOMKaNgkD3hK2CYFRQwAaIvbKIB4NwMAQEHb/qh0NMJAVwABeDS7QJrVCmo=").AsSerializable<Neo.SmartContract.NefFile>();
 
     #endregion
 
@@ -204,8 +204,9 @@ public abstract class Contract_Nep11NewTokenId(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: NMFA
-    /// CALL C1 [512 datoshi]
+    /// Script: Qdv+qHQ0wkA=
+    /// SYSCALL DBFEA874 'System.Runtime.GetExecutingScriptHash' [16 datoshi]
+    /// CALL C2 [512 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("generateTokenId")]
@@ -215,43 +216,10 @@ public abstract class Contract_Nep11NewTokenId(Neo.SmartContract.Testing.SmartCo
     /// Unsafe method
     /// </summary>
     /// <remarks>
-    /// Script: VwMBeHAMAQLbMHJqQdWNXuhxamlK2CYGRRAiBNshnFBBOQzjCmnYJA9oStgmBUUMAGmL2yhwaDcDAEA=
-    /// INITSLOT 0301 [64 datoshi]
+    /// Script: VwABeDS7QA==
+    /// INITSLOT 0001 [64 datoshi]
     /// LDARG0 [2 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// PUSHDATA1 02 [8 datoshi]
-    /// CONVERT 30 'Buffer' [8192 datoshi]
-    /// STLOC2 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// SYSCALL D58D5EE8 'System.Storage.Local.Get' [32768 datoshi]
-    /// STLOC1 [2 datoshi]
-    /// LDLOC2 [2 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// DUP [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// JMPIFNOT 06 [2 datoshi]
-    /// DROP [2 datoshi]
-    /// PUSH0 [1 datoshi]
-    /// JMP 04 [2 datoshi]
-    /// CONVERT 21 'Integer' [8192 datoshi]
-    /// INC [4 datoshi]
-    /// SWAP [2 datoshi]
-    /// SYSCALL 390CE30A 'System.Storage.Local.Put' [32768 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// JMPIF 0F [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// DUP [2 datoshi]
-    /// ISNULL [2 datoshi]
-    /// JMPIFNOT 05 [2 datoshi]
-    /// DROP [2 datoshi]
-    /// PUSHDATA1 [8 datoshi]
-    /// LDLOC1 [2 datoshi]
-    /// CAT [2048 datoshi]
-    /// CONVERT 28 'ByteString' [8192 datoshi]
-    /// STLOC0 [2 datoshi]
-    /// LDLOC0 [2 datoshi]
-    /// CALLT 0300 [32768 datoshi]
+    /// CALL BB [512 datoshi]
     /// RET [0 datoshi]
     /// </remarks>
     [DisplayName("generateTokenIdWithSalt")]

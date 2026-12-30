@@ -134,7 +134,7 @@ internal partial class MethodConvert
 
         if (fieldSymbol.IsStatic)
         {
-            StoreStaticField(fieldSymbol);
+            StoreStaticField(fieldSymbol, model.Compilation);
             return;
         }
 
@@ -253,7 +253,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    StoreStaticField(field);
+                    StoreStaticField(field, model.Compilation);
                 }
                 else
                 {
@@ -313,7 +313,7 @@ internal partial class MethodConvert
                     CopyStructValueBeforeStore(model, field.Type, right);
                     if (leaveResultOnStack)
                         AddInstruction(OpCode.DUP);
-                    StoreStaticField(field);
+                    StoreStaticField(field, model.Compilation);
                 }
                 else
                 {
@@ -432,7 +432,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    StoreStaticField(field);
+                    StoreStaticField(field, model.Compilation);
                 }
                 else
                 {
@@ -644,7 +644,7 @@ internal partial class MethodConvert
                 if (field.IsStatic)
                 {
                     AccessSlot(OpCode.LDLOC, valueSlot);
-                    StoreStaticField(field);
+                    StoreStaticField(field, model.Compilation);
                 }
                 else
                 {
@@ -676,7 +676,7 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    LoadStaticField(field);
+                    LoadStaticField(field, model.Compilation);
                 }
                 else
                 {
@@ -733,10 +733,10 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
-                    LoadStaticField(field);
+                    LoadStaticField(field, model.Compilation);
                     EmitComplexAssignmentOperator(model, type, operatorToken, right);
                     AddInstruction(OpCode.DUP);
-                    StoreStaticField(field);
+                    StoreStaticField(field, model.Compilation);
                 }
                 else
                 {

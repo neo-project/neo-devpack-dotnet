@@ -375,6 +375,7 @@ internal partial class MethodConvert
     {
         if (field.IsStatic)
         {
+            field = ResolveFieldSymbol(field, model.Compilation);
             byte index = _context.AddStaticField(field);
             return RefBinding.StaticField(field, index);
         }

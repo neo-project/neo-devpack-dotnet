@@ -143,11 +143,11 @@ internal partial class MethodConvert
                 .Single(method => SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, symbol.Parameters[0].Type));
             var endTarget = new JumpTarget();
             Dup();
-            EmitCall(_context.ConvertMethod(model, truthOperator));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, truthOperator)));
             JumpIfTrue(endTarget);
             ConvertExpression(model, expression.Right);
             Swap();
-            EmitCall(_context.ConvertMethod(model, symbol));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol)));
             endTarget.Instruction = Nop();
             return;
         }
@@ -156,7 +156,7 @@ internal partial class MethodConvert
         if (model.GetOperation(expression) is not IBinaryOperation { IsLifted: true })
         {
             Swap();
-            EmitCall(_context.ConvertMethod(model, symbol));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol)));
             return;
         }
 
@@ -172,7 +172,7 @@ internal partial class MethodConvert
             IsNull();
             JumpIfTrue(nullTarget);
             Swap();
-            EmitCall(_context.ConvertMethod(model, symbol));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol)));
             Jump(OpCode.JMP_L, comparisonEnd);
             if (token is "==" or "!=")
             {
@@ -198,7 +198,7 @@ internal partial class MethodConvert
             IsNull();
             JumpIfTrue(rightNullTarget);
             Swap();
-            EmitCall(_context.ConvertMethod(model, symbol));
+            EmitCall(_context.ConvertMethod(model, ResolveMethodTypeArguments(model, symbol)));
             Jump(OpCode.JMP_L, end);
 
             leftNullTarget.Instruction = Swap(); // [null, right]

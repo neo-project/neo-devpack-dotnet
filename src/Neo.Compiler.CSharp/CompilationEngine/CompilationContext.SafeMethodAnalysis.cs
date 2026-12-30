@@ -897,7 +897,7 @@ namespace Neo.Compiler
                 if (!field.IsReadOnly && CanCarryExternalDelegate(field.Type))
                 {
                     candidateSlots.Add(slot);
-                    if (_boxedStaticFields.Contains(field))
+                    if (IsBoxedStaticField(field))
                         writtenSlots.Add(slot);
                 }
             }

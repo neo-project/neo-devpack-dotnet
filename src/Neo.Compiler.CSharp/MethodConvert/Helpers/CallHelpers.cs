@@ -667,7 +667,7 @@ internal partial class MethodConvert
                         IParameterSymbol callerParam when _byRefInstanceBindingSlots.TryGetValue(callerParam, out var bindingInfo) =>
                             _context.GetOrAddCapturedStaticField(bindingInfo.Parameter),
                         IFieldSymbol { IsStatic: true } staticField =>
-                            _context.AddStaticField(staticField),
+                            AddStaticField(staticField),
                         _ when _context.TryGetCapturedStaticField(argSymbol, out byte capturedSlot) =>
                             capturedSlot,
                         _ => null
@@ -692,7 +692,7 @@ internal partial class MethodConvert
                 _byRefInstanceBindingSlots.TryGetValue(boundParam, out var boundInfo) =>
                 _context.GetOrAddCapturedStaticField(boundInfo.Parameter),
             IFieldSymbol { IsStatic: true } staticField =>
-                _context.AddStaticField(staticField),
+                AddStaticField(staticField),
             IParameterSymbol param when !_parameters.ContainsKey(param) &&
                 !_parameters.ContainsKey(param.OriginalDefinition) &&
                 _context.TryGetCapturedStaticField(param, out byte paramSlot) =>
@@ -1515,6 +1515,7 @@ internal partial class MethodConvert
 
     private void ProcessByRefStaticField(IParameterSymbol parameter, IFieldSymbol field, bool isRef, int[] fieldOffsets)
     {
+        field = ResolveFieldSymbol(field);
         byte fieldIndex = _context.AddStaticField(field);
         RecordByRefParameterSource(parameter, fieldIndex, isForwardedInPlace: false);
         if (_context.IsBoxedStaticField(field))
@@ -1715,6 +1716,9 @@ internal partial class MethodConvert
     private bool ProcessOutSymbol(IParameterSymbol parameter, ISymbol symbol, byte? instanceSlot = null,
         bool instanceSlotIsLocal = false, ISymbol? receiverSymbol = null, bool isThisReceiver = false)
     {
+        if (symbol is IFieldSymbol { IsStatic: true } staticField)
+            symbol = ResolveFieldSymbol(staticField);
+
         if (TryShareByRefAlias(parameter, symbol, out IParameterSymbol? existingAlias, receiverSymbol, isThisReceiver))
         {
             if (symbol is IFieldSymbol aliasedField)
@@ -1788,6 +1792,8 @@ internal partial class MethodConvert
 
     private void ProcessOutFieldSymbol(IParameterSymbol parameter, IFieldSymbol field, byte? instanceSlot, bool instanceSlotIsLocal = false)
     {
+        if (field.IsStatic)
+            field = ResolveFieldSymbol(field);
         bool parameterCaptured = _context.TryGetCapturedStaticField(parameter, out var parameterIndex);
         byte fieldIndex = field.IsStatic
             ? _context.AddStaticField(field)

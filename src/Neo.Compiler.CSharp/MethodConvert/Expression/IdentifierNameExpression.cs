@@ -57,7 +57,7 @@ internal partial class MethodConvert
                 }
                 else if (field.IsStatic)
                 {
-                    LoadStaticField(field);
+                    LoadStaticField(field, model.Compilation);
                 }
                 else
                 {
