@@ -1,0 +1,5 @@
+{
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefForeachSpan.IncrementAll_updates_every_element#1": 278682,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefForeachSpan.IncrementArrayValues_handles_array_sources#1": 276780,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_RefForeachSpan.SegmentDouble_processes_array_segments#1": 276447
+}

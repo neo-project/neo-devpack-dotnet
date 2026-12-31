@@ -1,0 +1,14 @@
+{
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_clamps_negative_values#1": 271375,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_clamps_negative_values#2": 271375,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_clamps_negative_values#3": 271395,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_handles_instance_properties#1": 274178,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_handles_instance_properties#2": 273840,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_reads_previous_value_inside_setter#1": 271879,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_reads_previous_value_inside_setter#2": 271879,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_tracks_boolean_state#1": 273200,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_tracks_boolean_state#2": 273169,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_tracks_boolean_state#3": 273169,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_tracks_last_positive_value#1": 272110,
+  "Neo.Compiler.CSharp.UnitTests.UnitTest_FieldKeyword.Field_keyword_tracks_last_positive_value#2": 272110
+}

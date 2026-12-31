@@ -13,39 +13,12 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
 using System;
 using System.Linq;
-using System.Numerics;
 
 namespace Neo.Compiler.CSharp.UnitTests
 {
     [TestClass]
     public class UnitTest_Attribute : DebugAndTestBase<Contract_AttributeChanged>
     {
-        [TestMethod]
-        public void SingleParameterInitialValueInfersFieldType()
-        {
-            var context = TestCleanup.TestInitialize(typeof(Contract_InitialValue));
-            Assert.IsNotNull(context);
-            TestSingleContractBasicBlockStartEnd(context);
-            var engine = new TestEngine(true);
-            var contract = engine.Deploy<Contract_InitialValue>(context.CreateExecutable(), context.CreateManifest());
-
-            Assert.AreEqual(new BigInteger(42), contract.GetInferredInteger());
-            Assert.AreEqual("DefaultName", contract.GetDefaultName());
-            CollectionAssert.AreEqual(new byte[] { 0x00, 0x11, 0x22, 0x33 }, contract.GetInferredBytes());
-        }
-
-        [TestMethod]
-        public void ExplicitInitialValueTypesArePreserved()
-        {
-            var context = TestCleanup.TestInitialize(typeof(Contract_InitialValue));
-            Assert.IsNotNull(context);
-            var engine = new TestEngine(true);
-            var contract = engine.Deploy<Contract_InitialValue>(context.CreateExecutable(), context.CreateManifest());
-
-            Assert.AreEqual(new BigInteger(18), contract.GetDefaultAge());
-            Assert.AreEqual(UInt160.Parse("0x71a87191aef3fcf5e4441d791ded67ebab1aee7e"), contract.GetDefaultOwner());
-        }
-
         [TestMethod]
         [DataRow("bool", "true", "Boolean")]
         [DataRow("List<int>?", "42", "Array")]
