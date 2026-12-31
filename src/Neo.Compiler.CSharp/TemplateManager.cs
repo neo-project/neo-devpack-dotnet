@@ -237,6 +237,7 @@ namespace {{Namespace}}
     public class {{ClassName}} : SmartContract
     {
         private const string HelloPrefix = ""Hello, "";
+        private const byte Prefix_Message = 0x01;
         private const byte Prefix_Owner = 0xff;
 
         [Safe]
@@ -263,13 +264,13 @@ namespace {{Namespace}}
 
         public static void SetMessage(string key, string value)
         {
-            Storage.Put(key, value);
+            new StorageMap(Prefix_Message).Put(key, value);
         }
 
         [Safe]
         public static string GetStoredMessage(string key)
         {
-            return Storage.Get(key);
+            return new StorageMap(Prefix_Message).Get(key);
         }
 
         public static void _deploy(object data, bool update)
