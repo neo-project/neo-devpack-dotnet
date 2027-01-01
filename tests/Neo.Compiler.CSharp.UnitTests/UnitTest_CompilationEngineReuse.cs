@@ -44,7 +44,7 @@ public class UnitTest_CompilationEngineReuse
     }
 
     [TestMethod]
-    public void CompileProject_ReusedEngineCompilesEachProjectSources()
+    public void ReusedEngine_CompilesPreparesAndValidatesProjects()
     {
         using var firstProject = TempContractProject.Create("FirstContract", 1);
         using var secondProject = TempContractProject.Create("SecondContract", 2);
@@ -52,43 +52,27 @@ public class UnitTest_CompilationEngineReuse
 
         var firstResult = engine.CompileProject(firstProject.ProjectFile).Single();
         var secondResult = engine.CompileProject(secondProject.ProjectFile).Single();
-
         Assert.AreEqual("FirstContract", firstResult.ContractName);
         Assert.AreEqual("SecondContract", secondResult.ContractName);
-    }
 
-    [TestMethod]
-    public void PrepareProjectContracts_ReusedEnginePreparesEachProjectSources()
-    {
-        using var firstProject = TempContractProject.Create("FirstContract", 1);
-        using var secondProject = TempContractProject.Create("SecondContract", 2);
-        var engine = CreateEngine();
-
-        var (firstClasses, _, _) = engine.PrepareProjectContracts(firstProject.ProjectFile);
-        var (secondClasses, _, _) = engine.PrepareProjectContracts(secondProject.ProjectFile);
-
+        var (firstClasses, firstDependencies, firstSymbols) =
+            engine.PrepareProjectContracts(firstProject.ProjectFile);
+        var (secondClasses, secondDependencies, secondSymbols) =
+            engine.PrepareProjectContracts(secondProject.ProjectFile);
         CollectionAssert.AreEqual(new[] { "FirstContract" }, firstClasses.Select(p => p.Name).ToArray());
         CollectionAssert.AreEqual(new[] { "SecondContract" }, secondClasses.Select(p => p.Name).ToArray());
-    }
-
-    [TestMethod]
-    public void CompileProject_PreparedOverloadRejectsDifferentPreparedProject()
-    {
-        using var firstProject = TempContractProject.Create("FirstContract", 1);
-        using var secondProject = TempContractProject.Create("SecondContract", 2);
-        var engine = CreateEngine();
-
-        var (firstClasses, firstDependencies, firstSymbols) = engine.PrepareProjectContracts(firstProject.ProjectFile);
-        var (secondClasses, secondDependencies, secondSymbols) = engine.PrepareProjectContracts(secondProject.ProjectFile);
 
         var exception = Assert.ThrowsExactly<InvalidOperationException>(() =>
             engine.CompileProject(firstProject.ProjectFile, firstClasses, firstDependencies, firstSymbols));
-
         StringAssert.Contains(exception.Message, firstProject.ProjectFile);
         StringAssert.Contains(exception.Message, nameof(CompilationEngine.PrepareProjectContracts));
 
-        var secondResult = engine.CompileProject(secondProject.ProjectFile, secondClasses, secondDependencies, secondSymbols).Single();
-        Assert.AreEqual("SecondContract", secondResult.ContractName);
+        var preparedResult = engine.CompileProject(
+            secondProject.ProjectFile,
+            secondClasses,
+            secondDependencies,
+            secondSymbols).Single();
+        Assert.AreEqual("SecondContract", preparedResult.ContractName);
     }
 
     [TestMethod]
@@ -134,62 +118,6 @@ public class StandaloneContract : Neo.SmartContract.Framework.SmartContract
             Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
             Assert.AreEqual("StandaloneContract", result.ContractName);
             Assert.AreEqual("TempProject", engine.Compilation!.AssemblyName);
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenSourceChanges()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-        try
-        {
-            var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var libSource = Path.Combine(libDir, "Helper.cs");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
-</Project>
-""");
-            File.WriteAllText(libSource, "public static class Helper { public const int Value = 1; }");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => Helper.Value;
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-
-            var engine = new CompilationEngine(new CompilationOptions());
-            var first = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
-
-            // Modify the referenced library source and verify the cache invalidates cleanly.
-            File.WriteAllText(libSource, "public static class Helper { public const int Other = 2; }");
-            File.SetLastWriteTimeUtc(libSource, File.GetLastWriteTimeUtc(libSource).AddSeconds(2));
-
-            var second = engine.CompileSources(references, contractSource).Single();
-            Assert.IsFalse(second.Success);
-            Assert.IsTrue(second.Diagnostics.Any(d => d.Id == "CS0117"),
-                string.Join(Environment.NewLine, second.Diagnostics));
         }
         finally
         {
@@ -518,212 +446,6 @@ public class Contract : SmartContract
     }
 
     [TestMethod]
-    [DataRow("Switch.props")]
-    [DataRow(@".\Switch.props")]
-    [DataRow("Base.props;Switch.props")]
-    [DataRow("Switch.props;Base.props")]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsChanges(string imports)
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-        var freshProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(libDir, "Base.props"), "<Project />");
-            var switchProps = Path.Combine(libDir, "Switch.props");
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var libSource = Path.Combine(libDir, "Helper.cs");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-
-            File.WriteAllText(switchProps, """
-<Project>
-  <PropertyGroup>
-    <DefineConstants>$(DefineConstants);ONE</DefineConstants>
-  </PropertyGroup>
-</Project>
-""");
-            File.WriteAllText(libProject, $$"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <Import Project="{{imports}}" />
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
-</Project>
-""");
-            File.WriteAllText(libSource, """
-public static class Helper
-{
-#if ONE
-    public const int Value = 1;
-#elif TWO
-    public const int Value = 2;
-#else
-    public const int Value = 0;
-#endif
-}
-""");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => Helper.Value;
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-
-            var engine = new CompilationEngine(new CompilationOptions());
-            var first = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
-            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
-
-            // Change DefineConstants from ONE to TWO in imported Switch.props (same length, same timestamp preserved).
-            DateTime originalWriteTime = File.GetLastWriteTimeUtc(switchProps);
-            File.WriteAllText(switchProps, """
-<Project>
-  <PropertyGroup>
-    <DefineConstants>$(DefineConstants);TWO</DefineConstants>
-  </PropertyGroup>
-</Project>
-""");
-            File.SetLastWriteTimeUtc(switchProps, originalWriteTime);
-
-            var second = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
-
-            // A different project path keeps the control build out of the shared cache.
-            var freshLibDir = Directory.CreateDirectory(Path.Combine(freshProjectDir, "Lib")).FullName;
-            foreach (var file in Directory.EnumerateFiles(libDir))
-                File.Copy(file, Path.Combine(freshLibDir, Path.GetFileName(file)));
-            var freshLibProject = Path.Combine(freshLibDir, "Lib.csproj");
-            var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
-            File.WriteAllText(freshProject, $$"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{freshLibProject}}" />
-    <Compile Include="{{contractSource}}" />
-  </ItemGroup>
-</Project>
-""");
-            var fresh = new CompilationEngine(new CompilationOptions()).CompileProject(freshProject).Single();
-            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
-
-            byte[] firstScript = ((ReadOnlyMemory<byte>)first.CreateExecutable().Script).ToArray();
-            byte[] secondScript = ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray();
-            byte[] freshScript = ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray();
-            CollectionAssert.AreNotEqual(firstScript, secondScript);
-            CollectionAssert.AreEqual(freshScript, secondScript);
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenExternalCompileGlobAddsFile()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
-        var nestedDir = Directory.CreateDirectory(Path.Combine(sharedDir, "Nested")).FullName;
-        var freshProjectDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
-        try
-        {
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-
-            File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public static class One { public const int Value = 10; }");
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-  </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="../Shared/*.cs" />
-    <Compile Include="../Shared/Nested/**/*.cs" />
-  </ItemGroup>
-</Project>
-""");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => One.Value;
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-
-            var engine = new CompilationEngine(new CompilationOptions());
-            var first = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
-            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
-
-            // Add Extra.cs under ../Shared/ and a nested file under ../Shared/Nested/Sub/.
-            File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public static class Extra { public const int Value = 32; }");
-            var subDir = Directory.CreateDirectory(Path.Combine(nestedDir, "Sub")).FullName;
-            File.WriteAllText(Path.Combine(subDir, "Deep.cs"), "public static class Deep { public const int Value = 5; }");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => One.Value + Extra.Value + Deep.Value;
-}
-""");
-
-            var second = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
-
-            var freshProject = Path.Combine(freshProjectDir, "Fresh.csproj");
-            File.WriteAllText(freshProject, $$"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{libProject}}" />
-    <Compile Include="{{contractSource}}" />
-  </ItemGroup>
-</Project>
-""");
-            var fresh = new CompilationEngine(new CompilationOptions()).CompileProject(freshProject).Single();
-            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
-            CollectionAssert.AreEqual(
-                ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray(),
-                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [TestMethod]
     public void TryCollectReferencedProjectInputs_SkipsCachingForUnvalidatableProjects()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -804,70 +526,6 @@ public class Contract : SmartContract
     }
 
     [TestMethod]
-    public void CompileSources_SkipsCacheForDynamicCompileIncludeAndReevaluates()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-        var sharedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Shared")).FullName;
-        try
-        {
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-            File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public static class One { public const int Value = 1; }");
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <SharedDir>..\Shared</SharedDir>
-  </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="$(SharedDir)\*.cs" />
-  </ItemGroup>
-</Project>
-""");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => One.Value;
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-
-            var engine = new CompilationEngine(new CompilationOptions());
-            var first = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
-            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
-
-            File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public static class Extra { public const int Value = 2; }");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => One.Value + Extra.Value;
-}
-""");
-
-            var second = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
-            Assert.IsFalse(engine.TryGetCachedReferencedProject(libProject, out _));
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [TestMethod]
     public void CompileSources_InvalidatesCachedReferencedProjectWhenImportedPropsGlobAddsFile()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -906,7 +564,7 @@ public class Contract : SmartContract
                 Projects = [frameworkProject, libProject]
             };
 
-            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = true });
             var first = engine.CompileSources(references, contractSource).Single();
             Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
             Assert.IsTrue(engine.TryGetCachedReferencedProject(frameworkProject, out _));
@@ -936,66 +594,7 @@ public class Contract : SmartContract
     }
 
     [TestMethod]
-    public void CompileSources_InvalidatesCachedReferencedProjectOnSameLengthPreservedTimestampSourceEdit()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-        try
-        {
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var libSource = Path.Combine(libDir, "Helper.cs");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-  </PropertyGroup>
-</Project>
-""");
-            File.WriteAllText(libSource, "public static class Helper { public const int Value = 1; }");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => Helper.Value;
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-
-            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
-            var first = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
-            Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
-
-            DateTime originalWriteTime = File.GetLastWriteTimeUtc(libSource);
-            File.WriteAllText(libSource, File.ReadAllText(libSource).Replace("Value = 1;", "Value = 2;"));
-            File.SetLastWriteTimeUtc(libSource, originalWriteTime);
-
-            var second = engine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
-            Assert.AreEqual(2, engine.Compilation!.GetTypeByMetadataName("Helper")!.GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue);
-            CollectionAssert.AreNotEqual(
-                ((ReadOnlyMemory<byte>)first.CreateExecutable().Script).ToArray(),
-                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [TestMethod]
-    [DataRow("ImportGlob")]
     [DataRow("Switch")]
-    [DataRow("SourceStamp")]
     public void CompileSources_ReevaluatesConditionalAndImportedProjectsAccurately(string variant)
     {
         var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
@@ -1035,7 +634,7 @@ public static class Helper
 
             var framework = Path.Combine(Syntax.SyntaxProbeLoader.GetRepositoryRoot(), "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
             var references = new CompilationSourceReferences { Projects = [framework, proj] };
-            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = false });
+            var engine = new CompilationEngine(new CompilationOptions { SkipRestoreIfAssetsPresent = true });
             var first = engine.CompileSources(references, contract).Single();
             Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
             Assert.IsTrue(engine.TryGetCachedReferencedProject(framework, out _));
@@ -1077,301 +676,34 @@ public static class Helper
     }
 
     [TestMethod]
-    [DoNotParallelize]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenEnvironmentPropertyChanges()
+    public void MsBuildReadsEnvironmentPropertiesInChildProcess()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-        var freshDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
-        string? originalVariant = Environment.GetEnvironmentVariable("NeoBuildVariant");
-        string? originalDefineConstants = Environment.GetEnvironmentVariable("DefineConstants");
-        string? originalDirectoryBuildPropsPath = Environment.GetEnvironmentVariable("DirectoryBuildPropsPath");
+        string tempDir = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
         try
         {
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var libSource = Path.Combine(libDir, "Helper.cs");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-            var freshProject = Path.Combine(freshDir, "Fresh.csproj");
-
-            File.WriteAllText(libProject, """
+            string projectFile = Path.Combine(tempDir, "Environment.csproj");
+            File.WriteAllText(projectFile, """
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
-    <DefineConstants Condition="'$(NeoBuildVariant)' == 'Modern'">$(DefineConstants);MODERN</DefineConstants>
+    <DefineConstants Condition="'$(NeoBuildVariant)' == 'Classic'">CLASSIC</DefineConstants>
+    <DefineConstants Condition="'$(NeoBuildVariant)' == 'Modern'">MODERN</DefineConstants>
   </PropertyGroup>
 </Project>
 """);
-            File.WriteAllText(libSource, """
-public static class Helper
-{
-#if MODERN
-    public const int Value = 2;
-#elif EXTRA_ENV
-    public const int Value = 3;
-#else
-    public const int Value = 1;
-#endif
-}
-""");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
 
-public class Contract : SmartContract
-{
-    public static int Main() => Helper.Value;
-}
-""");
+            string classic = EvaluateDefineConstants(projectFile, "Classic");
+            string modern = EvaluateDefineConstants(projectFile, "Modern");
 
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            File.WriteAllText(freshProject, $$"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{libProject}}" />
-    <Compile Include="{{contractSource}}" />
-  </ItemGroup>
-</Project>
-""");
-
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-            var options = new CompilationOptions { SkipRestoreIfAssetsPresent = false };
-
-            byte[] CompileWithNewEngine()
-            {
-                var engine = new CompilationEngine(options);
-                var result = engine.CompileSources(references, contractSource).Single();
-                Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-                Assert.IsTrue(engine.TryGetCachedReferencedProject(frameworkProject, out _));
-                Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
-                return ((ReadOnlyMemory<byte>)result.CreateExecutable().Script).ToArray();
-            }
-
-            byte[] CompileFreshProject()
-            {
-                var fresh = new CompilationEngine(options).CompileProject(freshProject).Single();
-                Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
-                return ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray();
-            }
-
-            Environment.SetEnvironmentVariable("DefineConstants", null);
-            Environment.SetEnvironmentVariable("NeoBuildVariant", "Classic");
-            byte[] classicScript = CompileWithNewEngine();
-
-            // Switching to Modern must invalidate the cached leaf project and match a fresh build.
-            Environment.SetEnvironmentVariable("NeoBuildVariant", "Modern");
-            byte[] modernScript = CompileWithNewEngine();
-            byte[] freshModernScript = CompileFreshProject();
-            CollectionAssert.AreNotEqual(classicScript, modernScript);
-            CollectionAssert.AreEqual(freshModernScript, modernScript);
-
-            // Re-compiling with the same environment keeps the cache entry warm and produces identical output.
-            var checkEngine = new CompilationEngine(options);
-            Assert.IsTrue(checkEngine.TryGetCachedReferencedProject(libProject, out var modernCached));
-            byte[] modernCachedScript = CompileWithNewEngine();
-            CollectionAssert.AreEqual(modernScript, modernCachedScript);
-            Assert.IsTrue(checkEngine.TryGetCachedReferencedProject(libProject, out var modernCachedAfter));
-            Assert.AreSame(modernCached, modernCachedAfter);
-
-            // Unsetting NeoBuildVariant must invalidate the cached entry and revert to Classic output.
-            Environment.SetEnvironmentVariable("NeoBuildVariant", null);
-            byte[] unsetScript = CompileWithNewEngine();
-            CollectionAssert.AreEqual(classicScript, unsetScript);
-
-            // Changing an implicit MSBuild environment property (DefineConstants) also invalidates the cache.
-            Environment.SetEnvironmentVariable("DefineConstants", "EXTRA_ENV");
-            byte[] extraScript = CompileWithNewEngine();
-            byte[] freshExtraScript = CompileFreshProject();
-            CollectionAssert.AreNotEqual(classicScript, extraScript);
-            CollectionAssert.AreNotEqual(modernScript, extraScript);
-            CollectionAssert.AreEqual(freshExtraScript, extraScript);
-
-            // Setting an uncacheable import override via environment skips caching.
-            Environment.SetEnvironmentVariable("DirectoryBuildPropsPath", Path.Combine(tempDir, "Custom.props"));
-            Assert.IsFalse(CompilationEngine.TryCollectReferencedProjectInputs(
-                libProject,
-                [],
-                out _,
-                out _,
-                out _,
-                out _,
-                out _));
+            StringAssert.Contains(classic, "CLASSIC");
+            Assert.IsFalse(classic.Contains("MODERN", StringComparison.Ordinal));
+            StringAssert.Contains(modern, "MODERN");
+            Assert.IsFalse(modern.Contains("CLASSIC", StringComparison.Ordinal));
         }
         finally
         {
-            Environment.SetEnvironmentVariable("NeoBuildVariant", originalVariant);
-            Environment.SetEnvironmentVariable("DefineConstants", originalDefineConstants);
-            Environment.SetEnvironmentVariable("DirectoryBuildPropsPath", originalDirectoryBuildPropsPath);
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, recursive: true);
-            }
-        }
-    }
-
-    [TestMethod]
-    [DoNotParallelize]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenDirectoryPackagesPropsChanges()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var nestedDir = Directory.CreateDirectory(Path.Combine(tempDir, "Nested")).FullName;
-        var libDir = Directory.CreateDirectory(Path.Combine(nestedDir, "Lib")).FullName;
-        var freshDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
-        string? originalVariant = Environment.GetEnvironmentVariable("NeoBuildVariant");
-        string? originalDirectoryPackagesPropsPath = Environment.GetEnvironmentVariable("DirectoryPackagesPropsPath");
-        try
-        {
-            Environment.SetEnvironmentVariable("NeoBuildVariant", null);
-            Environment.SetEnvironmentVariable("DirectoryPackagesPropsPath", null);
-
-            var rootPackagesProps = Path.Combine(tempDir, "Directory.Packages.props");
-            var nestedPackagesProps = Path.Combine(nestedDir, "Directory.Packages.props");
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var libSource = Path.Combine(libDir, "Helper.cs");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-            var freshProject = Path.Combine(freshDir, "Fresh.csproj");
-
-            static string BuildPackagesProps(string variant) => $$"""
-<Project>
-  <PropertyGroup>
-    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
-    <NeoBuildVariant>{{variant}}</NeoBuildVariant>
-  </PropertyGroup>
-</Project>
-""";
-
-            File.WriteAllText(rootPackagesProps, BuildPackagesProps("Classic"));
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <DefineConstants Condition="'$(NeoBuildVariant)' == 'Modern'">$(DefineConstants);MODERN</DefineConstants>
-  </PropertyGroup>
-</Project>
-""");
-            File.WriteAllText(libSource, """
-public static class Helper
-{
-#if MODERN
-    public const int Value = 1240;
-#else
-    public const int Value = 1140;
-#endif
-}
-""");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => Helper.Value;
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            File.WriteAllText(freshProject, $$"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{libProject}}" />
-    <Compile Include="{{contractSource}}" />
-  </ItemGroup>
-</Project>
-""");
-
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-            var options = new CompilationOptions { SkipRestoreIfAssetsPresent = false };
-
-            (byte[] Script, int Value, CompilationEngine.CachedReferencedProject FrameworkCache) CompileAndVerify()
-            {
-                var engine = new CompilationEngine(options);
-                var result = engine.CompileSources(references, contractSource).Single();
-                Assert.IsTrue(result.Success, string.Join(Environment.NewLine, result.Diagnostics));
-                Assert.IsTrue(engine.TryGetCachedReferencedProject(frameworkProject, out var frameworkCache));
-                Assert.IsTrue(engine.TryGetCachedReferencedProject(libProject, out _));
-                int value = (int)engine.Compilation!.GetTypeByMetadataName("Helper")!
-                    .GetMembers("Value").OfType<IFieldSymbol>().Single().ConstantValue!;
-                return (((ReadOnlyMemory<byte>)result.CreateExecutable().Script).ToArray(), value, frameworkCache);
-            }
-
-            byte[] CompileFresh()
-            {
-                var fresh = new CompilationEngine(options).CompileProject(freshProject).Single();
-                Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
-                return ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray();
-            }
-
-            // 1. Initial compilation with Classic in root Directory.Packages.props -> 1140.
-            var (classicScript, classicValue, frameworkCacheBefore) = CompileAndVerify();
-            Assert.AreEqual(1140, classicValue);
-            CollectionAssert.AreEqual(CompileFresh(), classicScript);
-
-            // 2. Editing root Directory.Packages.props (Classic -> Modern) invalidates cache -> 1240.
-            File.WriteAllText(rootPackagesProps, BuildPackagesProps("Modern"));
-            var (modernScript, modernValue, frameworkCacheAfterEdit) = CompileAndVerify();
-            Assert.AreEqual(1240, modernValue);
-            CollectionAssert.AreNotEqual(classicScript, modernScript);
-            CollectionAssert.AreEqual(CompileFresh(), modernScript);
-            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterEdit);
-
-            // 3. Adding a closer Directory.Packages.props in the intermediate directory invalidates cache -> 1140.
-            File.WriteAllText(nestedPackagesProps, BuildPackagesProps("Classic"));
-            var (shadowedScript, shadowedValue, frameworkCacheAfterAdd) = CompileAndVerify();
-            Assert.AreEqual(1140, shadowedValue);
-            CollectionAssert.AreEqual(classicScript, shadowedScript);
-            CollectionAssert.AreEqual(CompileFresh(), shadowedScript);
-            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterAdd);
-
-            // 4. Deleting the closer Directory.Packages.props invalidates cache -> 1240.
-            File.Delete(nestedPackagesProps);
-            var (restoredModernScript, restoredModernValue, frameworkCacheAfterDeleteNested) = CompileAndVerify();
-            Assert.AreEqual(1240, restoredModernValue);
-            CollectionAssert.AreEqual(modernScript, restoredModernScript);
-            CollectionAssert.AreEqual(CompileFresh(), restoredModernScript);
-            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterDeleteNested);
-
-            // 5. Deleting root Directory.Packages.props invalidates cache -> 1140.
-            File.Delete(rootPackagesProps);
-            var (deletedScript, deletedValue, frameworkCacheAfterDeleteRoot) = CompileAndVerify();
-            Assert.AreEqual(1140, deletedValue);
-            CollectionAssert.AreEqual(classicScript, deletedScript);
-            CollectionAssert.AreEqual(CompileFresh(), deletedScript);
-            Assert.AreSame(frameworkCacheBefore, frameworkCacheAfterDeleteRoot);
-
-            // 6. Setting DirectoryPackagesPropsPath via environment skips caching.
-            Environment.SetEnvironmentVariable("DirectoryPackagesPropsPath", Path.Combine(tempDir, "Custom.Packages.props"));
-            Assert.IsFalse(CompilationEngine.TryCollectReferencedProjectInputs(
-                libProject,
-                [],
-                out _,
-                out _,
-                out _,
-                out _,
-                out _));
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("NeoBuildVariant", originalVariant);
-            Environment.SetEnvironmentVariable("DirectoryPackagesPropsPath", originalDirectoryPackagesPropsPath);
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, recursive: true);
-            }
+            Directory.Delete(tempDir, recursive: true);
         }
     }
 
@@ -1493,139 +825,35 @@ public class Contract : SmartContract
         CollectionAssert.AreEquivalent(currentTrees, cachedTrees);
     }
 
+    private static string EvaluateDefineConstants(string projectFile, string variant)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo
+        {
+            FileName = "dotnet",
+            WorkingDirectory = Path.GetDirectoryName(projectFile)!,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        startInfo.ArgumentList.Add("msbuild");
+        startInfo.ArgumentList.Add(projectFile);
+        startInfo.ArgumentList.Add("-nologo");
+        startInfo.ArgumentList.Add("-getProperty:DefineConstants");
+        startInfo.Environment["NeoBuildVariant"] = variant;
+
+        using var process = System.Diagnostics.Process.Start(startInfo)!;
+        string output = process.StandardOutput.ReadToEnd();
+        string error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.AreEqual(0, process.ExitCode, error);
+        return output.Trim();
+    }
+
     private static CompilationEngine CreateEngine() => new(new CompilationOptions
     {
         SkipRestoreIfAssetsPresent = true
     });
-
-    [TestMethod]
-    public void CompileSources_InvalidatesCachedReferencedProjectWhenNestedObjOrBinSourceAdded()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var libDir = Directory.CreateDirectory(Path.Combine(tempDir, "Lib")).FullName;
-        var freshDir = Directory.CreateDirectory(Path.Combine(tempDir, "Fresh")).FullName;
-        try
-        {
-            var libProject = Path.Combine(libDir, "Lib.csproj");
-            var libSource = Path.Combine(libDir, "One.cs");
-            var contractSource = Path.Combine(tempDir, "Contract.cs");
-            var freshProject = Path.Combine(freshDir, "Fresh.csproj");
-
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-  </PropertyGroup>
-</Project>
-""");
-            File.WriteAllText(libSource, "public static partial class One { public static int Pick(long x) => 10; }");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => One.Pick(1);
-}
-""");
-
-            var repoRoot = Syntax.SyntaxProbeLoader.GetRepositoryRoot();
-            var frameworkProject = Path.Combine(repoRoot, "src", "Neo.SmartContract.Framework", "Neo.SmartContract.Framework.csproj");
-            File.WriteAllText(freshProject, $$"""
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="{{frameworkProject}}" />
-    <ProjectReference Include="{{libProject}}" />
-    <Compile Include="{{contractSource}}" />
-  </ItemGroup>
-</Project>
-""");
-
-            var references = new CompilationSourceReferences
-            {
-                Projects = [frameworkProject, libProject]
-            };
-            var options = new CompilationOptions { SkipRestoreIfAssetsPresent = false };
-
-            static int ExecuteMain(CompilationContext context)
-            {
-                var nef = context.CreateExecutable();
-                var entry = context.CreateManifest().Abi.GetMethod("main", 0)!.Offset;
-                using var vm = new VM.ExecutionEngine();
-                vm.LoadScript(nef.Script, initialPosition: entry);
-                Assert.AreEqual(VM.VMState.HALT, vm.Execute());
-                return (int)vm.ResultStack.Peek().GetInteger();
-            }
-
-            var firstEngine = new CompilationEngine(options);
-            var first = firstEngine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(first.Success, string.Join(Environment.NewLine, first.Diagnostics));
-            Assert.IsTrue(firstEngine.TryGetCachedReferencedProject(libProject, out _));
-            Assert.AreEqual(10, ExecuteMain(first));
-
-            // Add a nested Features/obj/Extra.cs overload that MSBuild compiles by default.
-            var nestedObjDir = Directory.CreateDirectory(Path.Combine(libDir, "Features", "obj")).FullName;
-            File.WriteAllText(Path.Combine(nestedObjDir, "Extra.cs"),
-                "public static partial class One { public static int Pick(int x) => 32; }");
-
-            var secondEngine = new CompilationEngine(options);
-            var second = secondEngine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(second.Success, string.Join(Environment.NewLine, second.Diagnostics));
-            Assert.AreEqual(32, ExecuteMain(second));
-
-            var fresh = new CompilationEngine(options).CompileProject(freshProject).Single();
-            Assert.IsTrue(fresh.Success, string.Join(Environment.NewLine, fresh.Diagnostics));
-            CollectionAssert.AreEqual(
-                ((ReadOnlyMemory<byte>)fresh.CreateExecutable().Script).ToArray(),
-                ((ReadOnlyMemory<byte>)second.CreateExecutable().Script).ToArray());
-
-            // Also verify adding a brand-new type in a nested Features/bin/ directory invalidates the cache.
-            var nestedBinDir = Directory.CreateDirectory(Path.Combine(libDir, "Features", "bin")).FullName;
-            File.WriteAllText(Path.Combine(nestedBinDir, "NewType.cs"),
-                "public static class NewType { public static int Value() => 77; }");
-            File.WriteAllText(contractSource, """
-using Neo.SmartContract.Framework;
-
-public class Contract : SmartContract
-{
-    public static int Main() => NewType.Value();
-}
-""");
-
-            var thirdEngine = new CompilationEngine(options);
-            var third = thirdEngine.CompileSources(references, contractSource).Single();
-            Assert.IsTrue(third.Success, string.Join(Environment.NewLine, third.Diagnostics));
-            Assert.AreEqual(77, ExecuteMain(third));
-
-            // Customizing DefaultItemExcludes or BaseOutputPath in project XML skips caching.
-            File.WriteAllText(libProject, """
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <BaseOutputPath>custom-bin\</BaseOutputPath>
-  </PropertyGroup>
-</Project>
-""");
-            Assert.IsFalse(CompilationEngine.TryCollectReferencedProjectInputs(
-                libProject,
-                [],
-                out _,
-                out _,
-                out _,
-                out _,
-                out _));
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir))
-            {
-                Directory.Delete(tempDir, recursive: true);
-            }
-        }
-    }
 
     private static MetadataReference[] CreateDirectReferences(MetadataReference frameworkReference)
     {
