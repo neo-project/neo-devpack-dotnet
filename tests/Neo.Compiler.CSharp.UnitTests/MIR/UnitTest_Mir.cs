@@ -2139,6 +2139,108 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
+    [DataRow(127, true)]
+    [DataRow(128, false)]
+    public void TestMirNarrowComputedComplement(int mask, bool skip)
+    {
+        // INVERT produces an Integer. Its lowest value is -128 or -129 here.
+        MirFunction fn = new("Narrow", MirType.SByte, [MirType.Int32], ["x"]);
+        var entry = fn.NewBlock();
+        int x = fn.NewValue(), m = fn.NewValue(), bits = fn.NewValue(), inverted = fn.NewValue();
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.Int32, ParamIndex = 0, Result = x });
+        entry.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, ConstValue = MirConst.FromInt(mask, MirIntWidth.Int32), Result = m });
+        entry.Insts.Add(new MirInst { Op = MirOp.And, Type = MirType.Int32, Args = { x, m }, Result = bits });
+        entry.Insts.Add(new MirInst { Op = MirOp.BitNot, Type = MirType.Int32, Args = { bits }, Result = inverted });
+        var cast = new MirInst { Op = MirOp.Convert, Type = MirType.SByte, CastWidth = MirIntWidth.SByte, IsChecked = true, Args = { inverted }, Result = fn.NewValue() };
+        entry.Insts.Add(cast);
+        entry.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { cast.Result } });
+
+        MirRangePass.Run(fn);
+        Assert.AreEqual(skip, cast.SkipRangeCheck);
+    }
+
+    [TestMethod]
+    [DataRow(-1, false)]
+    [DataRow(2, true)]
+    public void TestMirLicmDivisionOnSkippedPath(int divisor, bool hoist)
+    {
+        // Even a narrow result type does not constrain a VM operand before division.
+        MirFunction fn = new("Divide", MirType.Byte, [MirType.Byte, MirType.Bool], ["a", "run"]);
+        var entry = fn.NewBlock();
+        var header = fn.NewBlock();
+        var body = fn.NewBlock();
+        var exit = fn.NewBlock();
+        int a = fn.NewValue(), run = fn.NewValue(), one = fn.NewValue(), v = fn.NewValue();
+        int d = fn.NewValue(), quotient = fn.NewValue(), result = fn.NewValue();
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.Byte, ParamIndex = 0, Result = a });
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.Bool, ParamIndex = 1, Result = run });
+        entry.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, ConstValue = MirConst.FromInt(1, MirIntWidth.Int32), Result = one });
+        entry.Insts.Add(new MirInst { Op = MirOp.Div, Type = MirType.Byte, Args = { a, one }, Result = v });
+        entry.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, ConstValue = MirConst.FromInt(divisor, MirIntWidth.Int32), Result = d });
+        entry.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = header.Id });
+        header.Insts.Add(new MirInst { Op = MirOp.Phi, Type = MirType.Byte, Result = result, Args = { v, quotient }, PhiBlocks = { entry.Id, body.Id } });
+        header.Insts.Add(new MirInst { Op = MirOp.BrIf, Args = { run }, TrueBlock = body.Id, FalseBlock = exit.Id });
+        var division = new MirInst { Op = MirOp.Div, Type = MirType.Byte, Args = { v, d }, Result = quotient };
+        body.Insts.Add(division);
+        body.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = header.Id });
+        exit.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { result } });
+
+        MirLicm.Run(fn);
+        Assert.AreEqual(hoist, entry.Insts.Contains(division));
+        Assert.AreEqual(!hoist, body.Insts.Contains(division));
+    }
+
+    [TestMethod]
+    [DataRow("Add", false)]
+    [DataRow("Add", true)]
+    [DataRow("Eq", false)]
+    [DataRow("Eq", true)]
+    [DataRow("Ne", false)]
+    [DataRow("Ne", true)]
+    public void TestMirStringReadsAcrossStores(string operation, bool store)
+    {
+        var op = Enum.Parse<MirOp>(operation);
+        var type = op == MirOp.Add ? MirType.String : MirType.Bool;
+        MirFunction fn = new("Read", type, [MirType.String, MirType.Bytes, MirType.String], ["s", "alias", "other"]);
+        var b = fn.NewBlock();
+        int s = fn.NewValue(), alias = fn.NewValue(), other = fn.NewValue();
+        int first = fn.NewValue(), second = fn.NewValue();
+        b.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.String, ParamIndex = 0, Result = s });
+        b.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.Bytes, ParamIndex = 1, Result = alias });
+        b.Insts.Add(new MirInst { Op = MirOp.Param, Type = MirType.String, ParamIndex = 2, Result = other });
+        b.Insts.Add(new MirInst { Op = op, Type = type, Args = { s, other }, Result = first });
+        if (store)
+        {
+            int index = fn.NewValue(), value = fn.NewValue();
+            b.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, Result = index, ConstValue = MirConst.FromInt(0, MirIntWidth.Int32) });
+            b.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, Result = value, ConstValue = MirConst.FromInt(66, MirIntWidth.Int32) });
+            b.Insts.Add(new MirInst { Op = MirOp.ElemSet, Args = { alias, index, value } });
+        }
+        b.Insts.Add(new MirInst { Op = op, Type = type, Args = { s, other }, Result = second });
+        b.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { second } });
+
+        MirGvn.Run(fn);
+        Assert.AreEqual(store ? second : first, b.Terminator!.Args.Single());
+    }
+
+    [TestMethod]
+    public void TestMirUnusedFieldReadPreservesEvaluation()
+    {
+        var pair = MirType.Aggregate("Pair", [MirType.Int32, MirType.Int32]);
+        MirFunction fn = new("Read", MirType.Int32, [pair], ["pair"]);
+        var b = fn.NewBlock();
+        int arg = fn.NewValue(), field = fn.NewValue(), result = fn.NewValue();
+        b.Insts.Add(new MirInst { Op = MirOp.Param, Type = pair, ParamIndex = 0, Result = arg });
+        var read = new MirInst { Op = MirOp.FieldGet, Type = MirType.Int32, Args = { arg }, FieldIndex = 1, Result = field };
+        b.Insts.Add(read);
+        b.Insts.Add(new MirInst { Op = MirOp.Const, Type = MirType.Int32, ConstValue = MirConst.FromInt(1, MirIntWidth.Int32), Result = result });
+        b.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { result } });
+
+        MirDce.Run(fn);
+        Assert.IsTrue(b.Insts.Contains(read));
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void TestMirLicmSplitsConditionalLoopEntry(bool enterOnTrue)
@@ -2187,6 +2289,67 @@ public class UnitTest_Mir
         CollectionAssert.AreEqual(new[] { one, bound }, preheader.Insts.Where(x => x.HasResult).Select(x => x.Result).ToArray());
         CollectionAssert.AreEqual(new[] { body.Id, preheader.Id }, phi.PhiBlocks);
         CollectionAssert.AreEqual(new[] { next, zero }, phi.Args);
+    }
+
+    [TestMethod]
+    [DataRow("/", 6, false)]
+    [DataRow("/", 6, true)]
+    [DataRow("%", 2, false)]
+    [DataRow("%", 2, true)]
+    public void TestMirGuardedDivision(string op, int expected, bool enabled)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Guarded : SmartContract
+            {
+                public static int Calc(int n, int b)
+                {
+                    int sum = 0;
+                    for (int i = 0; i < n; i++)
+                        if (b > 0) sum += unchecked(10 {{op}} b);
+                    return sum;
+                }
+            }
+            """;
+        var result = Compile(source, enabled, emitDump: true);
+        if (enabled)
+            StringAssert.Contains(result.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<MathContract>(result.nef, result.manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Calc(2, 3));
+        Assert.AreEqual(BigInteger.Zero, contract.Calc(2, -1));
+        Assert.AreEqual(BigInteger.Zero, contract.Calc(2, 0));
+        Assert.AreEqual(BigInteger.Zero, contract.Calc(0, 0));
+    }
+
+    [TestMethod]
+    [DataRow("==", false)]
+    [DataRow("==", true)]
+    [DataRow("!=", false)]
+    [DataRow("!=", true)]
+    public void TestMirOperandOrder(string op, bool enabled)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Ordered : SmartContract
+            {
+                public static int Calc(ByteString a, ByteString b)
+                {
+                    bool first = a {{op}} b;
+                    bool second = b {{op}} a;
+                    return first == second ? 1 : 0;
+                }
+            }
+            """;
+        byte[] limit = new byte[(int)ExecutionEngineLimits.Default.MaxComparableSize];
+        byte[] big = new byte[limit.Length + 1];
+        var result = Compile(source, enabled, emitDump: true);
+        if (enabled)
+            StringAssert.Contains(result.ctx.DumpMir(), "fn Calc(");
+        var contract = new TestEngine(true).Deploy<BsCmpContract>(result.nef, result.manifest);
+        Assert.AreEqual(BigInteger.One, contract.Calc(null!, limit));
+        Assert.AreEqual(BigInteger.One, contract.Calc(limit, null!));
+        Assert.ThrowsExactly<TestException>(() => contract.Calc(big, null!));
+        Assert.ThrowsExactly<TestException>(() => contract.Calc(null!, big));
     }
 
     [TestMethod]
@@ -2312,7 +2475,7 @@ public class UnitTest_Mir
                     if (a > a) r += 100;
                     if (a <= a) r += 4;
                     if (a >= a) r += 8;
-                    int utf8 = "é".Length;
+                    int utf8 = "\u00e9".Length;
                     return r + utf8;
                 }
                 public static int DomLen(ByteString bs, byte[] buf, bool flag)

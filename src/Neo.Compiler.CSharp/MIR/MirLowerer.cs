@@ -411,10 +411,9 @@ internal static class MirLowerer
                     case MirOp.Xor:
                         EmitValue(ins.Args[0], loc);
                         EmitValue(ins.Args[1], loc);
+                        method.EmitMirOp(OpCode.XOR, loc);
                         if (ins.Type.Kind == MirTypeKind.Bool)
-                            method.EmitMirOp(OpCode.NOTEQUAL, loc);
-                        else
-                            method.EmitMirOp(OpCode.XOR, loc);
+                            method.EmitMirOp(OpCode.NZ, loc);
                         break;
 
                     case MirOp.Shl:
@@ -485,7 +484,7 @@ internal static class MirLowerer
 
                     case MirOp.Neg:
                         EmitValue(ins.Args[0], loc);
-                        if (!ins.SkipRangeCheck && !ins.IsChecked && ins.Type.IntWidth is MirIntWidth.Int32 or MirIntWidth.Int64)
+                        if (ins.MayPreserveMinimum)
                         {
                             BigInteger minVal = ins.Type.IntWidth == MirIntWidth.Int64 ? long.MinValue : int.MinValue;
                             JumpTarget negateTarget = new();
@@ -513,7 +512,8 @@ internal static class MirLowerer
                     case MirOp.BitNot:
                         EmitValue(ins.Args[0], loc);
                         method.EmitMirOp(OpCode.INVERT, loc);
-                        if (ins.Type.IntWidth != MirIntWidth.BigInt)
+                        // Match prefix complement lowering. Only unsigned results need a width mask.
+                        if (MirType.IsUnsigned(ins.Type.IntWidth))
                             EmitEnsureRange(method, ins.Type.IntWidth, isChecked: false, loc);
                         break;
 
@@ -1161,7 +1161,7 @@ internal static class MirLowerer
             if (extTarget.Instructions.Count != 2 || extTarget.Instructions[1].OpCode != OpCode.RET)
                 return false;
             OpCode op = extTarget.Instructions[0].OpCode;
-            if (op is OpCode.CONVERT or OpCode.SIZE or OpCode.NZ or OpCode.NOT or OpCode.ISNULL or OpCode.ISTYPE)
+            if (op is OpCode.ISNULL or OpCode.ISTYPE)
                 return true;
             return op == OpCode.SYSCALL &&
                 extTarget.Symbol.ContainingType.Name == "Storage" &&
@@ -1181,11 +1181,7 @@ internal static class MirLowerer
                 return false;
             if (def.Type.Kind == MirTypeKind.String && def.Op == MirOp.Add)
                 return false;
-            if (def.Op is MirOp.Eq or MirOp.Ne && def.Args.Count >= 2 &&
-                (!defByVal.TryGetValue(def.Args[0], out MirInst? lhs) ||
-                 !defByVal.TryGetValue(def.Args[1], out MirInst? rhs) ||
-                 lhs.Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool) ||
-                 rhs.Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool)))
+            if (def.MayFaultOnInput(defByVal))
                 return false;
             return true;
         }
@@ -1201,12 +1197,12 @@ internal static class MirLowerer
                     continue;
 
                 // Walk backward matching contiguous single-use producers in reverse operand order.
-                int cursor = i - 1;
-                TryMatchArgs(user, b.Id, b.Insts, ref cursor);
+                int position = i - 1;
+                TryMatchArgs(user, b.Id, b.Insts, ref position);
             }
         }
 
-        void TryMatchArgs(MirInst user, int blockId, List<MirInst> insts, ref int cursor)
+        void TryMatchArgs(MirInst user, int blockId, List<MirInst> insts, ref int position, bool preserveOrder = false)
         {
             if (user.Op == MirOp.FieldSet)
                 return;
@@ -1216,18 +1212,21 @@ internal static class MirLowerer
             // single-use producers right-to-left (and allow impure only when there is a single argument).
             bool reversePush = user.Op is MirOp.CallDirect or MirOp.AllocAggregate ||
                 (user.Op == MirOp.CallExtern && externCallees[user.CalleeSymbol!].CallingConvention == CallingConvention.Cdecl);
-            bool allowImpure = !reversePush || user.Args.Count == 1;
+            // A signed >>> masks its left operand before emitting the shift count.
+            // Do not move a potentially faulting count past that conversion.
+            bool masksLeft = user.Op == MirOp.UShr && MirType.TryGetUnsignedShiftMask(user.Type.IntWidth, out _);
 
             for (int a = user.Args.Count - 1; a >= 0; a--)
             {
-                while (cursor >= 0 && rematInsts.Contains(insts[cursor]))
-                    cursor--;
+                while (position >= 0 && rematInsts.Contains(insts[position]))
+                    position--;
+                bool allowImpure = !preserveOrder && (!reversePush || user.Args.Count == 1) && !(masksLeft && a == 1);
                 int argVal = user.Args[a];
                 if (remat.Contains(argVal))
                     continue;
-                if (cursor < 0)
+                if (position < 0)
                     break;
-                MirInst prev = insts[cursor];
+                MirInst prev = insts[position];
                 if (prev.Result == argVal &&
                     useCount.GetValueOrDefault(argVal) == 1 &&
                     valBlock.GetValueOrDefault(argVal, -1) == blockId &&
@@ -1236,8 +1235,8 @@ internal static class MirLowerer
                 {
                     stackified.Add(argVal);
                     stackifiedInsts.Add(prev);
-                    cursor--;
-                    TryMatchArgs(prev, blockId, insts, ref cursor);
+                    position--;
+                    TryMatchArgs(prev, blockId, insts, ref position, preserveOrder: !allowImpure);
                 }
                 else
                 {

@@ -434,6 +434,48 @@ internal sealed class MirInst
     public bool IsTerminator => Op is MirOp.Br or MirOp.BrIf or MirOp.Ret or MirOp.Throw;
     public bool HasResult => Result >= 0;
 
+    // Unchecked signed negation returns the original stack item at the width minimum.
+    public bool MayPreserveMinimum => Op == MirOp.Neg && !SkipRangeCheck && !IsChecked &&
+        Type.IntWidth is MirIntWidth.Int32 or MirIntWidth.Int64;
+
+    // A declared parameter type does not prove the runtime stack item type.
+    public bool ProducesScalar => !MayPreserveMinimum && Type.Kind is MirTypeKind.Int or MirTypeKind.Bool &&
+        Op is MirOp.Const or MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Div or MirOp.Mod
+            or MirOp.Eq or MirOp.Ne or MirOp.Lt or MirOp.Le or MirOp.Gt or MirOp.Ge
+            or MirOp.Not or MirOp.Neg or MirOp.BitNot;
+
+    public bool HasScalarInputs(Dictionary<int, MirInst> definitions, HashSet<int>? converted = null)
+    {
+        foreach (int arg in Args)
+            if (converted?.Contains(arg) != true &&
+                (!definitions.TryGetValue(arg, out var operand) || !operand.ProducesScalar))
+                return false;
+        return Args.Count != 0;
+    }
+
+    // The VM checks intermediate integer sizes before fixed-width narrowing.
+    private bool HasBoundedResult => Op switch
+    {
+        MirOp.Const => ConstValue?.Value is BigInteger n && n >= long.MinValue && n <= ulong.MaxValue,
+        MirOp.Add or MirOp.Sub or MirOp.Mul => !SkipRangeCheck && Type.Kind == MirTypeKind.Int &&
+            Type.IntWidth is not (MirIntWidth.None or MirIntWidth.BigInt),
+        _ => ProducesScalar && Type.Kind == MirTypeKind.Bool
+    };
+
+    public bool MayFaultOnInput(Dictionary<int, MirInst> definitions)
+    {
+        if (Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg or MirOp.Shl)
+        {
+            foreach (int arg in Args)
+                if (!definitions.TryGetValue(arg, out var operand) || !operand.HasBoundedResult)
+                    return true;
+        }
+        return Op is MirOp.Div or MirOp.Mod or MirOp.Shr or MirOp.UShr or MirOp.Convert or
+            MirOp.And or MirOp.Or or MirOp.Xor or MirOp.Not or MirOp.BitNot or
+            MirOp.Eq or MirOp.Ne or MirOp.Lt or MirOp.Le or MirOp.Gt or MirOp.Ge &&
+            !HasScalarInputs(definitions);
+    }
+
     public bool IsPure => Op is
         MirOp.Const or MirOp.Param or MirOp.Phi or MirOp.Copy or
         MirOp.And or MirOp.Or or MirOp.Xor or
@@ -450,6 +492,11 @@ internal sealed class MirBlock(int id)
     public List<MirInst> Insts { get; } = [];
     public List<int> Preds { get; } = [];
     public List<int> Succs { get; } = [];
+
+    // An argument declared as bytes or a string may be a mutable VM collection.
+    // Calls and stores may change its length or contents through an alias.
+    public bool MayMutateStorage => Insts.Exists(static i =>
+        i.Op is MirOp.CallDirect or MirOp.CallExtern or MirOp.ElemSet or MirOp.FieldSet);
 
     public MirInst? Terminator => Insts.Count > 0 && Insts[^1].IsTerminator ? Insts[^1] : null;
 }

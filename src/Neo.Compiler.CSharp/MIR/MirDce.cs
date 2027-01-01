@@ -55,6 +55,11 @@ internal static class MirDce
         {
             if (ins.Args.Count < 2 || ins.IsChecked)
                 return false;
+            // Excluding the declared minimum does not exclude the VM minimum.
+            if (ins.Op == MirOp.Div &&
+                (!defByVal.TryGetValue(ins.Args[1], out var divisor) || divisor.Op != MirOp.Const ||
+                 divisor.ConstValue?.Value is not BigInteger value || value == -1))
+                return false;
             if (ins.Type.IntWidth != MirIntWidth.BigInt &&
                 ins.SkipDivZero &&
                 (ins.SkipDivOverflow || ins.Type.IntWidth is not (MirIntWidth.Int32 or MirIntWidth.Int64)))
@@ -82,14 +87,11 @@ internal static class MirDce
                 // Even unchecked BigInteger operations can exceed the VM integer limit.
                 bool mayOverflow = ins.Type.IntWidth == MirIntWidth.BigInt &&
                     ins.Op is MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg or MirOp.Div or MirOp.Shl;
-                // CAT can exceed MaxItemSize. Non-integer/non-bool equality checks MaxComparableSize
-                // even when the result is unused or the right operand is null.
-                bool mayExceedStringLimit = ins.Op == MirOp.Add && ins.Type.Kind == MirTypeKind.String ||
-                    ins.Op is MirOp.Eq or MirOp.Ne &&
-                    (defByVal[ins.Args[0]].Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool) ||
-                     defByVal[ins.Args[1]].Type.Kind is not (MirTypeKind.Int or MirTypeKind.Bool));
+                // CAT can exceed MaxItemSize even if its result is unused.
+                bool mayExceedStringLimit = ins.Op == MirOp.Add && ins.Type.Kind == MirTypeKind.String;
                 bool mustKeep = ins.IsTerminator || mayOverflow || mayExceedStringLimit ||
-                    ins.Op is MirOp.StoreLocal or MirOp.FieldSet or MirOp.ElemGet or MirOp.ElemSet or
+                    ins.MayFaultOnInput(defByVal) ||
+                    ins.Op is MirOp.StoreLocal or MirOp.FieldGet or MirOp.FieldSet or MirOp.ElemGet or MirOp.ElemSet or
                         MirOp.Len or MirOp.CallDirect or MirOp.CallExtern or MirOp.Throw ||
                     ins.IsChecked ||
                     (ins.Op is MirOp.Div or MirOp.Mod && !IsSafeDivMod(ins)) ||

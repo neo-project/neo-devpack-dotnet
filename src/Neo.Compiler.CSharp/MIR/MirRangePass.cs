@@ -44,10 +44,11 @@ internal static class MirRangePass
 
         public static IntRange Exact(BigInteger v) => new(true, v, true, v);
         public static IntRange Bounded(BigInteger min, BigInteger max) => new(true, min, true, max);
-        public bool IsBounded => HasMin && HasMax;
+        // Contradictory branch conditions can leave an empty interval.
+        public bool IsBounded => HasMin && HasMax && Min <= Max;
 
         public bool IsContainedIn(BigInteger min, BigInteger max) =>
-            HasMin && HasMax && Min >= min && Max <= max;
+            IsBounded && Min >= min && Max <= max;
 
         public bool CannotEqual(BigInteger value) =>
             (HasMin && value < Min) ||
@@ -441,7 +442,9 @@ internal static class MirRangePass
                     IntRange src = get(ins.Args[0]);
                     if (ins.SkipRangeCheck)
                         return src;
-                    if (hasWidthRange && src.IsContainedIn(wMin, wMax))
+                    // Numeric equality can refine a ByteString without shortening it.
+                    // Signed SIZE checks and unsigned masks still observe its representation.
+                    if (hasWidthRange && src.IsContainedIn(wMin, wMax) && ins.HasScalarInputs(defByVal))
                     {
                         ins.SkipRangeCheck = true;
                         return src;
@@ -540,24 +543,25 @@ internal static class MirRangePass
                         if (!hasWidthRange)
                             return IntRange.Bounded(lo, hi);
                     }
-                    return hasWidthRange ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
+                    // The minimum-preserving path does not narrow other out-of-range inputs.
+                    return hasWidthRange && !ins.SkipRangeCheck && !ins.MayPreserveMinimum ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
                 }
 
             case MirOp.Len:
                 return IntRange.Bounded(BigInteger.Zero, ExecutionEngineLimits.Default.MaxItemSize);
 
             case MirOp.ElemGet:
-                return defByVal.TryGetValue(ins.Args[0], out MirInst? arrDef) && arrDef.Type.Kind == MirTypeKind.Bytes
-                    ? IntRange.Bounded(BigInteger.Zero, byte.MaxValue)
-                    : IntRange.Top;
+                // PICKITEM can read an arbitrary VM Array element even for a byte[] parameter.
+                return IntRange.Top;
 
+            // DIV and MOD do not narrow their results to the declared operand width.
             case MirOp.Div:
                 {
                     IntRange a = get(ins.Args[0]);
                     IntRange b = get(ins.Args[1]);
                     if (a.IsBounded && b.IsBounded && a.Min >= 0 && b.Min >= 1)
                         return IntRange.Bounded(a.Min / b.Max, a.Max / b.Min);
-                    return hasWidthRange ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
+                    return IntRange.Top;
                 }
 
             case MirOp.Mod:
@@ -566,8 +570,18 @@ internal static class MirRangePass
                     IntRange b = get(ins.Args[1]);
                     if (a.IsBounded && b.IsBounded && a.Min >= 0 && b.Min >= 1)
                         return IntRange.Bounded(BigInteger.Zero, BigInteger.Min(a.Max, b.Max - 1));
-                    return hasWidthRange ? IntRange.Bounded(wMin, wMax) : IntRange.Top;
+                    return IntRange.Top;
                 }
+
+            case MirOp.BitNot when !MirType.IsUnsigned(width):
+                {
+                    IntRange input = get(ins.Args[0]);
+                    return input.IsBounded ? IntRange.Bounded(~input.Max, ~input.Min) : IntRange.Top;
+                }
+
+            // An unsigned right shift does not mask an already unsigned operand.
+            case MirOp.UShr when MirType.IsUnsigned(width):
+                return IntRange.Top;
 
             case MirOp.Shl:
             case MirOp.UShr:

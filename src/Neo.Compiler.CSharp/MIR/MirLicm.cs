@@ -11,6 +11,7 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 
 namespace Neo.Compiler.MIR;
 
@@ -100,6 +101,7 @@ internal static class MirLicm
             if (outsidePreds.Count != 1)
                 continue;
 
+            bool mayChangeLength = loopBlocks.Any(id => byId[id].MayMutateStorage);
             int outsidePredId = outsidePreds[0];
             MirBlock? preheader = null;
             int hoistedHere = 0;
@@ -185,7 +187,7 @@ internal static class MirLicm
                     if (ins.HasResult &&
                         ins.Op is not (MirOp.Const or MirOp.Param or MirOp.Copy) &&
                         IsInvariant(ins) &&
-                        (IsSpeculatable(ins, defByVal) || (prefixClean && IsHeaderReadOnly(ins, defByVal))))
+                        (IsSpeculatable(ins, defByVal, prefixClean) || (prefixClean && IsHeaderReadOnly(ins, defByVal, mayChangeLength))))
                     {
                         EnsurePreheader();
                         HoistInvariantLeafArgs(ins, header, ref i);
@@ -197,7 +199,7 @@ internal static class MirLicm
                         changed = true;
                         continue;
                     }
-                    if (!IsSpeculatable(ins, defByVal))
+                    if (ins.Op is not (MirOp.Const or MirOp.Param) && !IsSpeculatable(ins, defByVal))
                         prefixClean = false;
                 }
 
@@ -232,8 +234,13 @@ internal static class MirLicm
         return totalHoisted;
     }
 
-    private static bool IsSpeculatable(MirInst ins, Dictionary<int, MirInst> defByVal)
+    private static bool IsSpeculatable(MirInst ins, Dictionary<int, MirInst> defByVal, bool guaranteed = false)
     {
+        // A range proved inside a branch need not hold in the preheader.
+        // Unchecked operations also depend on it for wrapping and negation.
+        if (!guaranteed && (ins.SkipRangeCheck || ins.MayFaultOnInput(defByVal)))
+            return false;
+
         switch (ins.Op)
         {
             case MirOp.And or MirOp.Or or MirOp.Xor or MirOp.Not or MirOp.BitNot:
@@ -241,34 +248,37 @@ internal static class MirLicm
                 return true;
 
             case MirOp.Eq or MirOp.Ne:
-                return ins.Args.Count == 2 &&
-                    defByVal.TryGetValue(ins.Args[0], out MirInst? l) &&
-                    defByVal.TryGetValue(ins.Args[1], out MirInst? r) &&
-                    l.Type.Kind is MirTypeKind.Int or MirTypeKind.Bool &&
-                    r.Type.Kind is MirTypeKind.Int or MirTypeKind.Bool;
+                return ins.HasScalarInputs(defByVal);
 
             case MirOp.Add or MirOp.Sub or MirOp.Mul or MirOp.Neg:
                 return ins.Type.Kind == MirTypeKind.Int &&
                     ins.Type.IntWidth != MirIntWidth.BigInt &&
-                    (!ins.IsChecked || ins.SkipRangeCheck);
+                    (!ins.IsChecked || (guaranteed && ins.SkipRangeCheck));
 
             case MirOp.Convert:
-                if (ins.SkipRangeCheck)
+                if (guaranteed && ins.SkipRangeCheck)
                     return true;
                 return !ins.IsChecked &&
                     ins.Type.Kind == MirTypeKind.Int &&
                     ins.Type.IntWidth != MirIntWidth.BigInt &&
                     ins.Args.Count == 1 &&
                     defByVal.TryGetValue(ins.Args[0], out MirInst? src) &&
-                    src.Type.Kind == MirTypeKind.Int &&
+                    src.ProducesScalar && src.Type.Kind == MirTypeKind.Int &&
                     src.Type.IntWidth != MirIntWidth.BigInt;
 
             case MirOp.Div or MirOp.Mod:
                 return ins.Type.Kind == MirTypeKind.Int &&
                     ins.Type.IntWidth != MirIntWidth.BigInt &&
                     !ins.IsChecked &&
-                    ins.SkipDivZero &&
-                    (ins.SkipDivOverflow || ins.Type.IntWidth is not (MirIntWidth.Int32 or MirIntWidth.Int64));
+                    // Branch-local range proofs may not hold in the preheader.
+                    ins.Args.Count == 2 &&
+                    defByVal.TryGetValue(ins.Args[0], out MirInst? dividend) &&
+                    dividend.ProducesScalar &&
+                    defByVal.TryGetValue(ins.Args[1], out MirInst? divisor) &&
+                    divisor.Op == MirOp.Const &&
+                    divisor.ConstValue?.Value is BigInteger d && !d.IsZero &&
+                    // A narrow result type cannot rule out the VM minimum as the dividend.
+                    (d != -1 || (ins.Op == MirOp.Mod && ins.Type.IntWidth is not (MirIntWidth.Int32 or MirIntWidth.Int64)));
 
             case MirOp.Shl or MirOp.Shr or MirOp.UShr:
                 return ins.Type.Kind == MirTypeKind.Int &&
@@ -280,11 +290,11 @@ internal static class MirLicm
         }
     }
 
-    private static bool IsHeaderReadOnly(MirInst ins, Dictionary<int, MirInst> defByVal)
+    private static bool IsHeaderReadOnly(MirInst ins, Dictionary<int, MirInst> defByVal, bool mayChangeLength)
     {
         if (ins.Op == MirOp.Len)
         {
-            return ins.Args.Count == 1 &&
+            return !mayChangeLength && ins.Args.Count == 1 &&
                 defByVal.TryGetValue(ins.Args[0], out MirInst? recv) &&
                 recv.Type.Kind is MirTypeKind.String or MirTypeKind.ByteString or MirTypeKind.Bytes;
         }

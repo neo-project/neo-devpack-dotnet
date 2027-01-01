@@ -26,6 +26,9 @@ internal static class MirGvn
         MirType Type,
         MirIntWidth CastWidth,
         bool IsChecked,
+        bool SkipRangeCheck,
+        bool SkipDivZero,
+        bool SkipDivOverflow,
         int A,
         int B);
 
@@ -46,6 +49,8 @@ internal static class MirGvn
             }
         }
 
+        // A dominating read may precede a mutation on a back edge.
+        bool mayMutate = fn.Blocks.Exists(static b => b.MayMutateStorage);
         Dictionary<int, int> remap = [];
         Dictionary<ExprKey, int> table = [];
         Dictionary<(MirType Type, object? Value), int> constTable = [];
@@ -75,6 +80,7 @@ internal static class MirGvn
         {
             MirBlock b = byId[blockId];
             List<ExprKey> added = [];
+            HashSet<int> numericInputs = [];
             List<(MirType Type, object? Value)> addedConsts = [];
 
             for (int i = 0; i < b.Insts.Count; i++)
@@ -94,7 +100,7 @@ internal static class MirGvn
                     continue;
                 }
 
-                if (TrySimplify(ins, defByVal, IsConstInt, out int replacementVal, out MirConst? constVal))
+                if (TrySimplify(ins, defByVal, numericInputs, IsConstInt, out int replacementVal, out MirConst? constVal))
                 {
                     if (constVal is { } cv)
                     {
@@ -107,7 +113,8 @@ internal static class MirGvn
                         ins.SkipDivOverflow = false;
                         changes++;
                     }
-                    else
+                    // Successful conversion does not change the original stack representation.
+                    else if (defByVal.TryGetValue(replacementVal, out var original) && original.ProducesScalar)
                     {
                         remap[ins.Result] = Resolve(replacementVal);
                         b.Insts.RemoveAt(i--);
@@ -133,15 +140,15 @@ internal static class MirGvn
                     continue;
                 }
 
-                if (!IsCseEligible(ins, defByVal))
+                if (!IsCseEligible(ins, defByVal, mayMutate))
                     continue;
 
                 int a0 = ins.Args[0];
                 int a1 = ins.Args.Count > 1 ? ins.Args[1] : -1;
-                if (IsCommutative(ins) && a0 > a1)
+                if (IsCommutative(ins, defByVal) && a0 > a1)
                     (a0, a1) = (a1, a0);
 
-                ExprKey key = new(ins.Op, ins.Type, ins.CastWidth, ins.IsChecked, a0, a1);
+                ExprKey key = new(ins.Op, ins.Type, ins.CastWidth, ins.IsChecked, ins.SkipRangeCheck, ins.SkipDivZero, ins.SkipDivOverflow, a0, a1);
                 if (table.TryGetValue(key, out int existing))
                 {
                     remap[ins.Result] = Resolve(existing);
@@ -152,6 +159,11 @@ internal static class MirGvn
                 {
                     table[key] = ins.Result;
                     added.Add(key);
+                    // These operations are retained even if their result is unused.
+                    // Reaching the next instruction proves both numeric conversions.
+                    if (ins.Type.Kind == MirTypeKind.Int && ins.Type.IntWidth == MirIntWidth.BigInt &&
+                        ins.Op is MirOp.Add or MirOp.Sub or MirOp.Mul)
+                        numericInputs.UnionWith(ins.Args);
                 }
             }
 
@@ -188,12 +200,15 @@ internal static class MirGvn
     private static bool TrySimplify(
         MirInst ins,
         Dictionary<int, MirInst> defByVal,
+        HashSet<int> numericInputs,
         TryConstIntDelegate isConstInt,
         out int replacementVal,
         out MirConst? constVal)
     {
         replacementVal = -1;
         constVal = null;
+        if (!ins.HasScalarInputs(defByVal, numericInputs))
+            return false;
 
         switch (ins.Op)
         {
@@ -317,7 +332,7 @@ internal static class MirGvn
                 defByVal.TryGetValue(ins.Args[0], out MirInst? innerNot) &&
                 innerNot.Op == MirOp.Not && innerNot.Args.Count == 1 &&
                 defByVal.TryGetValue(innerNot.Args[0], out MirInst? origBool) &&
-                origBool.Type.Kind == MirTypeKind.Bool:
+                origBool.Type.Kind == MirTypeKind.Bool && origBool.ProducesScalar:
                 replacementVal = innerNot.Args[0];
                 return true;
 
@@ -326,7 +341,7 @@ internal static class MirGvn
                 defByVal.TryGetValue(ins.Args[0], out MirInst? innerBitNot) &&
                 innerBitNot.Op == MirOp.BitNot && innerBitNot.Args.Count == 1 &&
                 defByVal.TryGetValue(innerBitNot.Args[0], out MirInst? origInt) &&
-                origInt.Type.Equals(ins.Type):
+                innerBitNot.Type.Equals(ins.Type) && origInt.Type.Equals(ins.Type) && origInt.ProducesScalar:
                 replacementVal = innerBitNot.Args[0];
                 return true;
 
@@ -375,9 +390,13 @@ internal static class MirGvn
 
     private delegate bool TryConstIntDelegate(int valId, out BigInteger value);
 
-    private static bool IsCseEligible(MirInst ins, Dictionary<int, MirInst> defByVal)
+    private static bool IsCseEligible(MirInst ins, Dictionary<int, MirInst> defByVal, bool mayMutate)
     {
         if (ins.Args.Count is 0 or > 2)
+            return false;
+        // A call or store can change bytes observed through an alias.
+        // This also affects comparisons, concatenation and signed narrowing.
+        if (mayMutate && !ins.HasScalarInputs(defByVal))
             return false;
         if (ins.Op == MirOp.Len)
         {
@@ -391,10 +410,11 @@ internal static class MirGvn
             MirOp.Neg or MirOp.Not or MirOp.BitNot or MirOp.Convert;
     }
 
-    private static bool IsCommutative(MirInst ins) => ins.Op switch
+    private static bool IsCommutative(MirInst ins, Dictionary<int, MirInst> defByVal) => ins.Op switch
     {
         MirOp.Add => ins.Type.Kind == MirTypeKind.Int,
-        MirOp.Mul or MirOp.And or MirOp.Or or MirOp.Xor or MirOp.Eq or MirOp.Ne => true,
+        MirOp.Mul or MirOp.And or MirOp.Or => true,
+        MirOp.Xor or MirOp.Eq or MirOp.Ne => ins.HasScalarInputs(defByVal),
         _ => false,
     };
 }
