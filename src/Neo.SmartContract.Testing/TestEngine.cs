@@ -13,7 +13,6 @@ using Moq;
 using Neo.Cryptography.ECC;
 using Neo.Extensions;
 using Neo.Network.P2P.Payloads;
-using Neo.Persistence;
 using Neo.Persistence.Providers;
 using Neo.SmartContract.Manifest;
 using Neo.SmartContract.Native;
@@ -36,6 +35,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Text;
+using System.Threading;
 
 namespace Neo.SmartContract.Testing
 {
@@ -62,6 +62,13 @@ namespace Neo.SmartContract.Testing
         // Native.Initialize(false) VM run happens exactly once per ProtocolSettings key even when
         // multiple engines request the same settings concurrently (e.g. class-level parallel tests).
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<ProtocolSettings, Lazy<(Storage.EngineCheckpoint Checkpoint, Block Genesis)>> _nativeInitCache = new();
+
+        // Neo builds native ContractStates by mutating offsets on shared ContractMethodDescriptors.
+        // Materializing two different native states at the same time can therefore pair a script
+        // produced for one hardfork set with offsets produced for another. Lazy<T> only serializes
+        // callers using the same ProtocolSettings instance, so all native-state materialization must
+        // share one lock.
+        private static readonly Lock _nativeInitLock = new();
 
         public delegate void OnRuntimeLogDelegate(UInt160 sender, string message);
         public event OnRuntimeLogDelegate? OnRuntimeLog;
@@ -365,21 +372,24 @@ namespace Neo.SmartContract.Testing
                 var (checkpoint, genesis) = _nativeInitCache.GetOrAdd(settings, static (_, engine) =>
                     new Lazy<(Storage.EngineCheckpoint, Block)>(() =>
                     {
-                        var callerStorage = engine.Storage;
-                        var seedStorage = new Storage.EngineStorage(new MemoryStore());
-                        try
+                        lock (_nativeInitLock)
                         {
-                            // Temporarily swap to an isolated storage while seeding so
-                            // caller-supplied entries never leak into the shared cache.
-                            engine.Storage = seedStorage;
-                            var block = engine.Native.Initialize(false);
-                            // Materialize the resulting data into a fully independent copy (an
-                            // EngineCheckpoint just enumerates key/value pairs into plain arrays).
-                            return (new Storage.EngineCheckpoint(seedStorage.Snapshot), block);
-                        }
-                        finally
-                        {
-                            engine.Storage = callerStorage;
+                            var callerStorage = engine.Storage;
+                            var seedStorage = new Storage.EngineStorage(new MemoryStore());
+                            try
+                            {
+                                // Temporarily swap to an isolated storage while seeding so
+                                // caller-supplied entries never leak into the shared cache.
+                                engine.Storage = seedStorage;
+                                var block = engine.Native.Initialize(false);
+                                // Materialize the resulting data into a fully independent copy (an
+                                // EngineCheckpoint just enumerates key/value pairs into plain arrays).
+                                return (new Storage.EngineCheckpoint(seedStorage.Snapshot), block);
+                            }
+                            finally
+                            {
+                                engine.Storage = callerStorage;
+                            }
                         }
                     }, System.Threading.LazyThreadSafetyMode.ExecutionAndPublication), this).Value;
 

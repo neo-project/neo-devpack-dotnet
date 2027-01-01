@@ -22,7 +22,10 @@ using FrameworkPolicy = scfx::Neo.SmartContract.Framework.Native.Policy;
 
 namespace Neo.SmartContract.Framework.UnitTests.Services
 {
+    // NativeContract.GetContractState updates offsets on shared method descriptors in Neo.
+    // Keep these direct inspections away from test engines materializing native contract states.
     [TestClass]
+    [DoNotParallelize]
     public class NativeStubNamesTest
     {
         /// <summary>

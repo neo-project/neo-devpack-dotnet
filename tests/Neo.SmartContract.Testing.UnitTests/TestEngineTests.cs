@@ -27,6 +27,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Threading.Tasks;
 
 namespace Neo.SmartContract.Testing.UnitTests
 {
@@ -398,6 +399,23 @@ namespace Neo.SmartContract.Testing.UnitTests
             Assert.IsFalse(engine2.Storage.Snapshot.Contains(appKey),
                 "Caller-supplied storage entries from the first engine must not leak into _nativeInitCache.");
             Assert.AreEqual("NEO", engine2.Native.NEO.Symbol);
+        }
+
+        [TestMethod]
+        public void ConcurrentNativeInitializationDoesNotCorruptPolicyState()
+        {
+            Parallel.For(0, 24, i =>
+            {
+                var settings = TestEngine.Default with
+                {
+                    Hardforks = TestEngine.Default.Hardforks.ToImmutableDictionary(
+                        p => p.Key,
+                        p => i % 2 == 0 ? 0u : uint.MaxValue)
+                };
+                var engine = new TestEngine(settings, true);
+
+                Assert.IsFalse(engine.Native.Policy.IsBlocked(TestEngine.Alice.Account));
+            });
         }
 
         private static JumpTable CaptureJumpTable(TestEngine engine)
