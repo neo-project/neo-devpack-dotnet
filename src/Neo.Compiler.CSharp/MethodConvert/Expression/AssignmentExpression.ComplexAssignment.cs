@@ -291,11 +291,23 @@ internal partial class MethodConvert
         else
         {
             int index = GetInstanceFieldIndex(field);
-            ConvertExpression(model, left.Expression);
-            AddInstruction(OpCode.DUP);
+            using var scope = PreserveAnonymousVariables();
+            var reload = CaptureValueReceiver(model, left, right);
+            if (reload is null)
+            {
+                ConvertExpression(model, left.Expression);
+                Dup();
+            }
+            else
+                reload();
             Push(index);
             AddInstruction(OpCode.PICKITEM);
             EmitComplexAssignmentOperator(model, type, operatorToken, right);
+            if (reload is not null)
+            {
+                StoreFieldOnCurrentReceiver(reload, index, leaveResultOnStack: true);
+                return;
+            }
             AddInstruction(OpCode.TUCK);
             Push(index);
             AddInstruction(OpCode.SWAP);

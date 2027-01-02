@@ -12,6 +12,7 @@
 extern alias scfx;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
 using System.Linq;
@@ -41,8 +42,72 @@ internal partial class MethodConvert
     {
         EmitPackedItemsLeftToRight(
             expression.Arguments.ToArray(),
-            argument => ConvertExpression(model, argument.Expression),
+            argument =>
+            {
+                ConvertExpression(model, argument.Expression);
+                CopyTupleElement(model, argument.Expression);
+            },
             OpCode.PACKSTRUCT,
-            argument => CanDeferExpressionEmission(model, argument.Expression));
+            argument => CanDeferExpressionEmission(model, argument.Expression) &&
+                !HasObservableEvaluationOrder(model, argument.Expression));
+    }
+
+    private void ConvertTupleAssignmentValue(SemanticModel model, AssignmentExpressionSyntax assignment, bool leaveResultOnStack)
+    {
+        ExpressionSyntax right = assignment.Right;
+        ConvertExpression(model, right);
+
+        // A literal already converted and copied each argument while packing it.
+        if (UnwrapParentheses(right) is TupleExpressionSyntax)
+            return;
+        if (model.GetTypeInfo(right).ConvertedType is not INamedTypeSymbol { IsTupleType: true } source ||
+            model.GetTypeInfo(assignment).Type is not INamedTypeSymbol { IsTupleType: true } target)
+        {
+            if (leaveResultOnStack)
+                CopyTupleElement(model, right);
+            return;
+        }
+
+        var elements = model.GetDeconstructionInfo(assignment).Nested;
+        var plans = new SpreadElementConversionPlan[elements.Length];
+        for (int i = 0; i < elements.Length; i++)
+        {
+            plans[i] = PlanSpreadElementConversion(model, right,
+                source.TupleElements[i].Type, target.TupleElements[i].Type, boundConversion: elements[i].Conversion);
+        }
+
+        // UNPACK detaches scalars, but a struct element can still be mutated by an earlier
+        // store. A user-defined conversion can even change the source before its next read.
+        if (plans.All(p => p is SpreadElementConversionPlan.Identity))
+        {
+            if (leaveResultOnStack || source.TupleElements.Any(f => GetNonNullableValueType(f.Type).IsStructArray()))
+                CopyStructValue(source);
+            return;
+        }
+        EmitTupleConversion(model, source, new SpreadElementConversionPlan.Tuple(source, plans));
+    }
+
+    private void EmitTupleConversion(SemanticModel model, ITypeSymbol source, SpreadElementConversionPlan conversion)
+    {
+        if (conversion.HasSideEffects)
+            CopyStructValue(source);
+        EmitSpreadElementConversionPlan(model, source, conversion, copyResultStruct: true);
+    }
+
+    private void CopyTupleElement(SemanticModel model, ExpressionSyntax value)
+    {
+        // A tuple literal already owns its packed elements. Other values may alias a later write.
+        var conversion = model.GetConversion(value);
+        if (UnwrapParentheses(value) is TupleExpressionSyntax && !conversion.IsUserDefined)
+            return;
+        var typeInfo = model.GetTypeInfo(value);
+        // In (tupleTarget, _) = (tupleVariable, 0) the conversion belongs to the argument.
+        if (conversion.IsTupleConversion && typeInfo is { Type: { } source, ConvertedType: { } target })
+        {
+            var plan = PlanSpreadElementConversion(model, value, source, target, boundConversion: conversion);
+            EmitTupleConversion(model, source, plan);
+            return;
+        }
+        CopyStructValueBeforeStore(model, typeInfo.ConvertedType, value);
     }
 }

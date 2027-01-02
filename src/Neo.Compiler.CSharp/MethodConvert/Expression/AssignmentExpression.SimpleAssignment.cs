@@ -24,7 +24,7 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
-    private readonly Dictionary<SyntaxNode, byte> _tupleAssignmentReceiverSlots = new();
+    private readonly Dictionary<SyntaxNode, Action> _tupleAssignmentReceivers = new();
 
     /// <summary>
     /// Converts the code for simple assignment expression into OpCodes.
@@ -53,14 +53,13 @@ internal partial class MethodConvert
     {
         if (expression.Left is TupleExpressionSyntax tupleLeft)
         {
-            // C# evaluates tuple assignment receivers before the right-hand side. Capture
-            // instance receivers in temporary slots so a side-effecting RHS cannot change
-            // which object or value is updated by the tuple writeback.
+            // Evaluate receivers before the RHS. A value-type variable still denotes
+            // the same storage location if the RHS replaces its contents.
             using var scope = PreserveAnonymousVariables();
             try
             {
-                CaptureTupleAssignmentReceivers(model, tupleLeft);
-                ConvertExpression(model, expression.Right);
+                CaptureTupleAssignmentReceivers(model, tupleLeft, expression.Right);
+                ConvertTupleAssignmentValue(model, expression, leaveResultOnStack);
                 if (leaveResultOnStack)
                     AddInstruction(OpCode.DUP);
                 ConvertTupleAssignment(model, tupleLeft);
@@ -69,7 +68,7 @@ internal partial class MethodConvert
             finally
             {
                 foreach (ArgumentSyntax argument in tupleLeft.Arguments)
-                    _tupleAssignmentReceiverSlots.Remove(argument.Expression);
+                    _tupleAssignmentReceivers.Remove(argument.Expression);
             }
         }
 
@@ -318,10 +317,20 @@ internal partial class MethodConvert
                 else
                 {
                     int index = GetFieldIndex(model.GetTypeInfo(left.Expression).Type, field);
-                    ConvertExpression(model, left.Expression);
-                    Push(index);
+                    using var scope = PreserveAnonymousVariables();
+                    var reload = CaptureValueReceiver(model, left, right);
+                    if (reload is null)
+                    {
+                        ConvertExpression(model, left.Expression);
+                        Push(index);
+                    }
                     ConvertExpression(model, right);
                     CopyStructValueBeforeStore(model, field.Type, right);
+                    if (reload is not null)
+                    {
+                        StoreFieldOnCurrentReceiver(reload, index, leaveResultOnStack);
+                        return;
+                    }
                     if (leaveResultOnStack)
                     {
                         AddInstruction(OpCode.DUP);
@@ -362,7 +371,7 @@ internal partial class MethodConvert
         }
     }
 
-    private void CaptureTupleAssignmentReceivers(SemanticModel model, TupleExpressionSyntax tuple)
+    private void CaptureTupleAssignmentReceivers(SemanticModel model, TupleExpressionSyntax tuple, ExpressionSyntax right)
     {
         foreach (ArgumentSyntax argument in tuple.Arguments)
         {
@@ -384,11 +393,57 @@ internal partial class MethodConvert
             if (!instanceMember)
                 continue;
 
+            if (CaptureValueReceiver(model, memberAccess, right, tuple) is { } reload)
+            {
+                _tupleAssignmentReceivers.Add(memberAccess, reload);
+                continue;
+            }
+
             byte slot = AddAnonymousVariable();
             ConvertExpression(model, memberAccess.Expression);
             AccessSlot(OpCode.STLOC, slot);
-            _tupleAssignmentReceiverSlots.Add(memberAccess, slot);
+            _tupleAssignmentReceivers.Add(memberAccess, () => AccessSlot(OpCode.LDLOC, slot));
         }
+    }
+
+    private bool TupleMayReplaceReceiver(SemanticModel model, TupleExpressionSyntax tuple,
+        MemberAccessExpressionSyntax member, ISymbol slot)
+    {
+        // Receiver expressions run before the RHS. Stores then run left to right.
+        foreach (var target in tuple.Arguments)
+        {
+            var expression = target.Expression;
+            if (expression == member) continue;
+            if (expression is IdentifierNameSyntax name && SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, slot))
+                return true;
+            if (expression is not MemberAccessExpressionSyntax other) continue;
+            if (GetValueTypeSlot(model, other.Expression) is { } otherSlot)
+            {
+                // An earlier field or property store on the same struct can replace a nested receiver.
+                if (other.SpanStart < member.SpanStart && SymbolEqualityComparer.Default.Equals(otherSlot, slot) &&
+                    (model.GetSymbolInfo(other.Name).Symbol is IPropertySymbol ||
+                     IsReceiverField(model, member.Expression, other)))
+                    return true;
+            }
+            else if (MayReplaceSlot(model, slot, other.Expression))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsReceiverField(SemanticModel model, ExpressionSyntax receiver, MemberAccessExpressionSyntax target)
+    {
+        if (model.GetSymbolInfo(target.Name).Symbol is not IFieldSymbol targetField)
+            return false;
+        while (UnwrapIdentityReceiver(model, receiver) is MemberAccessExpressionSyntax member)
+        {
+            if (model.GetSymbolInfo(member.Name).Symbol is IFieldSymbol field &&
+                SymbolEqualityComparer.Default.Equals(field.CorrespondingTupleField ?? field,
+                    targetField.CorrespondingTupleField ?? targetField))
+                return true;
+            receiver = member.Expression;
+        }
+        return false;
     }
 
     private void EmitIgnoredReceiverIfNeeded(SemanticModel model, IPropertySymbol property, ExpressionSyntax receiver)
@@ -432,20 +487,23 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
+                    EmitStructCopyForType(field.Type);
                     StoreStaticField(field, model.Compilation);
                 }
                 else
                 {
                     int index = GetFieldIndex(model.GetTypeInfo(left.Expression).Type, field);
-                    AccessSlot(OpCode.LDLOC, _tupleAssignmentReceiverSlots[left]);
+                    _tupleAssignmentReceivers[left]();
                     Push(index);
                     AddInstruction(OpCode.ROT);
                     AddInstruction(OpCode.SETITEM);
                 }
                 break;
             case IPropertySymbol property:
+                // The setter owns its argument, even when the assignment result is retained.
+                EmitStructCopyForType(property.Type);
                 if (NeedInstanceConstructor(property.SetMethod!))
-                    AccessSlot(OpCode.LDLOC, _tupleAssignmentReceiverSlots[left]);
+                    _tupleAssignmentReceivers[left]();
                 CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, left.Expression);
                 break;
             default:
@@ -467,6 +525,7 @@ internal partial class MethodConvert
                         case SingleVariableDesignationSyntax singleVariableDesignation:
                             ILocalSymbol local = (ILocalSymbol)model.GetDeclaredSymbol(singleVariableDesignation)!;
                             AddLocalVariable(local);
+                            EmitStructCopyForType(local.Type);
                             StLocSlot(local);
                             break;
                         case DiscardDesignationSyntax:
@@ -477,6 +536,21 @@ internal partial class MethodConvert
                     }
                     break;
                 case IdentifierNameSyntax identifier:
+                    switch (model.GetSymbolInfo(identifier).Symbol)
+                    {
+                        case ILocalSymbol localTarget:
+                            EmitStructCopyForType(localTarget.Type);
+                            break;
+                        case IParameterSymbol parameterTarget:
+                            EmitStructCopyForType(parameterTarget.Type);
+                            break;
+                        case IFieldSymbol { IsStatic: true } fieldTarget:
+                            EmitStructCopyForType(fieldTarget.Type);
+                            break;
+                        case IPropertySymbol propertyTarget:
+                            EmitStructCopyForType(propertyTarget.Type);
+                            break;
+                    }
                     ConvertIdentifierNameAssignment(model, identifier);
                     break;
                 case MemberAccessExpressionSyntax memberAccess:

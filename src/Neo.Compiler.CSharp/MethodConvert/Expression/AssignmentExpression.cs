@@ -13,11 +13,96 @@ extern alias scfx;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Neo.VM;
+using System;
+using System.Linq;
 
 namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
+    // A struct variable denotes a location. Capture any object or index expression
+    // once, then load the current value from that location when emitting the store.
+    private Action? CaptureValueReceiver(SemanticModel model, MemberAccessExpressionSyntax left,
+        ExpressionSyntax right, TupleExpressionSyntax? tuple = null)
+    {
+        ExpressionSyntax receiver = left.Expression;
+        if (model.GetTypeInfo(receiver).Type?.IsValueType != true)
+            return null;
+
+        var root = UnwrapValueTypeFieldRoot(model, receiver, out bool nested);
+        if (GetValueTypeSlot(model, root) is { } slot)
+        {
+            if (MayReplaceSlot(model, slot, right) ||
+                (tuple is not null && TupleMayReplaceReceiver(model, tuple, left, slot)))
+                return () => ConvertExpression(model, receiver);
+            return null;
+        }
+
+        // Constants, including no-op conversions to BigInteger, cannot replace the receiver.
+        if (tuple is null && model.GetConstantValue(right).HasValue && !HasObservableEvaluationOrder(model, right))
+            return null;
+
+        bool addressable = root switch
+        {
+            IdentifierNameSyntax => model.GetSymbolInfo(root).Symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol,
+            MemberAccessExpressionSyntax => model.GetSymbolInfo(root).Symbol is IFieldSymbol,
+            ElementAccessExpressionSyntax element => IsAddressableArrayElement(model, element),
+            ThisExpressionSyntax or BaseExpressionSyntax => nested,
+            _ => false,
+        };
+        if (!addressable)
+            return null;
+
+        RefBinding location = CreateRefBinding(model, receiver);
+        if (location.Kind == RefBindingKind.InstanceField)
+        {
+            // Dereferencing a null object must fail before the RHS runs.
+            AccessSlot(OpCode.LDLOC, location.InstanceSlot);
+            EmitIf(() => AddInstruction(OpCode.ISNULL), () =>
+            {
+                Push("Object reference not set to an instance of an object.");
+                AddInstruction(OpCode.THROW);
+            });
+        }
+        else if (location.Kind == RefBindingKind.ArrayElement)
+        {
+            LoadRefBindingRoot(location);
+            Drop();
+        }
+        return () => LoadRefBinding(location);
+    }
+
+    private static ISymbol? GetValueTypeSlot(SemanticModel model, ExpressionSyntax receiver)
+    {
+        if (UnwrapValueTypeFieldRoot(model, receiver, out _) is not IdentifierNameSyntax name)
+            return null;
+        ISymbol? slot = model.GetSymbolInfo(name).Symbol;
+        return slot is ILocalSymbol { Type.IsValueType: true, RefKind: RefKind.None }
+            or IParameterSymbol { Type.IsValueType: true, RefKind: RefKind.None } ? slot : null;
+    }
+
+    private bool MayReplaceSlot(SemanticModel model, ISymbol slot, ExpressionSyntax expression)
+    {
+        // A write to the variable can replace its backing array. Captures and ref aliases
+        // can write indirectly, even when the expression never names the variable.
+        var flow = model.AnalyzeDataFlow(expression);
+        var comparer = SymbolEqualityComparer.Default;
+        return flow is not { Succeeded: true } ||
+            flow.WrittenInside.Contains(slot, comparer) ||
+            flow.Captured.Contains(slot, comparer) ||
+            _refLocalBindings.Values.Any(binding => comparer.Equals(binding.LocalSymbol, slot) || comparer.Equals(binding.ParameterSymbol, slot));
+    }
+
+    private void StoreFieldOnCurrentReceiver(Action loadReceiver, int index, bool leaveResultOnStack)
+    {
+        if (leaveResultOnStack) Dup();
+        loadReceiver();
+        Push(index);
+        Rot();
+        SetItem();
+    }
+
     /// <summary>
     /// Converts the code for assignment expression into OpCodes.
     /// Include assignment operator (=), null-coalescing assignment operator (??=) and compound assignment(+=, -=, *=, /= ... )
