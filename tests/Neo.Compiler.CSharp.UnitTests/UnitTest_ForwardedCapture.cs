@@ -9,8 +9,13 @@
 // Redistribution and use in source and binary forms with or without
 // modifications are permitted.
 
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.SmartContract.Testing;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System;
 using System.ComponentModel;
@@ -21,6 +26,450 @@ namespace Neo.Compiler.CSharp.UnitTests;
 [TestClass]
 public class UnitTest_ForwardedCapture
 {
+    private static readonly ConcurrentDictionary<(string Helpers, string Factory), string> ForwardedCaptureSourceCache = new();
+
+    private const string SimpleForwardingHelpers = """
+        private static int Zero() => 0;
+        private static Func<int> Pass(Func<int> f) => f;
+        private static Func<int> Block(Func<int> f) { return f; }
+        private static Func<int> Relay(Func<int> f) => Pass(f);
+        private static Func<int> Alias(Func<int> f) { var copy = f; return Pass(copy); }
+        private static Func<int> Reassigned(Func<int> f) { var copy = Zero; copy = f; return copy; }
+        private static Func<int> MaybeOverwrite(Func<int> f, bool flag) { var copy = f; if (flag) copy = Zero; return copy; }
+        private static Func<int> MaybeSkip(Func<int> f, int count) { var copy = f; for (int i = 0; i < count; i++) copy = Zero; return copy; }
+        private static bool Always(Func<int> f) => true;
+        private static Func<int> ShortCircuits(Func<int> f, bool flag) { var copy = f; bool unused = flag && Always(copy = Zero); return copy; }
+        private static Func<int> ShortCircuitsOr(Func<int> f, bool flag) { var copy = Zero; bool unused = flag || Always(copy = f); return copy; }
+        private static Func<int> ReassignedParameter(Func<int> f, bool flag) { if (flag) f = Zero; return f; }
+        private static void Use(Func<int> f) { }
+        private static Func<int> Caught(Func<int> f) { var copy = f; try { Use(copy); } catch { return copy; } return Zero; }
+        private static Func<int> Finally(Func<int> f) { Func<int> copy = Zero; try { Use(copy); } finally { copy = f; } return copy; }
+        private static Func<int> CoalesceAssign(Func<int> f) { Func<int> copy = null; copy ??= f; return copy; }
+        """;
+
+    private const string RefForwardingHelpers = """
+        private static int Zero() => 0;
+        private static void Store(out Func<int> g, Func<int> value) { g = value; }
+        private static void StoreRef(ref Func<int> g, Func<int> value) { g = value; }
+        private static void Keep(ref Func<int> g) { }
+        private static Func<int> OutStores(Func<int> f) { Store(out var copy, f); return copy; }
+        private static Func<int> RefKeeps(Func<int> f) { var copy = f; Keep(ref copy); return copy; }
+        private static Func<int> RefStores(Func<int> f) { var copy = Zero; StoreRef(ref copy, f); return copy; }
+        private static Func<int> Deconstructed(Func<int> f) { Func<int> copy, other; (copy, other) = (f, (Func<int>)Zero); return copy; }
+        private static Func<int> RefAlias(Func<int> f) { Func<int> copy = Zero; ref Func<int> alias = ref copy; alias = f; return copy; }
+        private static Func<int> RefAliasMaybeWrite(Func<int> f, bool flag) { Func<int> copy = Zero; ref Func<int> alias = ref copy; if (flag) alias = f; return copy; }
+        private static Func<int> RefAliasReturned(Func<int> f) { ref Func<int> alias = ref f; return alias; }
+        private static Func<int> RefAliasChain(Func<int> f) { Func<int> copy = Zero; ref Func<int> first = ref copy; ref Func<int> second = ref first; second = f; return copy; }
+        """;
+
+    private const string ContainerForwardingHelpers = """
+        private static int Zero() => 0;
+        private static Func<int> Pass(Func<int> f) => f;
+        private static (Func<int>, int) Pair(Func<int> f) => (f, 0);
+        private static Func<int>[] Wrap(Func<int> f) => new[] { f };
+        private static Func<int> First(params Func<int>[] fs) => fs[0];
+        private static Func<int>? Saved;
+        private static Func<int> Stash(Func<int> f) { Saved = f; return Saved; }
+        private static Func<int> StashAndZero(Func<int> f) { Saved = f; return Zero; }
+        private static Func<int> AfterLocalInvoke(int _) => Zero;
+        private static void Out(Func<int> f, out Func<int> r) { r = f; }
+        private static void OutRefAlias(Func<int> f, out Func<int> r) { r = Zero; ref Func<int> alias = ref r; alias = f; }
+        private static Func<int> OutRelay(Func<int> f) { Out(f, out var r); return r; }
+        private static Func<int> OutRefAliasRelay(Func<int> f) { OutRefAlias(f, out var r); return r; }
+        public class Box { public Func<int> F; public Box(Func<int> f) { F = f; } }
+        public class PropBox { public Func<int>? P { get; set; } public PropBox() { } public PropBox(Func<int> f) { P = f; } }
+        private static PropBox MakePropBox(Func<int> f) => new PropBox { P = f };
+        public class RelayBase { public virtual Func<int> Pass(Func<int> f) => Zero; }
+        public class RelayOverride : RelayBase { public override Func<int> Pass(Func<int> f) => f; }
+        private static Func<int> VirtualRelay(Func<int> f) { RelayBase r = new RelayOverride(); return r.Pass(f); }
+        public abstract class AbstractRelayBase { public abstract Func<int> Pass(Func<int> f); }
+        public class AbstractRelayImpl : AbstractRelayBase { public override Func<int> Pass(Func<int> f) => f; }
+        private static Func<int> AbstractRelay(Func<int> f) { AbstractRelayBase r = new AbstractRelayImpl(); return r.Pass(f); }
+        """;
+
+    private const string ControlFlowHelpers = """
+        private static int Zero() => 0;
+        private static Func<int> Pass(Func<int> f) => f;
+        private static Func<int> Declared(Func<int> f) { (var copy, var other) = (f, (Func<int>)Zero); return copy; }
+        private static Func<int> Deferred(Func<int> f) { var copy = f; Action overwrite = () => copy = Zero; return copy; }
+        private static Func<int> Kept(Func<int> f, bool flag) { var copy = f; copy = flag ? Zero : copy; return copy; }
+        private static Func<int> Inline(Func<int> f, bool flag) { var copy = f; Func<int> unused = flag ? (copy = Zero) : copy; return copy; }
+        private static Func<int> Section(Func<int> f, int n) { var copy = f; switch (n) { case 0: return Zero; default: return copy; } }
+        private static Func<int> Coalesce(Func<int> f) => f ?? Zero;
+        private static Func<int> Parenthesized(Func<int> f) => (f);
+        private static Func<int> Converted(Func<int> f) { object boxed = f; return (Func<int>)boxed; }
+        private static Func<int> Select(Func<int> first, Func<int> second) => second;
+        private static Func<int> Maybe(Func<int> f, bool flag) => flag ? Zero : f;
+        private static Func<int> First(Func<int> f, bool flag) => flag ? f : Zero;
+        private static Func<int> Factory() => Zero;
+        private static Func<int> Fallback(Func<int> f) => Factory() ?? f;
+        private static T Identity<T>(T f) => f;
+        """;
+
+    private const string CollectionAndClosureHelpers = """
+        private static int Zero() => 0;
+        private static Func<int> Pass(Func<int> f) => f;
+        private static Func<int> AfterLocalInvoke(int _) => Zero;
+        private static (Func<int>, int) Pair(Func<int> f) => (f, 0);
+        private static Func<int>? Saved;
+        private static Neo.SmartContract.Framework.List<Func<int>>? SavedList;
+        private static Neo.SmartContract.Framework.List<Func<int>> WrapList(Func<int> f)
+        {
+            var list = new Neo.SmartContract.Framework.List<Func<int>>();
+            list.Add(f);
+            return list;
+        }
+        private static int StashList(Func<int> f)
+        {
+            SavedList ??= new Neo.SmartContract.Framework.List<Func<int>>();
+            SavedList.Add(f);
+            return 0;
+        }
+        private static Func<int> IndirectRelay(Func<int> f)
+        {
+            Func<Func<int>, Func<int>> pass = x => x;
+            return pass(f);
+        }
+        private static Func<int> InlineLambdaRelay(Func<int> f) => ((Func<Func<int>, Func<int>>)(x => x))(f);
+        private static Func<int> DirectDelegateRelay(Func<int> f)
+        {
+            Func<Func<int>, Func<int>> relay = Pass;
+            return relay(f);
+        }
+        private static Func<int> LocalFunctionRelay(Func<int> f)
+        {
+            static Func<int> PassLocal(Func<int> g) => g;
+            return PassLocal(f);
+        }
+        private static Func<int>[] WrapCollectionExpr(Func<int> f) => [f];
+        private static Func<int> RefStaticField(Func<int> f) { ref Func<int>? alias = ref Saved; alias = f; return Zero; }
+        public class RefBox { public Func<int> F = Zero; public RefBox(Func<int> f) { ref Func<int> alias = ref F; alias = f; } }
+        private static Func<int> RefArraySlot(Func<int> f) { var arr = new Func<int>[1]; ref var slot = ref arr[0]; slot = f; return arr[0]; }
+        private static Func<int> ConditionalRef(Func<int> f, bool _) { Func<int> a = Zero, b = Zero; ref Func<int> slot = ref a; slot = ref b; slot = f; return b; }
+        private static Func<int> LocalClosureRelay(Func<int> f) { Func<int> esc = Zero; Action copy = () => { esc = f; }; copy(); return esc; }
+        private static Func<int> TupleReturnDeconstruct(Func<int> f) { (var a, var b) = Pair(f); return a; }
+        private static Func<int> EscapingDeconstruct(Func<int> f) { (Saved, var _) = (f, 0); return Zero; }
+        private static Func<int> BranchStash(Func<int> f) => (Saved = f) ?? Zero;
+        """;
+
+    private const string ForwardingVariantHelpers = """
+        private static int Zero() => 0;
+        private static Func<int> Pass(Func<int> f) => f;
+        private static Func<int> First(params Func<int>[] fs) => fs[0];
+        private static Func<int> First(Func<int> f, bool flag) => flag ? f : Zero;
+        public class RelayBase { public virtual Func<int> Pass(Func<int> f) => Zero; }
+        public class RelayOverride : RelayBase { public override Func<int> Pass(Func<int> f) => f; }
+        public class RelayGrandChild : RelayOverride { public override Func<int> Pass(Func<int> f) => f; }
+        private static Func<int> GrandVirtualRelay(Func<int> f) { RelayBase r = new RelayGrandChild(); return r.Pass(f); }
+        private static Func<int> Deconstructed(Func<int> f, int x)
+        {
+            Func<Func<int>, Func<int>>? relay = null;
+            (relay, x) = ((Func<Func<int>, Func<int>>)Pass, 0);
+            return relay(f);
+        }
+        private static Func<int> Coalesced(Func<int> f)
+        {
+            Func<Func<int>, Func<int>>? relay = null;
+            relay ??= Pass;
+            return relay(f);
+        }
+        private static Func<int> Reassigned(Func<int> f, int _) => First(f, f = Zero);
+        private static Func<int> ReassignedAlias(Func<int> f)
+        {
+            var copy = f;
+            return First(copy, copy = Zero);
+        }
+        private static Func<int> TakeFirst(Func<int> a, Func<int> b) => a;
+        private static Func<int> ReassignedPairArg(Func<int> f) => TakeFirst(f, f = Zero);
+        """;
+
+    private const string RecordAndOperatorHelpers = """
+        public class Box { public Func<int> F; public Box(Func<int> f) { F = f; } }
+        public record RecBox(Func<int> F);
+        public record DerivedRec(Func<int> F) : RecBox(F);
+        public class SafeDerivedBox : Box { public SafeDerivedBox(Func<int> f) : base(f) { } }
+        public class CtorListBox
+        {
+            public Neo.SmartContract.Framework.List<Func<int>> L;
+            public CtorListBox(Func<int> f)
+            {
+                var l = new Neo.SmartContract.Framework.List<Func<int>>();
+                L = l;
+                l.Add(f);
+            }
+        }
+        public class PreTaintedCtorListBox
+        {
+            public Neo.SmartContract.Framework.List<Func<int>> L;
+            public PreTaintedCtorListBox(Func<int> f)
+            {
+                var l = new Neo.SmartContract.Framework.List<Func<int>>();
+                l.Add(f);
+                L = l;
+            }
+        }
+        private static Func<int> NestedList(Func<int> f)
+        {
+            var inner = new Neo.SmartContract.Framework.List<Func<int>>();
+            var outer = new Neo.SmartContract.Framework.List<Neo.SmartContract.Framework.List<Func<int>>>();
+            outer.Add(inner);
+            inner.Add(f);
+            return outer[0][0];
+        }
+        public class PlusBox
+        {
+            public Func<int> F;
+            public PlusBox(Func<int> f) { F = f; }
+            public static PlusBox operator +(PlusBox b, int _) => b;
+            public static implicit operator PlusBox(Func<int> f) => new PlusBox(f);
+        }
+        private static Func<int> HelperCompoundPlus(Func<int> f)
+        {
+            var b = new PlusBox(f);
+            b += 0;
+            return (b + 0).F;
+        }
+        private static PlusBox ImplicitPlusBox(Func<int> f)
+        {
+            PlusBox b = f;
+            return b;
+        }
+        """;
+
+    private const string StructHelpers = """
+        private static int Zero() => 0;
+        public struct MutStruct
+        {
+            public Func<int> F;
+            public void Set(Func<int> f) { F = f; }
+        }
+        private static Func<int> MutStructHelper(Func<int> f)
+        {
+            var s = new MutStruct { F = Zero };
+            s.Set(f);
+            return s.F;
+        }
+        private static Func<int> ClonedList(Func<int> f)
+        {
+            var l = new Neo.SmartContract.Framework.List<Func<int>> { f };
+            return l.Clone()[0];
+        }
+        public struct StructCtorBox
+        {
+            public Func<int> F;
+            public StructCtorBox(Func<int> f) { F = f; }
+        }
+        public struct OuterStruct { public MutStruct Inner; }
+        private static Func<int> NestedStructField(Func<int> f)
+        {
+            var os = new OuterStruct();
+            os.Inner.F = f;
+            return os.Inner.F;
+        }
+        private static Func<int> StructArrayElemField(Func<int> f)
+        {
+            var arr = new MutStruct[1];
+            arr[0].F = f;
+            return arr[0].F;
+        }
+        """;
+
+    private const string ClosureAndPatternHelpers = """
+        private static int Zero() => 0;
+        private static Func<int>? Saved;
+        public class Box { public Func<int> F; public Box(Func<int> f) { F = f; } }
+        public class PropBox { public Func<int>? P { get; set; } public PropBox() { } public PropBox(Func<int> f) { P = f; } }
+        private static Func<int>? SavedProp { get; set; }
+        private static T Ap<T>(Func<T> f) => f();
+        private static Func<int> ClosureReturn(Func<int> f)
+        {
+            Func<Func<int>> get = () => f;
+            return get();
+        }
+        private static Func<int> StepRecLocal(Func<int> f)
+        {
+            Func<int> a = Zero, b = Zero;
+            Action step = null!;
+            step = () => { b = a; a = f; step(); };
+            step();
+            return b;
+        }
+        private static Func<int> PatternIsBrace(Func<int> f) { if (f is { } g) return g; return Zero; }
+        private static Func<int> PatternSwitchExpr(Func<int> f) => f switch { { } g => g, _ => Zero };
+        private static Func<int> PatternSwitchStmt(Func<int> f) { switch (f) { case { } g: return g; default: return Zero; } }
+        private static Func<int> PatternAndNotNull(Func<int> f) { if (f is not null and ({ } g)) return g; return Zero; }
+        private static Func<int> PatternList(Func<int> f) { var a = new[] { f }; if (a is [{ } g, ..]) return g; return Zero; }
+        private static Func<int> PatternAliasOrigin(Func<int> f) { var b = new Box(Zero); if (b is { } alias) alias.F = f; return b.F; }
+        private static Func<int> CoalesceStaticField(Func<int> f) { Saved = null; Saved ??= f; return Zero; }
+        private static Func<int> CoalesceStaticProp(Func<int> f) { SavedProp = null; SavedProp ??= f; return Zero; }
+        private static Func<int> CoalesceInstanceField(Func<int> f) { var b = new Box(null!); b.F ??= f; return b.F; }
+        private static Func<int> CoalesceInstanceProp(Func<int> f) { var b = new PropBox(); b.P ??= f; return b.P!; }
+        private static Func<int> CoalesceArrayElem(Func<int> f) { var a = new Func<int>?[1]; a[0] ??= f; return a[0]!; }
+        private static Func<int> CoalesceNested(Func<int> f) { var b = new Box(null!); var a = new Func<int>?[1]; a[0] ??= (b.F ??= f); return a[0]!; }
+        """;
+
+    private const string IndirectAndRefEscapeHelpers = """
+        private static Func<int>? Saved;
+        private static Func<Func<int>, int>? UnknownField;
+        private static int Zero() => 0;
+        private static Func<int> Pass(Func<int> f) => f;
+        private static void Out(Func<int> f, out Func<int> r) { r = f; }
+        private static int IndirectEscapingHelper(Func<int> f)
+        {
+            Func<Func<int>, int> sink = g => { Saved = g; return 0; };
+            return sink(f);
+        }
+        private static int Eval(Func<int> f) => f();
+        private static void Use(int x) { }
+        private static (Func<Func<int>, int>, int) MakeUnknownPair() => (UnknownField!, 0);
+        private static void InitOut(out Func<Func<int>, int> target) { target = f => { Saved = f; return 0; }; }
+        private static int UnknownParam(Func<Func<int>, int> relay, Func<int> f) => relay(f);
+        private static int ChainExternalRef(Func<int> f, bool flag)
+        {
+            ref Func<int>? r1 = ref Saved;
+            ref Func<int>? r2 = ref r1;
+            if (flag) Use(1); else Use(2);
+            r2 = f;
+            return 0;
+        }
+        public class ChainCtorRef
+        {
+            public Func<int> F = Zero;
+            public ChainCtorRef(Func<int> f, bool flag)
+            {
+                ref Func<int> r1 = ref F;
+                ref Func<int> r2 = ref r1;
+                if (flag) Use(1); else Use(2);
+                r2 = f;
+            }
+        }
+        """;
+
+    private static string BuildForwardedCaptureSource(string helpers, string factory) =>
+        ForwardedCaptureSourceCache.GetOrAdd((helpers, factory), static key =>
+        {
+            string selectedHelpers = SelectRequiredHelperDeclarations(key.Helpers, key.Factory);
+            return BuildForwardedCaptureSourceCore(selectedHelpers, key.Factory);
+        });
+
+    private static string BuildForwardedCaptureSourceCore(string helpers, string factory) => $$"""
+        using Neo.SmartContract.Framework;
+        using System;
+
+        public class Contract : SmartContract
+        {
+        {{helpers}}
+            private static Func<int> Make(int n) => {{factory}};
+
+            public static int Run(int n)
+            {
+                var a = Make(n);
+                var b = Make(n + 1);
+                return a() * 10 + b();
+            }
+        }
+        """;
+
+    private static string BuildIndirectAndRefEscapeSource(string snippet)
+    {
+        string helpers = SelectRequiredHelperDeclarations(IndirectAndRefEscapeHelpers, snippet, "Saved");
+        return $$"""
+            using Neo.SmartContract.Framework;
+            using System;
+
+            public class Contract : SmartContract
+            {
+            {{helpers}}
+
+                public static int Run(int n, bool flag)
+                {
+                    Func<Func<int>, int> d = f => { Saved = f; return 0; };
+                    {{snippet}}
+                }
+            }
+            """;
+    }
+
+    private static string SelectRequiredHelperDeclarations(string helpers, params string[] roots)
+    {
+        var wrapper = (ClassDeclarationSyntax)((CompilationUnitSyntax)CSharpSyntaxTree
+            .ParseText($"internal class Helpers\n{{\n{helpers}\n}}")
+            .GetRoot()).Members.Single();
+        var members = wrapper.Members.ToArray();
+        var declarationsByName = members
+            .GroupBy(GetHelperName)
+            .ToDictionary(group => group.Key, group => group.ToArray());
+        var required = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string root in roots)
+        {
+            foreach (var token in CSharpSyntaxTree.ParseText(root).GetRoot().DescendantTokens())
+            {
+                if (token.RawKind == (int)SyntaxKind.IdentifierToken &&
+                    declarationsByName.ContainsKey(token.ValueText))
+                {
+                    required.Add(token.ValueText);
+                }
+            }
+        }
+
+        var pending = new Queue<string>(required);
+        while (pending.TryDequeue(out string? name))
+        {
+            foreach (var member in declarationsByName[name])
+            {
+                foreach (var token in member.DescendantTokens())
+                {
+                    if (token.RawKind == (int)SyntaxKind.IdentifierToken &&
+                        declarationsByName.ContainsKey(token.ValueText) &&
+                        required.Add(token.ValueText))
+                    {
+                        pending.Enqueue(token.ValueText);
+                    }
+                }
+            }
+        }
+
+        return string.Join(Environment.NewLine,
+            members.Where(member => required.Contains(GetHelperName(member)))
+                .Select(member => member.WithoutTrivia().ToFullString()));
+    }
+
+    private static string GetHelperName(MemberDeclarationSyntax member) => member switch
+    {
+        MethodDeclarationSyntax method => method.Identifier.ValueText,
+        PropertyDeclarationSyntax property => property.Identifier.ValueText,
+        FieldDeclarationSyntax field => field.Declaration.Variables.Single().Identifier.ValueText,
+        BaseTypeDeclarationSyntax type => type.Identifier.ValueText,
+        _ => throw new InvalidOperationException($"Unsupported helper declaration: {member.Kind()}")
+    };
+
+    private static void AssertCrossActivationCaptureRejected(
+        string source,
+        string label,
+        CompilationOptions.OptimizationType optimization = CompilationOptions.OptimizationType.All,
+        bool assertDiagnosticIsInMake = false)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = optimization;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsFalse(context.Success, $"{optimization}: {label}");
+        var diagnostic = context.Diagnostics.FirstOrDefault(d => d.Id == DiagnosticId.CrossActivationCapture);
+        Assert.IsNotNull(diagnostic,
+            $"{optimization} ({label}): {string.Join(Environment.NewLine, context.Diagnostics)}");
+        if (assertDiagnosticIsInMake)
+        {
+            string[] lines = source.Split('\n');
+            int makeLine = Array.FindIndex(lines, line => line.Contains("private static Func<int> Make", StringComparison.Ordinal));
+            Assert.AreEqual(makeLine + 1,
+                diagnostic.Location.GetLineSpan().StartLinePosition.Line + 1,
+                $"{optimization} ({label}): unexpected diagnostic location");
+        }
+    }
+
+    private static void AssertForwardedCaptureRejected(string helpers, string factory,
+        CompilationOptions.OptimizationType optimization = CompilationOptions.OptimizationType.All) =>
+        AssertCrossActivationCaptureRejected(BuildForwardedCaptureSource(helpers, factory), factory, optimization, true);
+
     [TestMethod]
     [DataRow("Pass(() => n)")]
     [DataRow("Block(() => n)")]
@@ -35,6 +484,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("Caught(() => n)")]
     [DataRow("Finally(() => n)")]
     [DataRow("CoalesceAssign(() => n)")]
+    public void ForwardedCaptureSimpleFlowCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(SimpleForwardingHelpers, factory);
+
+    [TestMethod]
     [DataRow("OutStores(() => n)")]
     [DataRow("RefKeeps(() => n)")]
     [DataRow("RefStores(() => n)")]
@@ -43,6 +496,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("RefAliasMaybeWrite(() => n, true)")]
     [DataRow("RefAliasReturned(() => n)")]
     [DataRow("RefAliasChain(() => n)")]
+    public void ForwardedCaptureThroughRefFlowCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(RefForwardingHelpers, factory);
+
+    [TestMethod]
     [DataRow("Pair(() => n).Item1")]
     [DataRow("Wrap(() => n)[0]")]
     [DataRow("First(() => n)")]
@@ -55,6 +512,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("AbstractRelay(() => n)")]
     [DataRow("OutRelay(() => n)")]
     [DataRow("OutRefAliasRelay(() => n)")]
+    public void ForwardedCaptureThroughContainersAndRelaysCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(ContainerForwardingHelpers, factory);
+
+    [TestMethod]
     [DataRow("Declared(() => n)")]
     [DataRow("Deferred(() => n)")]
     [DataRow("Kept(() => n, false)")]
@@ -71,6 +532,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("(Func<int>)(() => n)")]
     [DataRow("First(() => n, n == 0)")]
     [DataRow("Fallback(() => n)")]
+    public void ForwardedCaptureThroughControlFlowCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(ControlFlowHelpers, factory);
+
+    [TestMethod]
     [DataRow("WrapList(() => n)[0]")]
     [DataRow("AfterLocalInvoke(StashList(() => n))")]
     [DataRow("IndirectRelay(() => n)")]
@@ -87,6 +552,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("TupleReturnDeconstruct(() => n)")]
     [DataRow("EscapingDeconstruct(() => n)")]
     [DataRow("BranchStash(() => n)")]
+    public void ForwardedCaptureThroughCollectionsAndClosuresCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(CollectionAndClosureHelpers, factory);
+
+    [TestMethod]
     [DataRow("GrandVirtualRelay(() => n)")]
     [DataRow("Pass(() => n) is var leaked ? leaked : Zero")]
     [DataRow("Deconstructed(() => n, 0)")]
@@ -94,6 +563,10 @@ public class UnitTest_ForwardedCapture
     [DataRow("Reassigned(() => n, 0)")]
     [DataRow("ReassignedAlias(() => n)")]
     [DataRow("ReassignedPairArg(() => n)")]
+    public void ForwardedCaptureThroughRelaysAndReassignmentsCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(ForwardingVariantHelpers, factory);
+
+    [TestMethod]
     [DataRow("new RecBox(() => n).F")]
     [DataRow("new DerivedRec(() => n).F")]
     [DataRow("new SafeDerivedBox(() => n).F")]
@@ -102,11 +575,19 @@ public class UnitTest_ForwardedCapture
     [DataRow("NestedList(() => n)")]
     [DataRow("HelperCompoundPlus(() => n)")]
     [DataRow("ImplicitPlusBox(() => n).F")]
+    public void ForwardedCaptureThroughRecordsAndContainersCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(RecordAndOperatorHelpers, factory);
+
+    [TestMethod]
     [DataRow("MutStructHelper(() => n)")]
     [DataRow("ClonedList(() => n)")]
     [DataRow("new StructCtorBox(() => n).F")]
     [DataRow("NestedStructField(() => n)")]
     [DataRow("StructArrayElemField(() => n)")]
+    public void ForwardedCaptureThroughStructsCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(StructHelpers, factory);
+
+    [TestMethod]
     [DataRow("ClosureReturn(() => n)")]
     [DataRow("Ap<Func<int>>(() => () => n)")]
     [DataRow("StepRecLocal(() => n)")]
@@ -122,265 +603,24 @@ public class UnitTest_ForwardedCapture
     [DataRow("CoalesceInstanceProp(() => n)")]
     [DataRow("CoalesceArrayElem(() => n)")]
     [DataRow("CoalesceNested(() => n)")]
-    public void ForwardedCaptureCannotEscape(string factory)
+    public void ForwardedCaptureThroughClosuresAndPatternsCannotEscape(string factory) =>
+        AssertForwardedCaptureRejected(ClosureAndPatternHelpers, factory);
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    public void ForwardedCaptureValidationAlsoCoversNonDefaultOptimizationLevels(
+        CompilationOptions.OptimizationType optimization)
     {
-        string source = $$"""
-            using Neo.SmartContract.Framework;
-            using System;
-
-            public class Contract : SmartContract
-            {
-                private static int Zero() => 0;
-                private static Func<int> Pass(Func<int> f) => f;
-                private static Func<int> Block(Func<int> f) { return f; }
-                private static Func<int> Relay(Func<int> f) => Pass(f);
-                private static Func<int> Alias(Func<int> f) { var copy = f; return Pass(copy); }
-                private static Func<int> Reassigned(Func<int> f) { var copy = Zero; copy = f; return copy; }
-                private static Func<int> MaybeOverwrite(Func<int> f, bool flag) { var copy = f; if (flag) copy = Zero; return copy; }
-                private static Func<int> MaybeSkip(Func<int> f, int count) { var copy = f; for (int i = 0; i < count; i++) copy = Zero; return copy; }
-                private static bool Always(Func<int> f) => true;
-                private static Func<int> ShortCircuits(Func<int> f, bool flag) { var copy = f; bool unused = flag && Always(copy = Zero); return copy; }
-                private static Func<int> ShortCircuitsOr(Func<int> f, bool flag) { var copy = Zero; bool unused = flag || Always(copy = f); return copy; }
-                private static Func<int> ReassignedParameter(Func<int> f, bool flag) { if (flag) f = Zero; return f; }
-                private static void Use(Func<int> f) { }
-                private static Func<int> Caught(Func<int> f) { var copy = f; try { Use(copy); } catch { return copy; } return Zero; }
-                private static Func<int> Finally(Func<int> f) { Func<int> copy = Zero; try { Use(copy); } finally { copy = f; } return copy; }
-                private static Func<int> CoalesceAssign(Func<int> f) { Func<int> copy = null; copy ??= f; return copy; }
-                private static void Store(out Func<int> g, Func<int> value) { g = value; }
-                private static void StoreRef(ref Func<int> g, Func<int> value) { g = value; }
-                private static void Keep(ref Func<int> g) { }
-                private static Func<int> OutStores(Func<int> f) { Store(out var copy, f); return copy; }
-                private static Func<int> RefKeeps(Func<int> f) { var copy = f; Keep(ref copy); return copy; }
-                private static Func<int> RefStores(Func<int> f) { var copy = Zero; StoreRef(ref copy, f); return copy; }
-                private static Func<int> Deconstructed(Func<int> f) { Func<int> copy, other; (copy, other) = (f, (Func<int>)Zero); return copy; }
-                private static Func<int> RefAlias(Func<int> f) { Func<int> copy = Zero; ref Func<int> alias = ref copy; alias = f; return copy; }
-                private static Func<int> RefAliasMaybeWrite(Func<int> f, bool flag) { Func<int> copy = Zero; ref Func<int> alias = ref copy; if (flag) alias = f; return copy; }
-                private static Func<int> RefAliasReturned(Func<int> f) { ref Func<int> alias = ref f; return alias; }
-                private static Func<int> RefAliasChain(Func<int> f) { Func<int> copy = Zero; ref Func<int> first = ref copy; ref Func<int> second = ref first; second = f; return copy; }
-                private static (Func<int>, int) Pair(Func<int> f) => (f, 0);
-                private static Func<int>[] Wrap(Func<int> f) => new[] { f };
-                private static Func<int> First(params Func<int>[] fs) => fs[0];
-                private static Func<int>? Saved;
-                private static Func<int> Stash(Func<int> f) { Saved = f; return Saved; }
-                private static Func<int> StashAndZero(Func<int> f) { Saved = f; return Zero; }
-                private static Func<int> AfterLocalInvoke(int _) => Zero;
-                private static void Out(Func<int> f, out Func<int> r) { r = f; }
-                private static void OutRefAlias(Func<int> f, out Func<int> r) { r = Zero; ref Func<int> alias = ref r; alias = f; }
-                private static Func<int> OutRelay(Func<int> f) { Out(f, out var r); return r; }
-                private static Func<int> OutRefAliasRelay(Func<int> f) { OutRefAlias(f, out var r); return r; }
-                public class Box { public Func<int> F; public Box(Func<int> f) { F = f; } }
-                public class PropBox { public Func<int>? P { get; set; } public PropBox() { } public PropBox(Func<int> f) { P = f; } }
-                private static PropBox MakePropBox(Func<int> f) => new PropBox { P = f };
-                public class RelayBase { public virtual Func<int> Pass(Func<int> f) => Zero; }
-                public class RelayOverride : RelayBase { public override Func<int> Pass(Func<int> f) => f; }
-                private static Func<int> VirtualRelay(Func<int> f) { RelayBase r = new RelayOverride(); return r.Pass(f); }
-                public abstract class AbstractRelayBase { public abstract Func<int> Pass(Func<int> f); }
-                public class AbstractRelayImpl : AbstractRelayBase { public override Func<int> Pass(Func<int> f) => f; }
-                private static Func<int> AbstractRelay(Func<int> f) { AbstractRelayBase r = new AbstractRelayImpl(); return r.Pass(f); }
-                private static Func<int> Declared(Func<int> f) { (var copy, var other) = (f, (Func<int>)Zero); return copy; }
-                private static Func<int> Deferred(Func<int> f) { var copy = f; Action overwrite = () => copy = Zero; return copy; }
-                private static Func<int> Kept(Func<int> f, bool flag) { var copy = f; copy = flag ? Zero : copy; return copy; }
-                private static Func<int> Inline(Func<int> f, bool flag) { var copy = f; Func<int> unused = flag ? (copy = Zero) : copy; return copy; }
-                private static Func<int> Section(Func<int> f, int n) { var copy = f; switch (n) { case 0: return Zero; default: return copy; } }
-                private static Func<int> Coalesce(Func<int> f) => f ?? Zero;
-                private static Func<int> Parenthesized(Func<int> f) => (f);
-                private static Func<int> Converted(Func<int> f) { object boxed = f; return (Func<int>)boxed; }
-                private static Func<int> Select(Func<int> first, Func<int> second) => second;
-                private static Func<int> Maybe(Func<int> f, bool flag) => flag ? Zero : f;
-                private static Func<int> First(Func<int> f, bool flag) => flag ? f : Zero;
-                private static Func<int> Factory() => Zero;
-                private static Func<int> Fallback(Func<int> f) => Factory() ?? f;
-                private static T Identity<T>(T f) => f;
-                private static Neo.SmartContract.Framework.List<Func<int>>? SavedList;
-                private static Neo.SmartContract.Framework.List<Func<int>> WrapList(Func<int> f)
-                {
-                    var list = new Neo.SmartContract.Framework.List<Func<int>>();
-                    list.Add(f);
-                    return list;
-                }
-                private static int StashList(Func<int> f)
-                {
-                    SavedList ??= new Neo.SmartContract.Framework.List<Func<int>>();
-                    SavedList.Add(f);
-                    return 0;
-                }
-                private static Func<int> IndirectRelay(Func<int> f)
-                {
-                    Func<Func<int>, Func<int>> pass = x => x;
-                    return pass(f);
-                }
-                private static Func<int> InlineLambdaRelay(Func<int> f) => ((Func<Func<int>, Func<int>>)(x => x))(f);
-                private static Func<int> DirectDelegateRelay(Func<int> f)
-                {
-                    Func<Func<int>, Func<int>> relay = Pass;
-                    return relay(f);
-                }
-                private static Func<int> LocalFunctionRelay(Func<int> f)
-                {
-                    static Func<int> PassLocal(Func<int> g) => g;
-                    return PassLocal(f);
-                }
-                private static Func<int>[] WrapCollectionExpr(Func<int> f) => [f];
-                private static Func<int> RefStaticField(Func<int> f) { ref Func<int>? alias = ref Saved; alias = f; return Zero; }
-                public class RefBox { public Func<int> F = Zero; public RefBox(Func<int> f) { ref Func<int> alias = ref F; alias = f; } }
-                private static Func<int> RefArraySlot(Func<int> f) { var arr = new Func<int>[1]; ref var slot = ref arr[0]; slot = f; return arr[0]; }
-                private static Func<int> ConditionalRef(Func<int> f, bool _) { Func<int> a = Zero, b = Zero; ref Func<int> slot = ref a; slot = ref b; slot = f; return b; }
-                private static Func<int> LocalClosureRelay(Func<int> f) { Func<int> esc = Zero; Action copy = () => { esc = f; }; copy(); return esc; }
-                private static Func<int> TupleReturnDeconstruct(Func<int> f) { (var a, var b) = Pair(f); return a; }
-                private static Func<int> EscapingDeconstruct(Func<int> f) { (Saved, var _) = (f, 0); return Zero; }
-                private static Func<int> BranchStash(Func<int> f) => (Saved = f) ?? Zero;
-                public class RelayGrandChild : RelayOverride { public override Func<int> Pass(Func<int> f) => f; }
-                private static Func<int> GrandVirtualRelay(Func<int> f) { RelayBase r = new RelayGrandChild(); return r.Pass(f); }
-                private static Func<int> Deconstructed(Func<int> f, int x)
-                {
-                    Func<Func<int>, Func<int>>? relay = null;
-                    (relay, x) = ((Func<Func<int>, Func<int>>)Pass, 0);
-                    return relay(f);
-                }
-                private static Func<int> Coalesced(Func<int> f)
-                {
-                    Func<Func<int>, Func<int>>? relay = null;
-                    relay ??= Pass;
-                    return relay(f);
-                }
-                private static Func<int> Reassigned(Func<int> f, int _) => First(f, f = Zero);
-                private static Func<int> ReassignedAlias(Func<int> f)
-                {
-                    var copy = f;
-                    return First(copy, copy = Zero);
-                }
-                private static Func<int> TakeFirst(Func<int> a, Func<int> b) => a;
-                private static Func<int> ReassignedPairArg(Func<int> f) => TakeFirst(f, f = Zero);
-                public record RecBox(Func<int> F);
-                public record DerivedRec(Func<int> F) : RecBox(F);
-                public class SafeDerivedBox : Box { public SafeDerivedBox(Func<int> f) : base(f) { } }
-                public class CtorListBox
-                {
-                    public Neo.SmartContract.Framework.List<Func<int>> L;
-                    public CtorListBox(Func<int> f)
-                    {
-                        var l = new Neo.SmartContract.Framework.List<Func<int>>();
-                        L = l;
-                        l.Add(f);
-                    }
-                }
-                public class PreTaintedCtorListBox
-                {
-                    public Neo.SmartContract.Framework.List<Func<int>> L;
-                    public PreTaintedCtorListBox(Func<int> f)
-                    {
-                        var l = new Neo.SmartContract.Framework.List<Func<int>>();
-                        l.Add(f);
-                        L = l;
-                    }
-                }
-                private static Func<int> NestedList(Func<int> f)
-                {
-                    var inner = new Neo.SmartContract.Framework.List<Func<int>>();
-                    var outer = new Neo.SmartContract.Framework.List<Neo.SmartContract.Framework.List<Func<int>>>();
-                    outer.Add(inner);
-                    inner.Add(f);
-                    return outer[0][0];
-                }
-                public class PlusBox
-                {
-                    public Func<int> F;
-                    public PlusBox(Func<int> f) { F = f; }
-                    public static PlusBox operator +(PlusBox b, int _) => b;
-                    public static implicit operator PlusBox(Func<int> f) => new PlusBox(f);
-                }
-                private static Func<int> HelperCompoundPlus(Func<int> f)
-                {
-                    var b = new PlusBox(f);
-                    b += 0;
-                    return (b + 0).F;
-                }
-                private static PlusBox ImplicitPlusBox(Func<int> f)
-                {
-                    PlusBox b = f;
-                    return b;
-                }
-                public struct MutStruct
-                {
-                    public Func<int> F;
-                    public void Set(Func<int> f) { F = f; }
-                }
-                private static Func<int> MutStructHelper(Func<int> f)
-                {
-                    var s = new MutStruct { F = Zero };
-                    s.Set(f);
-                    return s.F;
-                }
-                private static Func<int> ClonedList(Func<int> f)
-                {
-                    var l = new Neo.SmartContract.Framework.List<Func<int>> { f };
-                    return l.Clone()[0];
-                }
-                public struct StructCtorBox
-                {
-                    public Func<int> F;
-                    public StructCtorBox(Func<int> f) { F = f; }
-                }
-                public struct OuterStruct { public MutStruct Inner; }
-                private static Func<int> NestedStructField(Func<int> f)
-                {
-                    var os = new OuterStruct();
-                    os.Inner.F = f;
-                    return os.Inner.F;
-                }
-                private static Func<int> StructArrayElemField(Func<int> f)
-                {
-                    var arr = new MutStruct[1];
-                    arr[0].F = f;
-                    return arr[0].F;
-                }
-                private static Func<int>? SavedProp { get; set; }
-                private static T Ap<T>(Func<T> f) => f();
-                private static Func<int> ClosureReturn(Func<int> f)
-                {
-                    Func<Func<int>> get = () => f;
-                    return get();
-                }
-                private static Func<int> StepRecLocal(Func<int> f)
-                {
-                    Func<int> a = Zero, b = Zero;
-                    Action step = null!;
-                    step = () => { b = a; a = f; step(); };
-                    step();
-                    return b;
-                }
-                private static Func<int> PatternIsBrace(Func<int> f) { if (f is { } g) return g; return Zero; }
-                private static Func<int> PatternSwitchExpr(Func<int> f) => f switch { { } g => g, _ => Zero };
-                private static Func<int> PatternSwitchStmt(Func<int> f) { switch (f) { case { } g: return g; default: return Zero; } }
-                private static Func<int> PatternAndNotNull(Func<int> f) { if (f is not null and ({ } g)) return g; return Zero; }
-                private static Func<int> PatternList(Func<int> f) { var a = new[] { f }; if (a is [{ } g, ..]) return g; return Zero; }
-                private static Func<int> PatternAliasOrigin(Func<int> f) { var b = new Box(Zero); if (b is { } alias) alias.F = f; return b.F; }
-                private static Func<int> CoalesceStaticField(Func<int> f) { Saved = null; Saved ??= f; return Zero; }
-                private static Func<int> CoalesceStaticProp(Func<int> f) { SavedProp = null; SavedProp ??= f; return Zero; }
-                private static Func<int> CoalesceInstanceField(Func<int> f) { var b = new Box(null!); b.F ??= f; return b.F; }
-                private static Func<int> CoalesceInstanceProp(Func<int> f) { var b = new PropBox(); b.P ??= f; return b.P!; }
-                private static Func<int> CoalesceArrayElem(Func<int> f) { var a = new Func<int>?[1]; a[0] ??= f; return a[0]!; }
-                private static Func<int> CoalesceNested(Func<int> f) { var b = new Box(null!); var a = new Func<int>?[1]; a[0] ??= (b.F ??= f); return a[0]!; }
-                private static Func<int> Make(int n) => {{factory}};
-
-                public static int Run(int n)
-                {
-                    var a = Make(n);
-                    var b = Make(n + 1);
-                    return a() * 10 + b();
-                }
-            }
-            """;
-        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
-            CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
-        {
-            var options = TestHelper.CreateDefaultOptions();
-            options.Optimize = optimization;
-            var context = TestHelper.CompileSingleContract(source, options);
-            Assert.IsFalse(context.Success, $"{optimization}: {factory}");
-            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
-                string.Join(Environment.NewLine, context.Diagnostics));
-        }
+        AssertForwardedCaptureRejected(SimpleForwardingHelpers, "ShortCircuits(() => n, false)", optimization);
+        AssertForwardedCaptureRejected(RefForwardingHelpers, "RefAliasMaybeWrite(() => n, true)", optimization);
+        AssertForwardedCaptureRejected(ContainerForwardingHelpers, "VirtualRelay(() => n)", optimization);
+        AssertForwardedCaptureRejected(ControlFlowHelpers, "Inline(() => n, false)", optimization);
+        AssertForwardedCaptureRejected(CollectionAndClosureHelpers, "new RefBox(() => n).F", optimization);
+        AssertForwardedCaptureRejected(ForwardingVariantHelpers, "Coalesced(() => n)", optimization);
+        AssertForwardedCaptureRejected(RecordAndOperatorHelpers, "ImplicitPlusBox(() => n).F", optimization);
+        AssertForwardedCaptureRejected(StructHelpers, "MutStructHelper(() => n)", optimization);
+        AssertForwardedCaptureRejected(ClosureAndPatternHelpers, "CoalesceNested(() => n)", optimization);
     }
 
     [TestMethod]
@@ -596,81 +836,25 @@ public class UnitTest_ForwardedCapture
             """;
         var safeCtx = TestHelper.CompileSingleContract(safeSource);
         Assert.IsTrue(safeCtx.Success, string.Join(Environment.NewLine, safeCtx.Diagnostics));
+    }
 
-        string[] escapingSnippets =
-        [
-            "Func<Func<int>, int> safeOut = Eval; InitOut(out safeOut); return safeOut(() => n);",
-            "Func<Func<int>, int> safeRef = Eval; ref var rd = ref safeRef; rd = d; return safeRef(() => n);",
-            "return UnknownParam(d, () => n);",
-            "return ChainExternalRef(() => n, flag);",
-            "return new ChainCtorRef(() => n, flag).F();",
-            "Out(() => n, out var directOut); Saved = directOut; return 0;",
-            "Func<Func<int>, Func<int>> relay = Pass; Saved = relay(() => n); return 0;",
-            "static Func<int> PassLocal(Func<int> g) => g; Saved = PassLocal(() => n); return 0;",
-            "Func<Func<int>, int> badInit = flag ? Eval : UnknownField!; return badInit(() => n);",
-            "Func<Func<int>, int> badReassign = Eval; badReassign = UnknownField!; return badReassign(() => n);",
-            "Func<Func<int>, int>? badCoal = Eval; badCoal ??= UnknownField!; return badCoal(() => n);",
-            "Func<Func<int>, int> badDec = Eval; int k; (badDec, k) = MakeUnknownPair(); return badDec(() => n);",
-            "return IndirectEscapingHelper(() => n);",
-        ];
-
-        foreach (string snippet in escapingSnippets)
-        {
-            string badSource = $$"""
-                using Neo.SmartContract.Framework;
-                using System;
-
-                public class Contract : SmartContract
-                {
-                    private static Func<int>? Saved;
-                    private static Func<Func<int>, int>? UnknownField;
-                    private static int Zero() => 0;
-                    private static Func<int> Pass(Func<int> f) => f;
-                    private static void Out(Func<int> f, out Func<int> r) { r = f; }
-                    private static int IndirectEscapingHelper(Func<int> f)
-                    {
-                        Func<Func<int>, int> sink = g => { Saved = g; return 0; };
-                        return sink(f);
-                    }
-
-                    public static int Run(int n, bool flag)
-                    {
-                        Func<Func<int>, int> d = f => { Saved = f; return 0; };
-                        {{snippet}}
-                    }
-
-                    private static int Eval(Func<int> f) => f();
-                    private static void Use(int x) { }
-                    private static (Func<Func<int>, int>, int) MakeUnknownPair() => (UnknownField!, 0);
-                    private static void InitOut(out Func<Func<int>, int> target) { target = f => { Saved = f; return 0; }; }
-                    private static int UnknownParam(Func<Func<int>, int> relay, Func<int> f) => relay(f);
-                    private static int ChainExternalRef(Func<int> f, bool flag)
-                    {
-                        ref Func<int>? r1 = ref Saved;
-                        ref Func<int>? r2 = ref r1;
-                        if (flag) Use(1); else Use(2);
-                        r2 = f;
-                        return 0;
-                    }
-                    public class ChainCtorRef
-                    {
-                        public Func<int> F = Zero;
-                        public ChainCtorRef(Func<int> f, bool flag)
-                        {
-                            ref Func<int> r1 = ref F;
-                            ref Func<int> r2 = ref r1;
-                            if (flag) Use(1); else Use(2);
-                            r2 = f;
-                        }
-                    }
-                }
-                """;
-            var badCtx = TestHelper.CompileSingleContract(badSource);
-            Assert.IsFalse(badCtx.Success, snippet);
-            Assert.IsTrue(
-                badCtx.Diagnostics.Any(diag => diag.Id == DiagnosticId.CrossActivationCapture),
-                $"{snippet}: {string.Join(Environment.NewLine, badCtx.Diagnostics)}");
-        }
+    [TestMethod]
+    [DataRow("Func<Func<int>, int> safeOut = Eval; InitOut(out safeOut); return safeOut(() => n);")]
+    [DataRow("Func<Func<int>, int> safeRef = Eval; ref var rd = ref safeRef; rd = d; return safeRef(() => n);")]
+    [DataRow("return UnknownParam(d, () => n);")]
+    [DataRow("return ChainExternalRef(() => n, flag);")]
+    [DataRow("return new ChainCtorRef(() => n, flag).F();")]
+    [DataRow("Out(() => n, out var directOut); Saved = directOut; return 0;")]
+    [DataRow("Func<Func<int>, Func<int>> relay = Pass; Saved = relay(() => n); return 0;")]
+    [DataRow("static Func<int> PassLocal(Func<int> g) => g; Saved = PassLocal(() => n); return 0;")]
+    [DataRow("Func<Func<int>, int> badInit = flag ? Eval : UnknownField!; return badInit(() => n);")]
+    [DataRow("Func<Func<int>, int> badReassign = Eval; badReassign = UnknownField!; return badReassign(() => n);")]
+    [DataRow("Func<Func<int>, int>? badCoal = Eval; badCoal ??= UnknownField!; return badCoal(() => n);")]
+    [DataRow("Func<Func<int>, int> badDec = Eval; int k; (badDec, k) = MakeUnknownPair(); return badDec(() => n);")]
+    [DataRow("return IndirectEscapingHelper(() => n);")]
+    public void ForwardedCaptureIndirectAndRefEscapesRejected(string snippet)
+    {
+        AssertCrossActivationCaptureRejected(BuildIndirectAndRefEscapeSource(snippet), snippet);
     }
 
     [TestMethod]
@@ -1044,16 +1228,7 @@ public class UnitTest_ForwardedCapture
             }
             """;
 
-        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
-            CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
-        {
-            var options = TestHelper.CreateDefaultOptions();
-            options.Optimize = optimization;
-            var context = TestHelper.CompileSingleContract(source, options);
-            Assert.IsFalse(context.Success, $"{optimization}: {callExpr}");
-            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
-                $"{optimization} ({callExpr}): {string.Join(Environment.NewLine, context.Diagnostics)}");
-        }
+        AssertCrossActivationCaptureRejected(source, callExpr);
     }
 
     [TestMethod]
@@ -1248,16 +1423,7 @@ public class UnitTest_ForwardedCapture
     public void ValueAssignmentsAndPrimaryConstructorsCannotEscape(string body)
     {
         string source = "using Neo.SmartContract.Framework; using System; " + body;
-        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
-            CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
-        {
-            var options = TestHelper.CreateDefaultOptions();
-            options.Optimize = optimization;
-            var context = TestHelper.CompileSingleContract(source, options);
-            Assert.IsFalse(context.Success, $"{optimization}: {body}");
-            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
-                $"{optimization} ({body}): {string.Join(Environment.NewLine, context.Diagnostics)}");
-        }
+        AssertCrossActivationCaptureRejected(source, body);
     }
 
     [TestMethod]
@@ -1416,16 +1582,7 @@ public class UnitTest_ForwardedCapture
     public void AuditEscapeBypassesRejected(string body)
     {
         string source = "using Neo.SmartContract.Framework; using System; " + body;
-        foreach (var optimization in new[] { CompilationOptions.OptimizationType.None,
-            CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
-        {
-            var options = TestHelper.CreateDefaultOptions();
-            options.Optimize = optimization;
-            var context = TestHelper.CompileSingleContract(source, options);
-            Assert.IsFalse(context.Success, $"{optimization}: {body}");
-            Assert.IsTrue(context.Diagnostics.Any(d => d.Id == DiagnosticId.CrossActivationCapture),
-                $"{optimization} ({body}): {string.Join(Environment.NewLine, context.Diagnostics)}");
-        }
+        AssertCrossActivationCaptureRejected(source, body);
     }
 
     [TestMethod]
