@@ -114,7 +114,9 @@ public class UnitTest_CompilationEngineReuseCache
     }
 
     [TestMethod]
-    public void ImportedPropsCompileGlobAdditionInvalidatesCache()
+    [DataRow("*.cs", true)]
+    [DataRow("**/*.cs", false)]
+    public void ImportedPropsCompileGlobAdditionInvalidatesCache(string pattern, bool freshAfterNestedAddition)
     {
         using var fixture = new ProjectFixture("""
 <Project Sdk="Microsoft.NET.Sdk">
@@ -125,17 +127,23 @@ public class UnitTest_CompilationEngineReuseCache
 </Project>
 """);
         string propsDir = Directory.CreateDirectory(Path.Combine(fixture.ProjectDirectory, "build")).FullName;
-        string sharedDir = Directory.CreateDirectory(Path.Combine(fixture.ProjectDirectory, "Shared")).FullName;
+        var sharedDir = fixture.RootDirectory.CreateSubdirectory("Shared");
+        var nestedDir = sharedDir.CreateSubdirectory("Nested");
         File.WriteAllText(
             Path.Combine(propsDir, "config.props"),
-            """<Project><ItemGroup><Compile Include="../Shared/*.cs" /></ItemGroup></Project>""");
-        File.WriteAllText(Path.Combine(sharedDir, "One.cs"), "public static class One { }");
+            $"""<Project><ItemGroup><Compile Include="../Shared/{pattern}" /></ItemGroup></Project>""");
+        File.WriteAllText(Path.Combine(sharedDir.FullName, "One.cs"), "public static class One { }");
 
         var cached = Capture(fixture.ProjectFile, []);
         Assert.IsTrue(IsFresh(fixture.ProjectFile, cached));
 
-        File.WriteAllText(Path.Combine(sharedDir, "Extra.cs"), "public static class Extra { }");
-        Assert.IsFalse(IsFresh(fixture.ProjectFile, cached));
+        File.WriteAllText(Path.Combine(nestedDir.FullName, "Nested.cs"), "public static class Nested { }");
+        Assert.AreEqual(freshAfterNestedAddition, IsFresh(fixture.ProjectFile, cached));
+
+        var afterNested = Capture(fixture.ProjectFile, []);
+        Assert.IsTrue(IsFresh(fixture.ProjectFile, afterNested));
+        File.WriteAllText(Path.Combine(sharedDir.FullName, "Extra.cs"), "public static class Extra { }");
+        Assert.IsFalse(IsFresh(fixture.ProjectFile, afterNested));
     }
 
     [TestMethod]
@@ -229,13 +237,13 @@ public class UnitTest_CompilationEngineReuseCache
 
     private sealed class ProjectFixture : IDisposable
     {
+        public DirectoryInfo RootDirectory { get; } = Directory.CreateTempSubdirectory();
         public string ProjectDirectory { get; }
         public string ProjectFile { get; }
 
         public ProjectFixture(string? projectXml = null)
         {
-            ProjectDirectory = Directory.CreateDirectory(
-                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
+            ProjectDirectory = RootDirectory.CreateSubdirectory("Lib").FullName;
             ProjectFile = Path.Combine(ProjectDirectory, "Lib.csproj");
             File.WriteAllText(ProjectFile, projectXml ?? """
 <Project Sdk="Microsoft.NET.Sdk">
@@ -248,9 +256,9 @@ public class UnitTest_CompilationEngineReuseCache
 
         public void Dispose()
         {
-            if (Directory.Exists(ProjectDirectory))
+            if (RootDirectory.Exists)
             {
-                Directory.Delete(ProjectDirectory, recursive: true);
+                RootDirectory.Delete(recursive: true);
             }
         }
     }
