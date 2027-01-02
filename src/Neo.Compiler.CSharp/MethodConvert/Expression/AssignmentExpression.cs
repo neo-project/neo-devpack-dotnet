@@ -13,11 +13,47 @@ extern alias scfx;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using System.Linq;
 
 namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
+    // Only ordinary value-type slots can be loaded again without re-evaluating the
+    // receiver or following a ref local that may have been rebound in the meantime.
+    private static ISymbol? GetValueTypeSlot(SemanticModel model, ExpressionSyntax receiver)
+    {
+        if (UnwrapIdentityReceiver(model, receiver) is not IdentifierNameSyntax name)
+            return null;
+        ISymbol? slot = model.GetSymbolInfo(name).Symbol;
+        return slot is ILocalSymbol { Type.IsValueType: true, RefKind: RefKind.None }
+            or IParameterSymbol { Type.IsValueType: true, RefKind: RefKind.None } ? slot : null;
+    }
+
+    private bool ShouldReloadFieldReceiver(SemanticModel model, ExpressionSyntax receiver, ExpressionSyntax right) =>
+        GetValueTypeSlot(model, receiver) is { } slot && MayReplaceSlot(model, slot, right);
+
+    private bool MayReplaceSlot(SemanticModel model, ISymbol slot, ExpressionSyntax expression)
+    {
+        // A write to the variable can replace its backing array. Captures and ref aliases
+        // can write indirectly, even when the expression never names the variable.
+        var flow = model.AnalyzeDataFlow(expression);
+        var comparer = SymbolEqualityComparer.Default;
+        return flow is not { Succeeded: true } ||
+            flow.WrittenInside.Contains(slot, comparer) ||
+            flow.Captured.Contains(slot, comparer) ||
+            _refLocalBindings.Values.Any(binding => comparer.Equals(binding.LocalSymbol, slot) || comparer.Equals(binding.ParameterSymbol, slot));
+    }
+
+    private void StoreFieldOnCurrentReceiver(SemanticModel model, ExpressionSyntax receiver, int index, bool leaveResultOnStack)
+    {
+        if (leaveResultOnStack) Dup();
+        ConvertExpression(model, receiver);
+        Push(index);
+        Rot();
+        SetItem();
+    }
+
     /// <summary>
     /// Converts the code for assignment expression into OpCodes.
     /// Include assignment operator (=), null-coalescing assignment operator (??=) and compound assignment(+=, -=, *=, /= ... )

@@ -363,6 +363,19 @@ internal partial class MethodConvert
             if (leaveResultOnStack) Dup();
             StoreStaticField(field, model.Compilation);
         }
+        else if (ShouldReloadFieldReceiver(model, left.Expression, right))
+        {
+            int index = GetInstanceFieldIndex(field);
+            ConvertExpression(model, left.Expression);
+            Push(index);
+            PickItem();
+            if (leaveResultOnStack) Dup();
+            AddInstruction(OpCode.ISNULL);
+            Jump(OpCode.JMPIFNOT_L, endTarget);
+            if (leaveResultOnStack) Drop();
+            ConvertExpression(model, right);
+            StoreFieldOnCurrentReceiver(model, left.Expression, index, leaveResultOnStack);
+        }
         else
         {
             int index = GetInstanceFieldIndex(field);

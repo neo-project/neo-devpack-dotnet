@@ -12,6 +12,7 @@
 extern alias scfx;
 
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Neo.VM;
 using System.Linq;
@@ -41,8 +42,20 @@ internal partial class MethodConvert
     {
         EmitPackedItemsLeftToRight(
             expression.Arguments.ToArray(),
-            argument => ConvertExpression(model, argument.Expression),
+            argument =>
+            {
+                ConvertExpression(model, argument.Expression);
+                CopyTupleElement(model, argument.Expression);
+            },
             OpCode.PACKSTRUCT,
             argument => CanDeferExpressionEmission(model, argument.Expression));
+    }
+
+    private void CopyTupleElement(SemanticModel model, ExpressionSyntax value)
+    {
+        // A tuple literal already owns its packed elements. Other values may alias a later write.
+        if (value is TupleExpressionSyntax && !model.GetConversion(value).IsUserDefined)
+            return;
+        CopyStructValueBeforeStore(model, model.GetTypeInfo(value).ConvertedType, value);
     }
 }

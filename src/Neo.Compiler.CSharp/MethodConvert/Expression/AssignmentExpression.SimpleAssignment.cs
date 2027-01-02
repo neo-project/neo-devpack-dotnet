@@ -53,16 +53,18 @@ internal partial class MethodConvert
     {
         if (expression.Left is TupleExpressionSyntax tupleLeft)
         {
-            // C# evaluates tuple assignment receivers before the right-hand side. Capture
-            // instance receivers in temporary slots so a side-effecting RHS cannot change
-            // which object or value is updated by the tuple writeback.
+            // Evaluate receivers before the RHS. A value-type variable still denotes
+            // the same storage location if the RHS replaces its contents.
             using var scope = PreserveAnonymousVariables();
             try
             {
-                CaptureTupleAssignmentReceivers(model, tupleLeft);
+                CaptureTupleAssignmentReceivers(model, tupleLeft, expression.Right);
                 ConvertExpression(model, expression.Right);
                 if (leaveResultOnStack)
+                {
+                    CopyTupleElement(model, expression.Right);
                     AddInstruction(OpCode.DUP);
+                }
                 ConvertTupleAssignment(model, tupleLeft);
                 return;
             }
@@ -318,10 +320,19 @@ internal partial class MethodConvert
                 else
                 {
                     int index = GetFieldIndex(model.GetTypeInfo(left.Expression).Type, field);
-                    ConvertExpression(model, left.Expression);
-                    Push(index);
+                    bool reload = ShouldReloadFieldReceiver(model, left.Expression, right);
+                    if (!reload)
+                    {
+                        ConvertExpression(model, left.Expression);
+                        Push(index);
+                    }
                     ConvertExpression(model, right);
                     CopyStructValueBeforeStore(model, field.Type, right);
+                    if (reload)
+                    {
+                        StoreFieldOnCurrentReceiver(model, left.Expression, index, leaveResultOnStack);
+                        return;
+                    }
                     if (leaveResultOnStack)
                     {
                         AddInstruction(OpCode.DUP);
@@ -362,7 +373,7 @@ internal partial class MethodConvert
         }
     }
 
-    private void CaptureTupleAssignmentReceivers(SemanticModel model, TupleExpressionSyntax tuple)
+    private void CaptureTupleAssignmentReceivers(SemanticModel model, TupleExpressionSyntax tuple, ExpressionSyntax right)
     {
         foreach (ArgumentSyntax argument in tuple.Arguments)
         {
@@ -382,6 +393,16 @@ internal partial class MethodConvert
                 _ => false,
             };
             if (!instanceMember)
+                continue;
+
+            // Earlier targets write left to right. Other receivers are evaluated before the RHS.
+            if (symbol is IFieldSymbol && GetValueTypeSlot(model, memberAccess.Expression) is { } variable &&
+                (MayReplaceSlot(model, variable, right) || tuple.Arguments.Any(target => target.Expression switch
+                {
+                    IdentifierNameSyntax name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, variable),
+                    MemberAccessExpressionSyntax other when other != memberAccess => MayReplaceSlot(model, variable, other.Expression),
+                    _ => false,
+                })))
                 continue;
 
             byte slot = AddAnonymousVariable();
@@ -437,7 +458,12 @@ internal partial class MethodConvert
                 else
                 {
                     int index = GetFieldIndex(model.GetTypeInfo(left.Expression).Type, field);
-                    AccessSlot(OpCode.LDLOC, _tupleAssignmentReceiverSlots[left]);
+                    if (!_tupleAssignmentReceiverSlots.TryGetValue(left, out byte receiver))
+                    {
+                        StoreFieldOnCurrentReceiver(model, left.Expression, index, leaveResultOnStack: false);
+                        break;
+                    }
+                    AccessSlot(OpCode.LDLOC, receiver);
                     Push(index);
                     AddInstruction(OpCode.ROT);
                     AddInstruction(OpCode.SETITEM);
@@ -451,6 +477,15 @@ internal partial class MethodConvert
             default:
                 throw CompilationException.UnsupportedSyntax(left, $"Cannot assign to symbol type '{symbol.GetType().Name}'. Only fields, locals, parameters, properties, and discard symbols are supported.");
         }
+    }
+
+    private void CopyStructTarget(ITypeSymbol? type)
+    {
+        if (type is null)
+            return;
+        ITypeSymbol underlying = GetNonNullableValueType(type);
+        if (underlying.IsStructArray())
+            EmitLiftedUnaryOperation(type, () => CopyStructValue(underlying));
     }
 
     private void ConvertTupleAssignment(SemanticModel model, TupleExpressionSyntax left)
@@ -467,6 +502,7 @@ internal partial class MethodConvert
                         case SingleVariableDesignationSyntax singleVariableDesignation:
                             ILocalSymbol local = (ILocalSymbol)model.GetDeclaredSymbol(singleVariableDesignation)!;
                             AddLocalVariable(local);
+                            CopyStructTarget(local.Type);
                             StLocSlot(local);
                             break;
                         case DiscardDesignationSyntax:
@@ -477,6 +513,15 @@ internal partial class MethodConvert
                     }
                     break;
                 case IdentifierNameSyntax identifier:
+                    switch (model.GetSymbolInfo(identifier).Symbol)
+                    {
+                        case ILocalSymbol localTarget:
+                            CopyStructTarget(localTarget.Type);
+                            break;
+                        case IParameterSymbol parameterTarget:
+                            CopyStructTarget(parameterTarget.Type);
+                            break;
+                    }
                     ConvertIdentifierNameAssignment(model, identifier);
                     break;
                 case MemberAccessExpressionSyntax memberAccess:

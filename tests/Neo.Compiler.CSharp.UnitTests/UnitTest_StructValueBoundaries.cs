@@ -69,6 +69,23 @@ public class UnitTest_StructValueBoundaries
     [DataRow("Point? value = null; return IsNull(value);", 0)]
     [DataRow("return BoxNullable(null) == null ? 0 : 1;", 0)]
     [DataRow("Point? value = new Point { X = 7 }; return ((Point)BoxNullable(value)).X;", 7)]
+    [DataRow("var p = new Pair { First = 2, Second = 3 }; int t = p.First += (p = new Pair { First = 4, Second = 7 }).Second; return t * 100 + p.First * 10 + p.Second;", 997)]
+    [DataRow("var p = (2, 3); int t = p.Item1 = (p = (4, 7)).Item2; return t * 100 + p.Item1 * 10 + p.Item2;", 777)]
+    [DataRow("return AssignPair(new Pair { First = 2, Second = 3 });", 77)]
+    [DataRow("return AddTuple((2, 3));", 97)]
+    [DataRow("var p = (2, 3); p.Item1 += Replace(ref p); return p.Item1 * 10 + p.Item2;", 97)]
+    [DataRow("var p = (2, 3); ref var alias = ref p; p.Item1 += (alias = (4, 7)).Item2; return p.Item1 * 10 + p.Item2;", 97)]
+    [DataRow("var p = (2, 3); System.Func<int> set = () => (p = (4, 7)).Item2; p.Item1 += set(); return p.Item1 * 10 + p.Item2;", 97)]
+    [DataRow("var p = new Box { X = 2 }; var old = p; p.X += (p = new Box { X = 4 }).X; return old.X * 10 + p.X;", 64)]
+    [DataRow("var p = ((string)null, \"old\"); string t = p.Item1 ??= (p = (\"B\", \"R\")).Item2; return p.Item1 == t && t == \"R\" ? 1 : 0;", 1)]
+    [DataRow("var p = ((string)null, \"old\"); p.Item1 ??= (p = (\"B\", \"R\")).Item2; return p.Item1 == \"R\" ? 1 : 0;", 1)]
+    [DataRow("var p = (\"X\", \"old\"); string t = p.Item1 ??= (p = (\"B\", \"R\")).Item2; return t == \"X\" && p.Item2 == \"old\" ? 1 : 0;", 1)]
+    [DataRow("var p = (2, 3); (p.Item1, _) = ((p = (4, 7)).Item2, 9); return p.Item1 * 10 + p.Item2;", 77)]
+    [DataRow("var p = (2, 3); (p, p.Item1) = ((4, 7), 9); return p.Item1 * 10 + p.Item2;", 97)]
+    [DataRow("var p = (2, 3); (p.Item1, p.Item2) = (p.Item2, p.Item1); return p.Item1 * 10 + p.Item2;", 32)]
+    [DataRow("var p = (1, 2); var q = (3, 4); (p, p.Item1) = (q, q.Item2 = 9); return p.Item1 * 1000 + p.Item2 * 100 + q.Item1 * 10 + q.Item2;", 9439)]
+    [DataRow("var p = (1, 2); var r = ((p, p.Item1) = ((4, 7), 9)); return r.Item1.Item1 * 1000 + r.Item1.Item2 * 100 + p.Item1 * 10 + p.Item2;", 4797)]
+    [DataRow("var t = ((1, 2), 3); (var a, var b) = t; a.Item1 = 8; return t.Item1.Item1 * 100 + a.Item1 * 10 + b;", 183)]
     public void StructCopiesRemainIndependentAcrossBoundaries(string body, int expected)
     {
         foreach (var optimization in new[] { CompilationOptions.OptimizationType.None, CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
@@ -93,6 +110,10 @@ public class UnitTest_StructValueBoundaries
                         public static implicit operator int(MutatingAmount value) { int result = value.Value; value.Value = 99; return result; }
                     }
                     public struct Pair { public int First; public int Second; }
+                    public class Box { public int X; }
+                    private static int AssignPair(Pair p) { p.First = (p = new Pair { First = 4, Second = 7 }).Second; return p.First * 10 + p.Second; }
+                    private static int AddTuple((int, int) p) { p.Item1 += (p = (4, 7)).Item2; return p.Item1 * 10 + p.Item2; }
+                    private static int Replace(ref (int, int) p) { p = (4, 7); return p.Item2; }
                     private static int IsNull(object value) => value == null ? 0 : 1;
                     private static object BoxNullable(Point? value) => value;
                     private static int ReadInt(int value) => value;
