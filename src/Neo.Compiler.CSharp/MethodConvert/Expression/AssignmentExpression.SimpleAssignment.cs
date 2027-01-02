@@ -24,7 +24,7 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
-    private readonly Dictionary<SyntaxNode, byte> _tupleAssignmentReceiverSlots = new();
+    private readonly Dictionary<SyntaxNode, (byte Slot, Stack<int>? Fields)> _tupleAssignmentReceiverSlots = new();
 
     /// <summary>
     /// Converts the code for simple assignment expression into OpCodes.
@@ -400,16 +400,54 @@ internal partial class MethodConvert
                 (MayReplaceSlot(model, variable, right) || tuple.Arguments.Any(target => target.Expression switch
                 {
                     IdentifierNameSyntax name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, variable),
-                    MemberAccessExpressionSyntax other when other != memberAccess => MayReplaceSlot(model, variable, other.Expression),
+                    MemberAccessExpressionSyntax other when other != memberAccess =>
+                        GetValueTypeSlot(model, other.Expression) is { } otherSlot
+                            ? other.SpanStart < memberAccess.SpanStart &&
+                                SymbolEqualityComparer.Default.Equals(otherSlot, variable) &&
+                                IsReceiverField(model, memberAccess.Expression, other)
+                            : MayReplaceSlot(model, variable, other.Expression),
                     _ => false,
                 })))
                 continue;
 
+            // Capture the object once, then follow its struct fields at writeback.
+            // An earlier target may replace one of those fields.
+            ExpressionSyntax receiver = memberAccess.Expression;
+            Stack<int>? fields = null;
+            if (symbol is IFieldSymbol)
+            {
+                ExpressionSyntax root = UnwrapIdentityReceiver(model, receiver);
+                while (root is MemberAccessExpressionSyntax part &&
+                    model.GetSymbolInfo(part.Name).Symbol is IFieldSymbol { IsStatic: false, RefKind: RefKind.None, Type.IsValueType: true } field)
+                {
+                    (fields ??= new()).Push(GetFieldIndex(model.GetTypeInfo(part.Expression).Type, field));
+                    root = UnwrapIdentityReceiver(model, part.Expression);
+                }
+                if (fields is not null && model.GetTypeInfo(root).Type?.IsReferenceType == true)
+                    receiver = root;
+                else
+                    fields = null;
+            }
             byte slot = AddAnonymousVariable();
-            ConvertExpression(model, memberAccess.Expression);
+            ConvertExpression(model, receiver);
             AccessSlot(OpCode.STLOC, slot);
-            _tupleAssignmentReceiverSlots.Add(memberAccess, slot);
+            _tupleAssignmentReceiverSlots.Add(memberAccess, (slot, fields));
         }
+    }
+
+    private static bool IsReceiverField(SemanticModel model, ExpressionSyntax receiver, MemberAccessExpressionSyntax target)
+    {
+        if (model.GetSymbolInfo(target.Name).Symbol is not IFieldSymbol targetField)
+            return false;
+        while (UnwrapIdentityReceiver(model, receiver) is MemberAccessExpressionSyntax member)
+        {
+            if (model.GetSymbolInfo(member.Name).Symbol is IFieldSymbol field &&
+                SymbolEqualityComparer.Default.Equals(field.CorrespondingTupleField ?? field,
+                    targetField.CorrespondingTupleField ?? targetField))
+                return true;
+            receiver = member.Expression;
+        }
+        return false;
     }
 
     private void EmitIgnoredReceiverIfNeeded(SemanticModel model, IPropertySymbol property, ExpressionSyntax receiver)
@@ -453,17 +491,26 @@ internal partial class MethodConvert
             case IFieldSymbol field:
                 if (field.IsStatic)
                 {
+                    CopyStructTarget(field.Type);
                     StoreStaticField(field, model.Compilation);
                 }
                 else
                 {
                     int index = GetFieldIndex(model.GetTypeInfo(left.Expression).Type, field);
-                    if (!_tupleAssignmentReceiverSlots.TryGetValue(left, out byte receiver))
+                    if (!_tupleAssignmentReceiverSlots.TryGetValue(left, out var receiver))
                     {
                         StoreFieldOnCurrentReceiver(model, left.Expression, index, leaveResultOnStack: false);
                         break;
                     }
-                    AccessSlot(OpCode.LDLOC, receiver);
+                    AccessSlot(OpCode.LDLOC, receiver.Slot);
+                    if (receiver.Fields is not null)
+                    {
+                        foreach (int fieldIndex in receiver.Fields)
+                        {
+                            Push(fieldIndex);
+                            PickItem();
+                        }
+                    }
                     Push(index);
                     AddInstruction(OpCode.ROT);
                     AddInstruction(OpCode.SETITEM);
@@ -471,7 +518,7 @@ internal partial class MethodConvert
                 break;
             case IPropertySymbol property:
                 if (NeedInstanceConstructor(property.SetMethod!))
-                    AccessSlot(OpCode.LDLOC, _tupleAssignmentReceiverSlots[left]);
+                    AccessSlot(OpCode.LDLOC, _tupleAssignmentReceiverSlots[left].Slot);
                 CallMethodWithConvention(model, property.SetMethod!, CallingConvention.Cdecl, left.Expression);
                 break;
             default:
@@ -520,6 +567,9 @@ internal partial class MethodConvert
                             break;
                         case IParameterSymbol parameterTarget:
                             CopyStructTarget(parameterTarget.Type);
+                            break;
+                        case IFieldSymbol { IsStatic: true } fieldTarget:
+                            CopyStructTarget(fieldTarget.Type);
                             break;
                     }
                     ConvertIdentifierNameAssignment(model, identifier);

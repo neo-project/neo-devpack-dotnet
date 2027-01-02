@@ -86,6 +86,14 @@ public class UnitTest_StructValueBoundaries
     [DataRow("var p = (1, 2); var q = (3, 4); (p, p.Item1) = (q, q.Item2 = 9); return p.Item1 * 1000 + p.Item2 * 100 + q.Item1 * 10 + q.Item2;", 9439)]
     [DataRow("var p = (1, 2); var r = ((p, p.Item1) = ((4, 7), 9)); return r.Item1.Item1 * 1000 + r.Item1.Item2 * 100 + p.Item1 * 10 + p.Item2;", 4797)]
     [DataRow("var t = ((1, 2), 3); (var a, var b) = t; a.Item1 = 8; return t.Item1.Item1 * 100 + a.Item1 * 10 + b;", 183)]
+    [DataRow("var w = ((1, 2), 3); (w.Item1, w.Item1.Item2) = ((4, 7), 8); return w.Item1.Item1 * 10 + w.Item1.Item2;", 48)]
+    [DataRow("var w = ((1, 2), 3); (w.Item1.Item2, w.Item1) = (8, (4, 7)); return w.Item1.Item1 * 10 + w.Item1.Item2;", 47)]
+    [DataRow("var w = ((1, 2), 3); w.Item1.Item2 += (w.Item1 = (4, 7)).Item1; return w.Item1.Item1 * 10 + w.Item1.Item2;", 46)]
+    [DataRow("var t = (new Point { X = 1 }, 3); (Shared, _) = t; Shared.X = 8; return t.Item1.X * 10 + Shared.X;", 18)]
+    [DataRow("var t = (new Point { X = 1 }, 3); (Contract.Shared, _) = t; Shared.X = 8; return t.Item1.X * 10 + Shared.X;", 18)]
+    [DataRow("((int X, int Y) A, (int X, int Y) B) t = ((1, 2), (3, 4)); (t.B, t.Item2.Y) = (t.A, 9); return t.B.X * 10 + t.B.Y;", 19)]
+    [DataRow("var h = new Holder(); var old = h; (h, h.P, h.P.X) = (new Holder(), new Point { X = 2 }, 9); return old.P.X * 10 + h.P.X;", 90)]
+    [DataRow("var h = new Holder(); int n = 0; (Next(h, ref n).P, Next(h, ref n).P.X) = (new Point { X = 2 }, 9); return n * 10 + h.P.X;", 29)]
     public void StructCopiesRemainIndependentAcrossBoundaries(string body, int expected)
     {
         foreach (var optimization in new[] { CompilationOptions.OptimizationType.None, CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
@@ -111,6 +119,8 @@ public class UnitTest_StructValueBoundaries
                     }
                     public struct Pair { public int First; public int Second; }
                     public class Box { public int X; }
+                    public class Holder { public Point P; }
+                    private static Holder Next(Holder h, ref int count) { count++; return h; }
                     private static int AssignPair(Pair p) { p.First = (p = new Pair { First = 4, Second = 7 }).Second; return p.First * 10 + p.Second; }
                     private static int AddTuple((int, int) p) { p.Item1 += (p = (4, 7)).Item2; return p.Item1 * 10 + p.Item2; }
                     private static int Replace(ref (int, int) p) { p = (4, 7); return p.Item2; }

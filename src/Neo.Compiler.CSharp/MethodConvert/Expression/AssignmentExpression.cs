@@ -19,11 +19,19 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
-    // Only ordinary value-type slots can be loaded again without re-evaluating the
-    // receiver or following a ref local that may have been rebound in the meantime.
+    // Follow only value-type fields rooted in an ordinary local or parameter.
+    // Reloading a property, reference receiver or ref alias could change the target.
     private static ISymbol? GetValueTypeSlot(SemanticModel model, ExpressionSyntax receiver)
     {
-        if (UnwrapIdentityReceiver(model, receiver) is not IdentifierNameSyntax name)
+        receiver = UnwrapIdentityReceiver(model, receiver);
+        while (receiver is MemberAccessExpressionSyntax member)
+        {
+            if (model.GetSymbolInfo(member.Name).Symbol is not IFieldSymbol
+                { IsStatic: false, RefKind: RefKind.None, Type.IsValueType: true, ContainingType.IsValueType: true })
+                return null;
+            receiver = UnwrapIdentityReceiver(model, member.Expression);
+        }
+        if (receiver is not IdentifierNameSyntax name)
             return null;
         ISymbol? slot = model.GetSymbolInfo(name).Symbol;
         return slot is ILocalSymbol { Type.IsValueType: true, RefKind: RefKind.None }
