@@ -1407,6 +1407,9 @@ internal sealed class MirBuilder
 
         if (!TryVisitReadWriteTarget(compound.Target, out Func<int>? read, out Action<int>? write, out MirType targetType))
             return false;
+        // ByteString += uses implicit string conversions, not integer addition.
+        if (op == MirOp.Add && targetType.Kind is not (MirTypeKind.Int or MirTypeKind.String))
+            return false;
         if (op == MirOp.Add && targetType.Kind == MirTypeKind.String && compound.Value.Type?.SpecialType != SpecialType.System_String)
             return false;
         if (op == MirOp.UShr && targetType.IntWidth == MirIntWidth.BigInt)

@@ -734,6 +734,28 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
+    public void TestByteStringCompoundAddition()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Concat : SmartContract
+            {
+                public static ByteString ByteStringAddAssign(ByteString a, ByteString b, string c)
+                {
+                    a += b;
+                    a += c;
+                    return a;
+                }
+            }
+            """;
+
+        var result = Compile(source, useMir: true, opt: CompilationOptions.OptimizationType.All);
+        var contract = new TestEngine(true).Deploy<Contract_ConcatByteStringAddAssign>(result.nef, result.manifest);
+        CollectionAssert.AreEqual("abc"u8.ToArray(), contract.ByteStringAddAssign("a"u8.ToArray(), "b"u8.ToArray(), "c"));
+        CollectionAssert.AreEqual(new byte[] { 0x00, 0xff, 0x80 }, contract.ByteStringAddAssign([0x00, 0xff], [0x80], ""));
+    }
+
+    [TestMethod]
     public void TestMirReturnConversionsAndVoidCalls()
     {
         const string source = """
