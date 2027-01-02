@@ -354,7 +354,7 @@ namespace Neo.Optimizer
             byte[] buffer = new byte[1 + operand.Length];
             buffer[0] = (byte)opcode;
             operand.CopyTo(buffer.AsSpan(1));
-            return new Script(buffer).GetInstruction(0);
+            return new Script(buffer).GetOptimizerInstruction(0);
         }
 
         private static VmInstruction? PushInteger(BigInteger number)

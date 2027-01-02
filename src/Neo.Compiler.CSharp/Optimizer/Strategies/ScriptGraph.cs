@@ -1293,7 +1293,7 @@ namespace Neo.Optimizer
                 length >>= 8;
             }
             bytes.AddRange(operand);
-            return new Script(bytes.ToArray()).GetInstruction(0);
+            return new Script(bytes.ToArray()).GetOptimizerInstruction(0);
         }
 
         public static Instruction CreateJumpInstruction(OpCode opcode)

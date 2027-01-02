@@ -64,6 +64,27 @@ namespace Neo.SmartContract.Testing.UnitTests
         }
 
         [TestMethod]
+        public void InitializingAnotherEnginePreservesPolicyManifestOffsets()
+        {
+            var settings = TestEngine.Default with
+            {
+                Hardforks = TestEngine.Default.Hardforks.ToImmutableDictionary(p => p.Key, _ => 0u)
+            };
+            var first = new TestEngine(settings, true);
+            var manifest = Neo.SmartContract.Native.NativeContract.Policy.GetContractState(
+                static (protocol, _, fork, height) => protocol.IsHardforkEnabled(fork, height),
+                settings, first.Storage.Snapshot, 0).Manifest;
+            int offset = manifest.Abi.GetMethod("isBlocked", 1)!.Offset;
+
+            _ = new TestEngine(settings with
+            {
+                Hardforks = settings.Hardforks.ToImmutableDictionary(p => p.Key, _ => uint.MaxValue)
+            }, true);
+
+            Assert.AreEqual(offset, manifest.Abi.GetMethod("isBlocked", 1)!.Offset);
+        }
+
+        [TestMethod]
         public void NativeProxyManifestsExposeExpectedMethods()
         {
             var cases = new[]

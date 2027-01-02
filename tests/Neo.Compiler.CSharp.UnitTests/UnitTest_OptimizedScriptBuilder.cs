@@ -4,12 +4,23 @@ using Neo.VM;
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.Linq;
 
 namespace Neo.Compiler.CSharp.UnitTests;
 
 [TestClass]
 public class UnitTest_OptimizedScriptBuilder
 {
+    [TestMethod]
+    public void EnumerateInstructions_PreservesDistinctKeysForRepeatedOperandlessInstructions()
+    {
+        var script = new Script(new byte[] { (byte)OpCode.NOP, (byte)OpCode.NOP, (byte)OpCode.RET });
+        var addresses = script.EnumerateInstructions().ToDictionary(item => item.instruction, item => item.address);
+
+        CollectionAssert.AreEquivalent(new[] { 0, 1 }, addresses.Where(pair => pair.Key.OpCode == OpCode.NOP)
+            .Select(pair => pair.Value).ToArray());
+    }
+
     [TestMethod]
     public void BuildScriptWithJumpTargets_RetargetsDeletedEndTryTargetToNextLiveInstruction()
     {
@@ -51,7 +62,7 @@ public class UnitTest_OptimizedScriptBuilder
     {
         Neo.VM.Instruction endTry = new Script(new byte[] { (byte)OpCode.ENDTRY_L, 0, 0, 0, 0 }).GetInstruction(0);
         Neo.VM.Instruction deletedTarget = new Script(new byte[] { (byte)OpCode.NOP }).GetInstruction(0);
-        Neo.VM.Instruction deletedGap = new Script(new byte[] { (byte)OpCode.NOP }).GetInstruction(0);
+        Neo.VM.Instruction deletedGap = ScriptGraph.CreateInstruction(OpCode.NOP);
         Neo.VM.Instruction liveTarget = new Script(new byte[] { (byte)OpCode.RET }).GetInstruction(0);
 
         OrderedDictionary simplifiedInstructionsToAddress = new()
@@ -186,7 +197,7 @@ public class UnitTest_OptimizedScriptBuilder
         var instructions = new OrderedDictionary { { jump, 0 } };
         for (int index = 0; index < 128; index++)
         {
-            var filler = new Script(new byte[] { (byte)OpCode.NOP }).GetInstruction(0);
+            var filler = ScriptGraph.CreateInstruction(OpCode.NOP);
             instructions.Add(filler, jump.Size + index);
         }
         instructions.Add(target, 130);
@@ -206,11 +217,11 @@ public class UnitTest_OptimizedScriptBuilder
     public void BuildScriptWithJumpTargets_ThrowsForShortTryOffsetOverflow(bool overflowCatch)
     {
         Neo.VM.Instruction tryInstruction = new Script(new byte[] { (byte)OpCode.TRY, 0, 0 }).GetInstruction(0);
-        Neo.VM.Instruction nearTarget = new Script(new byte[] { (byte)OpCode.NOP }).GetInstruction(0);
+        Neo.VM.Instruction nearTarget = ScriptGraph.CreateInstruction(OpCode.NOP);
         Neo.VM.Instruction farTarget = new Script(new byte[] { (byte)OpCode.RET }).GetInstruction(0);
         OrderedDictionary instructions = new() { { tryInstruction, 0 }, { nearTarget, tryInstruction.Size } };
         for (int index = 0; index < 127; index++)
-            instructions.Add(new Script(new byte[] { (byte)OpCode.NOP }).GetInstruction(0), tryInstruction.Size + 1 + index);
+            instructions.Add(ScriptGraph.CreateInstruction(OpCode.NOP), tryInstruction.Size + 1 + index);
         instructions.Add(farTarget, 131);
 
         var targets = overflowCatch ? (farTarget, nearTarget) : (nearTarget, farTarget);
