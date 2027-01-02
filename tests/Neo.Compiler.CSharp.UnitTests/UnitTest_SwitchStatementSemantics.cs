@@ -13,7 +13,9 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_SwitchStatementSemantics
 {
     [TestMethod]
-    public void Switch_DefaultFirst_EvaluatesCasesBeforeDefaultJump()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Switch_DefaultFirst_EvaluatesCasesBeforeDefaultJump(bool useMir)
     {
         const string source = @"using Neo.SmartContract.Framework;
 
@@ -33,19 +35,28 @@ public class Contract : SmartContract
 
         var options = TestHelper.CreateDefaultOptions();
         options.UseNeoIr = false;
+        options.UseMir = useMir;
+        options.EmitMirDump = useMir;
         var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
 
-        var methodBlock = ExtractMethodBlock(context.CreateAssembly(), "Contract.Main(int)");
-        var instructionLines = methodBlock
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
-            .Where(line => line.Contains(':'))
-            .ToArray();
+        if (useMir)
+        {
+            StringAssert.Contains(context.DumpMir(), "fn Main(");
+        }
+        else
+        {
+            var methodBlock = ExtractMethodBlock(context.CreateAssembly(), "Contract.Main(int)");
+            var instructionLines = methodBlock
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Where(line => line.Contains(':'))
+                .ToArray();
 
-        var stlocIndex = Array.FindIndex(instructionLines, line => line.Contains("STLOC 0", StringComparison.Ordinal));
-        Assert.IsTrue(stlocIndex >= 0, "Expected switch method to store governing expression in local slot.");
-        Assert.IsTrue(stlocIndex + 1 < instructionLines.Length, "Expected instructions after the switch value storage.");
-        StringAssert.Contains(instructionLines[stlocIndex + 1], "LDLOC 0", "Switch should begin case evaluation before emitting default fallback jump.");
+            var stlocIndex = Array.FindIndex(instructionLines, line => line.Contains("STLOC 0", StringComparison.Ordinal));
+            Assert.IsTrue(stlocIndex >= 0, "Expected switch method to store governing expression in local slot.");
+            Assert.IsTrue(stlocIndex + 1 < instructionLines.Length, "Expected instructions after the switch value storage.");
+            StringAssert.Contains(instructionLines[stlocIndex + 1], "LDLOC 0", "Switch should begin case evaluation before emitting default fallback jump.");
+        }
 
         // NeoIR can remove the temporary. Check both the case and the default on the VM.
         context.OptimizeIr();

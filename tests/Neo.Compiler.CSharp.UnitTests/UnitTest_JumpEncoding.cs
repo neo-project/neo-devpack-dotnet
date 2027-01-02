@@ -1,9 +1,8 @@
-using Microsoft.CodeAnalysis;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Neo.Compiler.ControlFlow;
 using Neo.Optimizer;
 using Neo.VM;
 using System;
-using System.IO;
 using System.Linq;
 
 namespace Neo.Compiler.CSharp.UnitTests;
@@ -12,7 +11,11 @@ namespace Neo.Compiler.CSharp.UnitTests;
 public class UnitTest_JumpEncoding
 {
     [TestMethod]
-    public void SmallConditional_UsesShortJumpEncoding_EvenWithoutOptimizations()
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void SmallConditional_UsesShortJumpEncoding_EvenWithoutOptimizations(CompilationOptions.OptimizationType mode, bool useMir)
     {
         const string source = @"using Neo.SmartContract.Framework;
 
@@ -26,25 +29,24 @@ public class Contract : SmartContract
     }
 }";
 
-        var context = TestHelper.CompileSingleContract(source);
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = mode;
+        options.UseMir = useMir;
+        options.EmitMirDump = useMir;
+        var context = TestHelper.CompileSingleContract(source, options);
         Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())));
+
+        if (useMir)
+            StringAssert.Contains(context.DumpMir(), "fn Main(");
 
         var opcodes = ((Script)context.CreateExecutable().Script)
             .EnumerateInstructions()
             .Select(tuple => tuple.instruction.OpCode)
             .ToArray();
 
-        Assert.IsTrue(opcodes.Any(opcode =>
-            opcode == OpCode.JMP ||
-            opcode == OpCode.JMPIF ||
-            opcode == OpCode.JMPIFNOT ||
-            opcode == OpCode.JMP_L ||
-            opcode == OpCode.JMPIF_L ||
-            opcode == OpCode.JMPIFNOT_L),
-            "Expected the compiled script to contain a branch instruction.");
-
+        // MIR can fuse the comparison into the conditional branch.
+        Assert.IsTrue(opcodes.Any(OpCodeTypes.conditionalJump.Contains), "Expected a short conditional branch.");
+        Assert.IsFalse(opcodes.Any(OpCodeTypes.conditionalJump_L.Contains), "Unexpected long conditional branch.");
         CollectionAssert.DoesNotContain(opcodes, OpCode.JMP_L);
-        CollectionAssert.DoesNotContain(opcodes, OpCode.JMPIF_L);
-        CollectionAssert.DoesNotContain(opcodes, OpCode.JMPIFNOT_L);
     }
 }
