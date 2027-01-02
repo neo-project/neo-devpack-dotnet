@@ -152,6 +152,33 @@ namespace Neo.Compiler.CSharp.UnitTests
         }
 
         [TestMethod]
+        public void TestContainsConstants()
+        {
+            Assert.IsTrue(Contract.ContainsEmpty("abc"));
+            Assert.IsTrue(Contract.ContainsEmpty(""));
+            Assert.IsTrue(Contract.ContainsAscii("ax"));
+            Assert.IsFalse(Contract.ContainsAscii("a"));
+            Assert.IsTrue(Contract.ContainsUtf8Char("café"));
+            Assert.IsFalse(Contract.ContainsUtf8Char("cafe"));
+            Assert.IsTrue(Contract.ContainsNullChar("a\0b"));
+            Assert.IsFalse(Contract.ContainsNullChar(""));
+            Assert.IsTrue(Contract.ContainsSurrogate("a\uFFFDb"));
+            Assert.IsFalse(Contract.ContainsSurrogate("abc"));
+            Assert.ThrowsExactly<TestException>(() => Contract.ContainsEmpty(null));
+            Assert.ThrowsExactly<TestException>(() => Contract.ContainsAscii(null));
+        }
+
+        [TestMethod]
+        public void TestContainsDynamic()
+        {
+            Assert.IsTrue(Contract.ContainsValue("abc", "ab"));
+            Assert.IsFalse(Contract.ContainsValue("ab", "abc"));
+            Assert.IsTrue(Contract.ContainsValue("", ""));
+            Assert.ThrowsExactly<TestException>(() => Contract.ContainsValue("abc", null));
+            Assert.IsTrue(Contract.TestContainsChar("café", 'é'));
+        }
+
+        [TestMethod]
         public void Test_TestContainsChar()
         {
             Assert.IsTrue(Contract.TestContainsChar("hello world", 'w'));
