@@ -1,4 +1,4 @@
-// Copyright (C) 2015-2026 The Neo Project.
+// Copyright (C) 2015-2027 The Neo Project.
 // This file belongs to the neo project and is distributed under the MIT license.
 // See the LICENSE file in the project root for more information.
 

@@ -1,4 +1,4 @@
-// Copyright (C) 2015-2026 The Neo Project.
+// Copyright (C) 2015-2027 The Neo Project.
 //
 // FuzzAttributeTests.cs file belongs to the neo project and is free
 // software distributed under the terms of the MIT software license, see the

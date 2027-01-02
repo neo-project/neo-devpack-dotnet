@@ -9,7 +9,7 @@
     </PropertyGroup>
 
     <PropertyGroup Condition="'$(IsExampleUnitTest)' != 'true'">
-        <Copyright>2024-2026 The Neo SmartContract Examples Project</Copyright>
+        <Copyright>2024-2027 The Neo SmartContract Examples Project</Copyright>
         <VersionPrefix>3.11.6</VersionPrefix>
         <TargetFramework>net11.0</TargetFramework>
         <Authors>The Neo SmartContract Examples Project</Authors>

@@ -1,4 +1,4 @@
-// Copyright (C) 2015-2026 The Neo Project.
+// Copyright (C) 2015-2027 The Neo Project.
 // Distributed under the MIT license; see LICENSE in the project root.
 
 using Microsoft.CodeAnalysis;
