@@ -143,18 +143,26 @@ internal static class MirSroa
             fieldLocals[id] = slots;
         }
 
-        HashSet<int> deadLoads = [];
-        HashSet<int> deadAllocs = [];
+        // Allocate value IDs up front. A store may precede its definition in block layout.
+        Dictionary<int, IReadOnlyList<int>> fieldsByValue = [];
         foreach (MirBlock b in fn.Blocks)
         {
             foreach (MirInst ins in b.Insts)
             {
-                if (ins.Op == MirOp.LoadLocal && candidates.Contains(ins.LocalId))
-                    deadLoads.Add(ins.Result);
-                else if (ins.Op == MirOp.StoreLocal && candidates.Contains(ins.LocalId) &&
-                    defByVal.TryGetValue(ins.Args[0], out MirInst? srcDef) &&
-                    srcDef.Op is MirOp.AllocAggregate or MirOp.CopyAggregate)
-                    deadAllocs.Add(srcDef.Result);
+                if (ins.Op != MirOp.StoreLocal || !fieldLocals.TryGetValue(ins.LocalId, out int[]? slots))
+                    continue;
+
+                MirInst source = defByVal[ins.Args[0]];
+                if (source.Op == MirOp.AllocAggregate)
+                {
+                    fieldsByValue[source.Result] = source.Args;
+                    continue;
+                }
+
+                int[] values = new int[slots.Length];
+                for (int f = 0; f < values.Length; f++)
+                    values[f] = fn.NewValue();
+                fieldsByValue[source.Result] = values;
             }
         }
 
@@ -165,8 +173,25 @@ internal static class MirSroa
             {
                 if (ins.Op == MirOp.LoadLocal && candidates.Contains(ins.LocalId))
                     continue;
-                if (ins.Op is MirOp.AllocAggregate or MirOp.CopyAggregate && deadAllocs.Contains(ins.Result))
+                if (ins.Op == MirOp.AllocAggregate && fieldsByValue.ContainsKey(ins.Result))
                     continue;
+                if (ins.Op == MirOp.CopyAggregate && fieldsByValue.TryGetValue(ins.Result, out var values))
+                {
+                    // Capture at the copy, before a later argument can mutate the source.
+                    int[] srcSlots = fieldLocals[defByVal[ins.Args[0]].LocalId];
+                    for (int f = 0; f < srcSlots.Length; f++)
+                    {
+                        rewritten.Add(new MirInst
+                        {
+                            Op = MirOp.LoadLocal,
+                            Result = values[f],
+                            Type = ins.Type.Fields[f],
+                            LocalId = srcSlots[f],
+                            Location = ins.Location,
+                        });
+                    }
+                    continue;
+                }
 
                 if (ins.Op == MirOp.FieldGet &&
                     defByVal.TryGetValue(ins.Args[0], out MirInst? getObj) &&
@@ -202,50 +227,17 @@ internal static class MirSroa
 
                 if (ins.Op == MirOp.StoreLocal && fieldLocals.TryGetValue(ins.LocalId, out int[]? dstSlots))
                 {
-                    MirInst srcDef = defByVal[ins.Args[0]];
-                    MirType aggType = fn.Locals[ins.LocalId].Type;
-                    if (srcDef.Op == MirOp.AllocAggregate)
+                    var fields = fieldsByValue[ins.Args[0]];
+                    for (int f = 0; f < dstSlots.Length; f++)
                     {
-                        for (int f = 0; f < dstSlots.Length; f++)
+                        rewritten.Add(new MirInst
                         {
-                            rewritten.Add(new MirInst
-                            {
-                                Op = MirOp.StoreLocal,
-                                Type = MirType.Void,
-                                LocalId = dstSlots[f],
-                                Args = { srcDef.Args[f] },
-                                Location = ins.Location,
-                            });
-                        }
-                    }
-                    else
-                    {
-                        MirInst copySrcLoad = defByVal[srcDef.Args[0]];
-                        int[] srcSlots = fieldLocals[copySrcLoad.LocalId];
-                        int[] temps = new int[dstSlots.Length];
-                        for (int f = 0; f < dstSlots.Length; f++)
-                        {
-                            temps[f] = fn.NewValue();
-                            rewritten.Add(new MirInst
-                            {
-                                Op = MirOp.LoadLocal,
-                                Result = temps[f],
-                                Type = aggType.Fields[f],
-                                LocalId = srcSlots[f],
-                                Location = ins.Location,
-                            });
-                        }
-                        for (int f = 0; f < dstSlots.Length; f++)
-                        {
-                            rewritten.Add(new MirInst
-                            {
-                                Op = MirOp.StoreLocal,
-                                Type = MirType.Void,
-                                LocalId = dstSlots[f],
-                                Args = { temps[f] },
-                                Location = ins.Location,
-                            });
-                        }
+                            Op = MirOp.StoreLocal,
+                            Type = MirType.Void,
+                            LocalId = dstSlots[f],
+                            Args = { fields[f] },
+                            Location = ins.Location,
+                        });
                     }
                     continue;
                 }

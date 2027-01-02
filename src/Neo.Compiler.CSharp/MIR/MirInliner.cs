@@ -15,6 +15,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using scfx::Neo.SmartContract.Framework.Attributes;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Runtime.CompilerServices;
 
@@ -39,8 +40,8 @@ internal static class MirInliner
         List<IMethodSymbol> directCallees,
         List<IMethodSymbol> externCallees)
     {
-        HashSet<IMethodSymbol> active = new(SymbolEqualityComparer.Default) { rootSymbol };
-        if (!InlineInto(fn, rootModel.Compilation, active, depth: 0))
+        HashSet<IMethodSymbol> recursive = new(SymbolEqualityComparer.Default);
+        if (!InlineInto(fn, rootModel.Compilation, [rootSymbol], recursive))
             return false;
         fn.RebuildCfgEdges();
 
@@ -65,87 +66,78 @@ internal static class MirInliner
     private static bool InlineInto(
         MirFunction caller,
         Compilation compilation,
-        HashSet<IMethodSymbol> active,
-        int depth)
+        ImmutableArray<IMethodSymbol> active,
+        HashSet<IMethodSymbol> recursive)
     {
-        if (depth >= MaxInlineDepth)
-            return true;
-
-        bool changed = true;
-        while (changed)
+        // Spliced calls have already had their turn at the next depth. Rescanning
+        // them here would reset the depth limit and repeatedly unroll recursion.
+        var calls = caller.Blocks.SelectMany(static b => b.Insts)
+            .Where(static ins => ins.Op == MirOp.CallDirect)
+            .ToArray();
+        foreach (MirInst callInst in calls)
         {
-            changed = false;
+            if (callInst.CalleeSymbol is not { } calleeSym || !CanInlineCandidate(calleeSym, active))
+                continue;
             int totalInsts = caller.Blocks.Sum(static b => b.Insts.Count);
             if (totalInsts >= MaxCallerInsts || caller.Locals.Count >= MaxCallerLocals)
                 return true;
 
-            for (int bi = 0; bi < caller.Blocks.Count; bi++)
+            if (calleeSym.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax calleeSyntax)
+                continue;
+
+            if (!compilation.ContainsSyntaxTree(calleeSyntax.SyntaxTree))
+                continue;
+            SemanticModel calleeModel = compilation.GetSemanticModel(calleeSyntax.SyntaxTree);
+            if (!MirBuilder.TryBuild(calleeSym, calleeSyntax, calleeModel, caller.IsCheckedDefault, out MirFunction? callee, out var nestedCalls, out _) ||
+                callee is null || nestedCalls is null)
             {
-                MirBlock block = caller.Blocks[bi];
-                int callIdx = -1;
-                for (int i = 0; i < block.Insts.Count; i++)
-                {
-                    MirInst ins = block.Insts[i];
-                    if (ins.Op != MirOp.CallDirect || ins.CalleeSymbol is null)
-                        continue;
-                    if (!CanInlineCandidate(ins.CalleeSymbol, active))
-                        continue;
-                    callIdx = i;
-                    break;
-                }
+                if (calleeSym.IsAggressiveInlineMethod())
+                    return false;
+                continue;
+            }
 
-                if (callIdx < 0)
-                    continue;
+            // Check even known recursive callees. A different path can put more methods on the cycle.
+            var path = active.Add(calleeSym);
+            foreach (IMethodSymbol target in nestedCalls)
+            {
+                int start = path.IndexOf(target, 0, path.Length, SymbolEqualityComparer.Default);
+                if (start >= 0)
+                    recursive.UnionWith(path.Skip(start));
+            }
+            if (recursive.Contains(calleeSym))
+                continue;
 
-                MirInst callInst = block.Insts[callIdx];
-                IMethodSymbol calleeSym = callInst.CalleeSymbol!;
-                if (calleeSym.DeclaringSyntaxReferences[0].GetSyntax() is not MethodDeclarationSyntax calleeSyntax)
-                    continue;
+            int calleeInsts = callee.Blocks.Sum(static b => b.Insts.Count);
+            if (callee.Blocks.Count == 0 ||
+                callee.Blocks.Count > MaxCalleeBlocks ||
+                calleeInsts > MaxCalleeInsts ||
+                totalInsts + calleeInsts > MaxCallerInsts ||
+                caller.Locals.Count + callee.Locals.Count > MaxCallerLocals)
+                continue;
 
-                if (!compilation.ContainsSyntaxTree(calleeSyntax.SyntaxTree))
-                    continue;
-                SemanticModel calleeModel = compilation.GetSemanticModel(calleeSyntax.SyntaxTree);
-                if (!MirBuilder.TryBuild(calleeSym, calleeSyntax, calleeModel, caller.IsCheckedDefault, out MirFunction? callee, out _, out _) ||
-                    callee is null)
-                {
-                    if (calleeSym.IsAggressiveInlineMethod())
-                        return false;
-                    continue;
-                }
-
-                int calleeInsts = callee.Blocks.Sum(static b => b.Insts.Count);
-                if (callee.Blocks.Count == 0 ||
+            if (active.Length < MaxInlineDepth)
+            {
+                if (!InlineInto(callee, compilation, path, recursive))
+                    return false;
+                calleeInsts = callee.Blocks.Sum(static b => b.Insts.Count);
+                if (recursive.Contains(calleeSym) ||
                     callee.Blocks.Count > MaxCalleeBlocks ||
                     calleeInsts > MaxCalleeInsts ||
                     totalInsts + calleeInsts > MaxCallerInsts ||
                     caller.Locals.Count + callee.Locals.Count > MaxCallerLocals)
                     continue;
-
-                if (depth + 1 < MaxInlineDepth && active.Add(calleeSym))
-                {
-                    bool ok = InlineInto(callee, compilation, active, depth + 1);
-                    active.Remove(calleeSym);
-                    if (!ok)
-                        return false;
-                    calleeInsts = callee.Blocks.Sum(static b => b.Insts.Count);
-                    if (callee.Blocks.Count > MaxCalleeBlocks ||
-                        calleeInsts > MaxCalleeInsts ||
-                        totalInsts + calleeInsts > MaxCallerInsts ||
-                        caller.Locals.Count + callee.Locals.Count > MaxCallerLocals)
-                        continue;
-                }
-
-                SpliceCallee(caller, block, callIdx, callInst, callee);
-                changed = true;
-                break;
             }
+
+            // An earlier splice may have moved this call to a continuation block.
+            MirBlock block = caller.Blocks.First(b => b.Insts.Contains(callInst));
+            SpliceCallee(caller, block, block.Insts.IndexOf(callInst), callInst, callee);
         }
         return true;
     }
 
-    private static bool CanInlineCandidate(IMethodSymbol symbol, HashSet<IMethodSymbol> active)
+    private static bool CanInlineCandidate(IMethodSymbol symbol, ImmutableArray<IMethodSymbol> active)
     {
-        if (active.Contains(symbol) ||
+        if (active.Contains(symbol, SymbolEqualityComparer.Default) ||
             !symbol.IsStatic ||
             symbol.MethodKind != MethodKind.Ordinary ||
             symbol.IsExtern ||

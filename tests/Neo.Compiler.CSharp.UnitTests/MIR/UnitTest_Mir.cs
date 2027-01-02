@@ -1251,6 +1251,126 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void TestArgumentSnapshotBeforeLaterWrite(bool tuple)
+    {
+        string type = tuple ? "(int X, int Y)" : "Pair";
+        string initializer = tuple ? "(a, b)" : "new Pair { X = a, Y = b }";
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public struct Pair { public int X; public int Y; }
+                private static int Read(int n, {{type}} v) => v.X * 10 + n;
+                public static int Calc(int a, int b)
+                {
+                    {{type}} p = {{initializer}};
+                    return Read(v: p, n: b > 0 ? ++p.X : 0);
+                }
+            }
+            """;
+
+        var result = Compile(source, useMir: true, emitDump: true);
+        string calc = result.ctx.DumpMir().Split("fn ").Single(s => s.StartsWith("Calc(", StringComparison.Ordinal));
+        Assert.IsFalse(calc.Contains("CallDirect Read(", StringComparison.Ordinal));
+        Assert.IsFalse(calc.Contains("CopyAggregate", StringComparison.Ordinal));
+        Assert.IsFalse(calc.Contains("AllocAggregate", StringComparison.Ordinal));
+        var contract = new TestEngine(true).Deploy<MathContract>(result.nef, result.manifest);
+        Assert.AreEqual(new BigInteger(50), contract.Calc(5, 0));
+        Assert.AreEqual(new BigInteger(56), contract.Calc(5, 1));
+    }
+
+    [TestMethod]
+    public void TestExternReceivesStructByValue()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public struct Pair { public int X; public int Y; }
+                [Neo.SmartContract.Framework.Attributes.OpCode(OpCode.SETITEM)]
+                private static extern void Set(Pair value, int index, int val);
+                public static int Calc(int a, int b)
+                {
+                    Pair p = new Pair { X = a, Y = 2 };
+                    Set(p, 0, b);
+                    return p.X;
+                }
+            }
+            """;
+
+        var result = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(result.ctx.DumpMir(), "CallExtern Set(");
+        CollectionAssert.Contains(Opcodes(result.nef), OpCode.SETITEM);
+        var contract = new TestEngine(true).Deploy<MathContract>(result.nef, result.manifest);
+        Assert.AreEqual(new BigInteger(5), contract.Calc(5, 7));
+    }
+
+    [TestMethod]
+    [DataRow("implicit", "p")]
+    [DataRow("explicit", "(int)p")]
+    public void TestExternConversionReceivesStructByValue(string conversion, string expression)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            public class Sample : SmartContract
+            {
+                public struct Pair
+                {
+                    public int X;
+                    [OpCode(OpCode.PUSH0), OpCode(OpCode.PUSH7), OpCode(OpCode.SETITEM), OpCode(OpCode.PUSH1)]
+                    public static extern {{conversion}} operator int(Pair value);
+                }
+                public static int Eval(int n)
+                {
+                    Pair p = new Pair { X = n };
+                    int result = {{expression}};
+                    return p.X * 10 + result;
+                }
+            }
+            """;
+
+        var compiled = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(compiled.ctx.DumpMir(), "CallExtern op_");
+        var contract = new TestEngine(true).Deploy<MultiContract>(compiled.nef, compiled.manifest);
+        Assert.AreEqual(new BigInteger(51), contract.Eval(5));
+    }
+
+    [TestMethod]
+    public void TestExternIndexerReceivesStructByValue()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            using Neo.SmartContract.Framework.Attributes;
+            public class Sample : SmartContract
+            {
+                public struct Pair
+                {
+                    public int X;
+                    public extern int this[Pair value]
+                    {
+                        [OpCode(OpCode.NIP), OpCode(OpCode.PUSH0), OpCode(OpCode.PUSH7), OpCode(OpCode.SETITEM), OpCode(OpCode.PUSH1)]
+                        get;
+                    }
+                }
+                public static int Eval(int n)
+                {
+                    Pair p = new Pair { X = n };
+                    int result = p[p];
+                    return p.X * 10 + result;
+                }
+            }
+            """;
+
+        var compiled = Compile(source, useMir: true, emitDump: true);
+        StringAssert.Contains(compiled.ctx.DumpMir(), "CallExtern get_Item(");
+        var contract = new TestEngine(true).Deploy<MultiContract>(compiled.nef, compiled.manifest);
+        Assert.AreEqual(new BigInteger(51), contract.Eval(5));
+    }
+
+    [TestMethod]
     public void TestInlineSroa()
     {
         const string source = """
@@ -1365,10 +1485,52 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
-    [DataRow(CompilationOptions.OptimizationType.None)]
-    [DataRow(CompilationOptions.OptimizationType.Basic)]
-    [DataRow(CompilationOptions.OptimizationType.All)]
-    public void TestReturnSequencePoints(CompilationOptions.OptimizationType mode)
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void TestDirectCallSequencePoint(CompilationOptions.OptimizationType mode, bool useNeoIr)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public static int Eval(int n)
+                {
+                    if (n <= 0) return 0;
+                    return Eval(n - 1) + 1;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.UseMir = true;
+        options.EmitMirDump = true;
+        options.UseNeoIr = useNeoIr;
+        options.Optimize = mode;
+        options.Debug = CompilationOptions.DebugType.Extended;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        StringAssert.Contains(context.DumpMir(), "CallDirect Eval(");
+
+        var (nef, manifest, json) = context.CreateResults();
+        int entry = manifest.Abi.GetMethod("eval", 1)!.Offset;
+        var call = nef.Script.EnumerateInstructions().Single(i =>
+            i.instruction.OpCode is OpCode.CALL or OpCode.CALL_L &&
+            i.address + (i.instruction.OpCode == OpCode.CALL ? i.instruction.TokenI8 : i.instruction.TokenI32) == entry);
+        var points = NeoDebugInfo.FromDebugInfoJson(json).Methods.SelectMany(m => m.SequencePoints);
+        Assert.AreEqual(7, points.Where(p => p.Address == call.address).Select(p => p.Start.Line).Distinct().Single());
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None, false)]
+    [DataRow(CompilationOptions.OptimizationType.None, true)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, false)]
+    [DataRow(CompilationOptions.OptimizationType.Basic, true)]
+    [DataRow(CompilationOptions.OptimizationType.All, false)]
+    [DataRow(CompilationOptions.OptimizationType.All, true)]
+    public void TestReturnSequencePoints(CompilationOptions.OptimizationType mode, bool useNeoIr)
     {
         const string source = """
             using Neo.SmartContract.Framework;
@@ -1384,6 +1546,7 @@ public class UnitTest_Mir
             """;
         var options = TestHelper.CreateDefaultOptions();
         options.Optimize = mode;
+        options.UseNeoIr = useNeoIr;
         options.UseMir = true;
         options.EmitMirDump = true;
         options.Debug = CompilationOptions.DebugType.Extended;
@@ -1394,6 +1557,15 @@ public class UnitTest_Mir
         var (nef, _, json) = context.CreateResults();
         var points = NeoDebugInfo.FromDebugInfoJson(json).Methods.Single().SequencePoints;
         var instructions = nef.Script.EnumerateInstructions().ToArray();
+        // Removed jumps can leave duplicate points, but all must agree on the line.
+        int LineAt(int address) => points.Where(p => p.Address == address).Select(p => p.Start.Line).Distinct().Single();
+        foreach (var (value, line) in new[] { (23, 7), (45, 8) })
+        {
+            var push = instructions.Single(i => i.instruction.OpCode == OpCode.PUSHINT8 && i.instruction.TokenI8 == value);
+            Assert.AreEqual(line, LineAt(push.address));
+        }
+
+
         var returns = 0;
         for (int i = 1; i < instructions.Length; i++)
         {
@@ -1401,12 +1573,13 @@ public class UnitTest_Mir
                 continue;
 
             // The preceding push (or jump to a shared RET) belongs to the same return statement.
-            int line = points.Single(p => p.Address == instructions[i - 1].address).Start.Line;
+            int line = LineAt(instructions[i - 1].address);
             Assert.IsTrue(line is 7 or 8);
-            Assert.AreEqual(line, points.SingleOrDefault(p => p.Address == instructions[i].address).Start.Line);
+            Assert.AreEqual(line, LineAt(instructions[i].address));
             returns++;
         }
-        Assert.AreEqual(mode == CompilationOptions.OptimizationType.None ? 1 : 2, returns);
+        bool separateReturns = useNeoIr || mode == CompilationOptions.OptimizationType.All;
+        Assert.AreEqual(separateReturns ? 2 : 1, returns);
     }
 
     [TestMethod]
@@ -1717,6 +1890,58 @@ public class UnitTest_Mir
         Assert.AreEqual(new BigInteger(int.MinValue / 2), cleanContract.Calc(int.MinValue, 2));
         Assert.AreEqual(new BigInteger(35), cleanContract.Calc(5, 0));
         Assert.AreEqual(BigInteger.Zero, cleanContract.Calc(20, -1));
+    }
+
+    [TestMethod]
+    [DataRow("Count(n - 1)")]
+    [DataRow("Next(n - 1)")]
+    public void TestRecursiveHelperIsNotUnrolled(string step)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                private static int Count(int n)
+                {
+                    if (n <= 0) return 0;
+                    return {{step}} + 1;
+                }
+                private static int Next(int n) => Count(n);
+                private static int Twice(int x) => x * 2;
+                public static int Eval(int n) => Count(n) + Twice(n);
+            }
+            """;
+
+        var result = Compile(source, useMir: true, emitDump: true);
+        string eval = result.ctx.DumpMir().Split("fn ").Single(s => s.StartsWith("Eval(", StringComparison.Ordinal));
+        StringAssert.Contains(eval, "CallDirect Count(");
+        Assert.IsFalse(eval.Contains("BrIf", StringComparison.Ordinal));
+        Assert.IsFalse(eval.Contains("CallDirect Twice(", StringComparison.Ordinal));
+        var contract = new TestEngine(true).Deploy<MultiContract>(result.nef, result.manifest);
+        Assert.AreEqual(new BigInteger(15), contract.Eval(5));
+    }
+
+    [TestMethod]
+    [DataRow("Step(n - 1) + 1", 6)]
+    [DataRow("Next(n - 1) + Step(n - 1)", 32)]
+    [DataRow("Step(n - 1) + Next(n - 1)", 32)]
+    public void TestInlineCycleThroughEntry(string expression, int expected)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public static int Eval(int n) => n <= 0 ? 1 : {{expression}};
+                private static int Step(int n) => Next(n);
+                private static int Next(int n) => Eval(n);
+            }
+            """;
+
+        var result = Compile(source, useMir: true, emitDump: true);
+        string eval = result.ctx.DumpMir().Split("fn ").Single(s => s.StartsWith("Eval(", StringComparison.Ordinal));
+        StringAssert.Contains(eval, "CallDirect Step(");
+        var contract = new TestEngine(true).Deploy<MultiContract>(result.nef, result.manifest);
+        Assert.AreEqual(new BigInteger(expected), contract.Eval(5));
     }
 
     [TestMethod]

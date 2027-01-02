@@ -18,6 +18,7 @@ using Microsoft.CodeAnalysis.Operations;
 using scfx::Neo.SmartContract.Framework.Attributes;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Numerics;
 
@@ -1142,7 +1143,7 @@ internal sealed class MirBuilder
         {
             if (conv.OperatorMethod is { } opMethod && HasDeclarativeExtern(opMethod))
             {
-                if (!TryVisitExpr(conv.Operand, out int opSrc, discardResult: false))
+                if (!TryVisitArgument(conv.Operand, opMethod.Parameters[0], out int opSrc))
                     return false;
                 _externCallees.Add(opMethod);
                 result = Emit(new MirInst
@@ -1740,14 +1741,8 @@ internal sealed class MirBuilder
                     return false;
                 callInst.Args.Add(recvVal);
             }
-            int[] argVals = new int[getter.Parameters.Length];
-            for (int i = 0; i < propRef.Arguments.Length; i++)
-            {
-                IArgumentOperation arg = propRef.Arguments[i];
-                if (arg.Parameter is null || !TryVisitExpr(arg.Value, out int v, discardResult: false))
-                    return false;
-                argVals[arg.Parameter.Ordinal] = v;
-            }
+            if (!TryVisitArguments(propRef.Arguments, getter, out var argVals))
+                return false;
             callInst.Args.AddRange(argVals);
             _externCallees.Add(getter);
             result = Emit(callInst);
@@ -1813,17 +1808,8 @@ internal sealed class MirBuilder
                     return false;
                 extInst.Args.Add(recvVal);
             }
-            int[] extArgs = new int[target.Parameters.Length];
-            for (int i = 0; i < call.Arguments.Length; i++)
-            {
-                IArgumentOperation arg = call.Arguments[i];
-                if (arg.Parameter is null)
-                    return false;
-                int ordinal = arg.Parameter.Ordinal;
-                if (!TryVisitExpr(arg.Value, out int v, discardResult: false))
-                    return false;
-                extArgs[ordinal] = v;
-            }
+            if (!TryVisitArguments(call.Arguments, target, out var extArgs))
+                return false;
             extInst.Args.AddRange(extArgs);
             _externCallees.Add(target);
             result = Emit(extInst);
@@ -1841,22 +1827,9 @@ internal sealed class MirBuilder
             target.Parameters.Any(static p => p.RefKind != RefKind.None || p.IsParams))
             return false;
 
-        if (!MirType.TryFromRoslyn(target.ReturnType, out MirType retType))
+        if (!MirType.TryFromRoslyn(target.ReturnType, out MirType retType) ||
+            !TryVisitArguments(call.Arguments, target, out var argVals))
             return false;
-
-        int[] argVals = new int[target.Parameters.Length];
-        for (int i = 0; i < call.Arguments.Length; i++)
-        {
-            IArgumentOperation arg = call.Arguments[i];
-            if (arg.Parameter is null)
-                return false;
-            int ordinal = arg.Parameter.Ordinal;
-            if (!TryVisitExpr(arg.Value, out int v, discardResult: false))
-                return false;
-            if (MirType.TryFromRoslyn(arg.Parameter.Type, out MirType pt))
-                v = MaybeCopyAggregate(arg.Value, v, pt);
-            argVals[ordinal] = v;
-        }
 
         _directCallees.Add(target);
         MirInst callInst = new()
@@ -1870,6 +1843,28 @@ internal sealed class MirBuilder
         callInst.Args.AddRange(argVals);
         result = Emit(callInst);
         _ = discardResult;
+        return true;
+    }
+
+    private bool TryVisitArguments(ImmutableArray<IArgumentOperation> arguments, IMethodSymbol target, out int[] values)
+    {
+        // Evaluate and copy in source order, then pass the values in parameter order.
+        values = new int[target.Parameters.Length];
+        foreach (var arg in arguments)
+        {
+            if (arg.Parameter is null || !TryVisitArgument(arg.Value, arg.Parameter, out int value))
+                return false;
+            values[arg.Parameter.Ordinal] = value;
+        }
+        return true;
+    }
+
+    private bool TryVisitArgument(IOperation argument, IParameterSymbol parameter, out int value)
+    {
+        if (!TryVisitExpr(argument, out value, discardResult: false))
+            return false;
+        if (MirType.TryFromRoslyn(parameter.Type, out MirType type))
+            value = MaybeCopyAggregate(argument, value, type);
         return true;
     }
 

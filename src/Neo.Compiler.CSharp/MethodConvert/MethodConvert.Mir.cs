@@ -108,7 +108,11 @@ internal partial class MethodConvert
     internal Instruction EmitMirReturn(LocationInformation? loc) =>
         EmitMirJump(OpCode.JMP_L, _returnTarget, loc);
 
-    internal void EmitCallDirect(MethodConvert target) => EmitCall(target);
+    internal void EmitCallDirect(MethodConvert target, LocationInformation? loc)
+    {
+        using var sequencePoint = new SequencePointInserter(_instructions, loc);
+        EmitCall(target);
+    }
 
     internal void EmitExternInline(MethodConvert target, LocationInformation? loc)
     {

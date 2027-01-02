@@ -572,7 +572,7 @@ internal static class MirLowerer
                         // CallingConvention.Cdecl pushes arguments in reverse order so LDARG0 is arg 0.
                         for (int i = ins.Args.Count - 1; i >= 0; i--)
                             EmitValue(ins.Args[i], loc);
-                        method.EmitCallDirect(callees[ins.CalleeSymbol!]);
+                        method.EmitCallDirect(callees[ins.CalleeSymbol!], loc);
                         break;
 
                     case MirOp.CallExtern:
