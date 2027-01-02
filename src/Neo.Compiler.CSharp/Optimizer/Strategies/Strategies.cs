@@ -38,12 +38,14 @@ namespace Neo.Optimizer
             graph.ApplyConstantConditionalJumps();
             graph.HoistLoopInvariants();
             graph.NormalizeJumps();
+            graph.InvertConditionalJumpsOverUnconditionalJumps();
             graph.EliminateRedundantCopies();
             graph.CollapseAdjacentReturns();
             graph.SimplifyStackPermutations();
             graph.RemoveUnreachable();
             graph.EliminateCommonSubexpressions();
             graph.NormalizeJumps();
+            graph.InvertConditionalJumpsOverUnconditionalJumps();
             graph.CollapseAdjacentReturns();
             graph.ReuseStoredExpressions();
             graph.RemoveUnusedMethodTokens();
