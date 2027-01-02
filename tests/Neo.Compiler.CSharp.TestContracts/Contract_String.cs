@@ -82,6 +82,18 @@ namespace Neo.Compiler.CSharp.TestContracts
             return str.Contains(c);
         }
 
+        public static bool ContainsEmpty(string value) => value.Contains("");
+
+        public static bool ContainsAscii(string value) => value.Contains(value: 'x');
+
+        public static bool ContainsUtf8Char(string value) => value.Contains('é');
+
+        public static bool ContainsNullChar(string value) => value.Contains('\0');
+
+        public static bool ContainsSurrogate(string value) => value.Contains('\uD800');
+
+        public static bool ContainsValue(string source, string value) => source.Contains(value: value);
+
         public static bool TestStartsWith(string str)
         {
             return str.StartsWith("world");

@@ -173,13 +173,11 @@ internal partial class MethodConvert
 
     private static void HandleStringContains(MethodConvert methodConvert, SemanticModel model, IMethodSymbol symbol, ExpressionSyntax? instanceExpression, IReadOnlyList<SyntaxNode>? arguments)
     {
-        if (arguments is not null)
-            methodConvert.PrepareArgumentsForMethod(model, symbol, arguments);
-        if (symbol.Parameters.Length == 1 && symbol.Parameters[0].Type.SpecialType == SpecialType.System_Char)
-            methodConvert.ConvertCharToUtf8(toByteString: false);
-        if (instanceExpression is not null)
-            methodConvert.ConvertExpression(model, instanceExpression);
-        methodConvert.CallContractMethod(NativeContract.StdLib.Hash, "memorySearch", 2, true);
+        if (symbol.Parameters[0].Type.SpecialType == SpecialType.System_Char)
+            HandleStringIndexOfChar(methodConvert, model, symbol, instanceExpression, arguments);
+        else
+            HandleStringIndexOf(methodConvert, model, symbol, instanceExpression, arguments);
+
         methodConvert.Push0();
         methodConvert.Ge();
     }
