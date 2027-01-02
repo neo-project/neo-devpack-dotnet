@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler.MIR;
 using Neo.Optimizer;
 using Neo.SmartContract.Testing;
+using Neo.SmartContract.Testing.Coverage;
 using Neo.SmartContract.Testing.Exceptions;
 using Neo.VM;
 using System;
@@ -1339,6 +1340,51 @@ public class UnitTest_Mir
         var paramContract = new TestEngine(true).Deploy<MathContract>(paramRes.nef, paramRes.manifest);
         Assert.AreEqual(new BigInteger(10), paramContract.Calc(4, 6));
         Assert.ThrowsExactly<TestException>(() => paramContract.Calc(0, -1));
+    }
+
+    [TestMethod]
+    [DataRow(CompilationOptions.OptimizationType.None)]
+    [DataRow(CompilationOptions.OptimizationType.Basic)]
+    [DataRow(CompilationOptions.OptimizationType.All)]
+    public void TestReturnSequencePoints(CompilationOptions.OptimizationType mode)
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Contract : SmartContract
+            {
+                public static int Eval(int x)
+                {
+                    if (x == 1)
+                        return 23;
+                    return 45;
+                }
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.Optimize = mode;
+        options.UseMir = true;
+        options.EmitMirDump = true;
+        options.Debug = CompilationOptions.DebugType.Extended;
+        var context = TestHelper.CompileSingleContract(source, options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        StringAssert.Contains(context.DumpMir(), "fn Eval(");
+
+        var (nef, _, json) = context.CreateResults();
+        var points = NeoDebugInfo.FromDebugInfoJson(json).Methods.Single().SequencePoints;
+        var instructions = nef.Script.EnumerateInstructions().ToArray();
+        var returns = 0;
+        for (int i = 1; i < instructions.Length; i++)
+        {
+            if (instructions[i].instruction.OpCode != OpCode.RET)
+                continue;
+
+            // The preceding push (or jump to a shared RET) belongs to the same return statement.
+            int line = points.Single(p => p.Address == instructions[i - 1].address).Start.Line;
+            Assert.IsTrue(line is 7 or 8);
+            Assert.AreEqual(line, points.SingleOrDefault(p => p.Address == instructions[i].address).Start.Line);
+            returns++;
+        }
+        Assert.AreEqual(mode == CompilationOptions.OptimizationType.None ? 1 : 2, returns);
     }
 
     [TestMethod]

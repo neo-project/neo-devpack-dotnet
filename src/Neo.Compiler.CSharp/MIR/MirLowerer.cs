@@ -274,6 +274,7 @@ internal static class MirLowerer
                 method.RecordMirLocal(l.Symbol, aggSlot.Index);
         }
 
+        LocationInformation? returnLocation = null;
         for (int bi = 0; bi < fn.Blocks.Count; bi++)
         {
             MirBlock b = fn.Blocks[bi];
@@ -658,6 +659,8 @@ internal static class MirLowerer
                         if (ins.Args.Count > 0)
                             EmitValue(ins.Args[0], loc);
                         method.EmitMirReturn(loc);
+                        if (loc?.Source is not null)
+                            returnLocation = loc;
                         break;
 
                     case MirOp.Throw:
@@ -689,6 +692,11 @@ internal static class MirLowerer
                 method.EmitMirOp(OpCode.NOP, null);
             blkTarget.Instruction = method.Instructions[startCount];
         }
+
+        // FinalizeMethod turns a trailing sequence point into the shared RET.
+        // Keep the last return's location when its jump is removed.
+        if (returnLocation is not null)
+            method.EmitMirOp(OpCode.NOP, returnLocation);
 
         return true;
     }
