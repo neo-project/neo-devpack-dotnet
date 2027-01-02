@@ -115,6 +115,32 @@ namespace Neo.Compiler
 
         internal bool IsNeoIrVerificationEnabled => _verifyIr ?? ResolveDefaultNeoIrEnabled();
 
+        /// <summary>
+        /// Environment variable that enables the experimental Typed SSA MIR pipeline when
+        /// <see cref="UseMir"/> is not explicitly set.
+        /// </summary>
+        public const string UseMirEnvironmentVariable = "NEO_COMPILER_USE_MIR";
+
+        private bool? _useMir;
+        internal bool HasExplicitMirOption => _useMir.HasValue;
+
+        /// <summary>
+        /// Gets or sets whether the experimental IOperation -> Typed SSA MIR pipeline runs
+        /// for supported ordinary static methods (defaults to <see langword="false"/>).
+        /// Setting this explicitly overrides <see cref="UseMirEnvironmentVariable"/>.
+        /// </summary>
+        public bool UseMir
+        {
+            get => _useMir ?? ParseBooleanEnvironmentFlag(Environment.GetEnvironmentVariable(UseMirEnvironmentVariable));
+            set => _useMir = value;
+        }
+
+        /// <summary>
+        /// Gets or sets whether lowered MIR dumps are recorded for <see cref="CompilationContext.DumpMir"/>
+        /// and CLI <c>--dump-mir</c> output.
+        /// </summary>
+        public bool EmitMirDump { get; set; }
+
         private bool ResolveDefaultNeoIrEnabled()
         {
             if (_useNeoIr.HasValue)

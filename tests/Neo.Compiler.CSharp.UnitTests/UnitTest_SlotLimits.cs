@@ -25,9 +25,33 @@ public class UnitTest_SlotLimits
     }
 
     [TestMethod]
-    public void Methods_WithMoreThan255Locals_FailCompilationCleanly()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Methods_With255Locals_CompileSuccessfully(bool useMir)
     {
-        var context = TestHelper.CompileSingleContract(BuildLocalOverflowSource(256));
+        var options = TestHelper.CreateDefaultOptions();
+        options.UseMir = useMir;
+        options.EmitMirDump = useMir;
+        var context = TestHelper.CompileSingleContract(BuildLocalSlotSource(255), options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        if (useMir)
+            StringAssert.Contains(context.DumpMir(), "fn Main(");
+
+        var main = context.CreateManifest().Abi.GetMethod("main", 1);
+        Assert.IsNotNull(main);
+        var instruction = context.CreateExecutable().Script.GetInstruction(main.Offset);
+        Assert.AreEqual(OpCode.INITSLOT, instruction.OpCode);
+        Assert.AreEqual(byte.MaxValue, instruction.TokenU8);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Methods_WithMoreThan255Locals_FailCompilationCleanly(bool useMir)
+    {
+        var options = TestHelper.CreateDefaultOptions();
+        options.UseMir = useMir;
+        var context = TestHelper.CompileSingleContract(BuildLocalSlotSource(256), options);
         Assert.IsFalse(context.Success, "Compilation should fail cleanly when local count exceeds the VM slot limit.");
         StringAssert.Contains(string.Join(Environment.NewLine, context.Diagnostics.Select(p => p.ToString())), "255 local");
     }
@@ -95,12 +119,17 @@ public class Contract : SmartContract
 """;
     }
 
-    private static string BuildLocalOverflowSource(int localCount)
+    private static string BuildLocalSlotSource(int localCount)
     {
+        // Load all runtime values before using any of them so all slots are live at once.
         var body = new StringBuilder();
         for (var i = 0; i < localCount; i++)
         {
-            body.Append("        int v").Append(i).Append(" = ").Append(i).AppendLine(";");
+            body.AppendLine($"        int v{i} = values[{i}];");
+        }
+        for (var i = 1; i < localCount; i++)
+        {
+            body.AppendLine($"        v0 ^= v{i};");
         }
 
         return $$"""
@@ -108,9 +137,9 @@ using Neo.SmartContract.Framework;
 
 public class Contract : SmartContract
 {
-    public static int Main()
+    public static int Main(int[] values)
     {
-{{body}}        return 0;
+{{body}}        return v0;
     }
 }
 """;

@@ -123,6 +123,9 @@ namespace Neo.Compiler
             var assemblyOption = new Option<bool>("--assembly") { Description = "Indicates whether to generate assembly." };
             var neoIrOption = new Option<bool>("--neoir") { Description = "Explicitly enable the NeoIR pipeline (enabled by default when --optimize is not None)." };
             var noNeoIrOption = new Option<bool>("--no-neoir") { Description = "Disable the default NeoIR optimization and verification pipeline." };
+            var mirOption = new Option<bool>("--mir") { Description = "Enable the experimental Typed SSA MIR pipeline for supported methods." };
+            var noMirOption = new Option<bool>("--no-mir") { Description = "Disable the Typed SSA MIR pipeline." };
+            var dumpMirOption = new Option<bool>("--dump-mir") { Description = "Emit lowered Typed SSA MIR dumps (.mir.txt)." };
             var irOption = new Option<bool>("--ir") { Description = "Emit a Stack-SSA annotated NeoIR dump (.ir.txt)." };
             var verifyIrOption = new Option<bool>("--verify-ir") { Description = "Run compile-time NeoIR stack and slot verification." };
             var optimizeIrOption = new Option<bool>("--optimize-ir") { Description = "Run multi-pass NeoIR optimizations and lower back to NEF." };
@@ -151,6 +154,9 @@ namespace Neo.Compiler
             rootCommand.Options.Add(assemblyOption);
             rootCommand.Options.Add(neoIrOption);
             rootCommand.Options.Add(noNeoIrOption);
+            rootCommand.Options.Add(mirOption);
+            rootCommand.Options.Add(noMirOption);
+            rootCommand.Options.Add(dumpMirOption);
             rootCommand.Options.Add(irOption);
             rootCommand.Options.Add(verifyIrOption);
             rootCommand.Options.Add(optimizeIrOption);
@@ -184,6 +190,7 @@ namespace Neo.Compiler
                     Checked = parseResult.GetValue(checkedOption),
                     Assembly = parseResult.GetValue(assemblyOption),
                     EmitIr = parseResult.GetValue(irOption),
+                    EmitMirDump = parseResult.GetValue(dumpMirOption),
                     CompareIr = parseResult.GetValue(compareIrOption),
                     GenerateArtifacts = parseResult.GetValue(generateArtifactsOption),
                     SecurityAnalysis = parseResult.GetValue(securityAnalysisOption),
@@ -207,6 +214,17 @@ namespace Neo.Compiler
                     Console.Error.WriteLine(cliError);
                     return 1;
                 }
+                bool explicitMir = parseResult.GetResult(mirOption) is { Implicit: false };
+                bool explicitNoMir = parseResult.GetResult(noMirOption) is { Implicit: false } && parseResult.GetValue(noMirOption);
+                if (explicitMir && explicitNoMir)
+                {
+                    Console.Error.WriteLine("Options --mir and --no-mir cannot be used together.");
+                    return 1;
+                }
+                if (explicitMir)
+                    options.UseMir = parseResult.GetValue(mirOption);
+                else if (explicitNoMir)
+                    options.UseMir = false;
                 int result;
                 try
                 {
@@ -416,6 +434,11 @@ namespace Neo.Compiler
                 string extension = Path.GetExtension(path).ToLowerInvariant();
                 if (extension == ".nef")
                 {
+                    if (options.HasExplicitMirOption || options.EmitMirDump)
+                    {
+                        Console.Error.WriteLine("MIR options (--mir, --no-mir, --dump-mir) require C# source or project input and cannot be used with a precompiled .nef file.");
+                        return 1;
+                    }
                     if (options.HasExplicitNeoIrOption || options.EmitIr || options.CompareIr ||
                         options.Optimize.HasFlag(CompilationOptions.OptimizationType.NeoIr))
                     {
@@ -870,6 +893,15 @@ namespace Neo.Compiler
                         return 1;
                     }
                     WriteInfo(options, $"Created {irPath}");
+                }
+                if (options.EmitMirDump)
+                {
+                    var mirPath = Path.Combine(outputFolder, $"{baseName}.mir.txt");
+                    if (!TryFileOperation("write", mirPath, () => File.WriteAllText(mirPath, context.DumpMir())))
+                    {
+                        return 1;
+                    }
+                    WriteInfo(options, $"Created {mirPath}");
                 }
                 if (options.IsNeoIrOptimizationEnabled && context.LastIrOptimizationReport is { } irReport)
                 {

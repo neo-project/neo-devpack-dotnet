@@ -54,7 +54,7 @@ internal partial class MethodConvert
     /// </summary>
     /// <param name="receiverType">The type of the expression the field is read from, if it is known.</param>
     /// <param name="field">The field being accessed.</param>
-    private static int GetFieldIndex(ITypeSymbol? receiverType, IFieldSymbol field)
+    internal static int GetFieldIndex(ITypeSymbol? receiverType, IFieldSymbol field)
     {
         int tupleIndex = GetTupleElementIndex(receiverType, field);
         return tupleIndex >= 0 ? tupleIndex : GetInstanceFieldIndex(field);

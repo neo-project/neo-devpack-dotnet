@@ -21,7 +21,8 @@ namespace Neo.Compiler.CSharp.UnitTests
         public void Init()
         {
             Engine.SetTransactionSigners(TestEngine.CreateSigner(UInt160.Parse("0102030405060708090A0102030405060708090A")));
-            var c1 = Engine.Deploy<Contract1>(Contract1.Nef, Contract1.Manifest);
+            var (nef, manifest, _) = TestHelper.CompileClassicFixture("Contract1.cs").CreateResults();
+            var c1 = Engine.Deploy<Contract1>(nef, manifest);
             Assert.AreEqual("0x7c33896ab9f7a57684db6030f0e776c55d06ac09", c1.Hash.ToString());
         }
 

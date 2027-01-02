@@ -476,7 +476,9 @@ public partial class UnitTest_NeoIr
             }
             """;
 
+        // Keep MIR from coalescing slots before the NeoIR allocator runs.
         CompilationOptions baseOpts = TestHelper.CreateDefaultOptions();
+        baseOpts.UseMir = false;
         baseOpts.Optimize = CompilationOptions.OptimizationType.Basic;
         baseOpts.OptimizeIr = false;
         CompilationContext baseCtx = TestHelper.CompileSingleContract(source, baseOpts);
@@ -485,6 +487,7 @@ public partial class UnitTest_NeoIr
         Assert.IsGreaterThanOrEqualTo(9, baseFn.LocalSlotCount);
 
         CompilationOptions irOpts = TestHelper.CreateDefaultOptions();
+        irOpts.UseMir = false;
         irOpts.Optimize = CompilationOptions.OptimizationType.Basic;
         irOpts.UseNeoIr = true;
         CompilationContext irCtx = TestHelper.CompileSingleContract(source, irOpts);

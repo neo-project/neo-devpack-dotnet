@@ -25,7 +25,8 @@ namespace Neo.Compiler.CSharp.UnitTests.SecurityAnalyzer
         [TestMethod]
         public void Test_UnboundedOperation()
         {
-            var result = UnboundedOperationAnalyzer.AnalyzeUnboundedOperations(NefFile, Manifest, null);
+            var (nef, manifest, _) = TestHelper.CompileClassicFixture("Contract_SecurityAnalyzer/Contract_UnboundedOperation.cs").CreateResults();
+            var result = UnboundedOperationAnalyzer.AnalyzeUnboundedOperations(nef, manifest, null);
             // The for loop in Sum currently compiles into a single backward jump at address 86.
             Assert.AreEqual(1, result.backwardJumpAddresses.Count);
             Assert.AreEqual(86, result.backwardJumpAddresses[0]);
