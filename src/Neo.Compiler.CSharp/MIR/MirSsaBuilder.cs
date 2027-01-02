@@ -381,10 +381,13 @@ internal static class MirSsaBuilder
             }
         }
 
-        if (reachable.Count == fn.Blocks.Count)
-            return;
+        if (reachable.Count != fn.Blocks.Count)
+        {
+            fn.Blocks.RemoveAll(b => !reachable.Contains(b.Id));
+            fn.RebuildCfgEdges();
+        }
 
-        fn.Blocks.RemoveAll(b => !reachable.Contains(b.Id));
+        // Folding a branch can remove an edge while both blocks remain reachable.
         foreach (MirBlock b in fn.Blocks)
         {
             foreach (MirInst ins in b.Insts)
@@ -393,7 +396,7 @@ internal static class MirSsaBuilder
                     break;
                 for (int i = ins.PhiBlocks.Count - 1; i >= 0; i--)
                 {
-                    if (!reachable.Contains(ins.PhiBlocks[i]))
+                    if (!b.Preds.Contains(ins.PhiBlocks[i]))
                     {
                         ins.PhiBlocks.RemoveAt(i);
                         ins.Args.RemoveAt(i);
@@ -401,6 +404,5 @@ internal static class MirSsaBuilder
                 }
             }
         }
-        fn.RebuildCfgEdges();
     }
 }

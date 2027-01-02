@@ -172,7 +172,10 @@ internal sealed class MirType : IEquatable<MirType>
         }
     }
 
-    public static bool TryFromRoslyn(ITypeSymbol? symbol, out MirType type)
+    public static bool TryFromRoslyn(ITypeSymbol? symbol, out MirType type) =>
+        TryFromRoslyn(symbol, allowAggregate: true, out type);
+
+    private static bool TryFromRoslyn(ITypeSymbol? symbol, bool allowAggregate, out MirType type)
     {
         type = Unknown;
         if (symbol is null)
@@ -205,7 +208,7 @@ internal sealed class MirType : IEquatable<MirType>
                 type = Bytes;
                 return true;
             }
-            if (TryFromRoslyn(arrSym.ElementType, out MirType elemType) && elemType.IsScalar)
+            if (TryFromRoslyn(arrSym.ElementType, allowAggregate: false, out MirType elemType) && elemType.IsScalar)
             {
                 type = ArrayOf(elemType);
                 return true;
@@ -226,7 +229,7 @@ internal sealed class MirType : IEquatable<MirType>
             return true;
         }
         if (symbol.TypeKind == TypeKind.Enum && symbol is INamedTypeSymbol { EnumUnderlyingType: not null } enumSym)
-            return TryFromRoslyn(enumSym.EnumUnderlyingType, out type);
+            return TryFromRoslyn(enumSym.EnumUnderlyingType, allowAggregate: false, out type);
 
         switch (symbol.SpecialType)
         {
@@ -247,7 +250,9 @@ internal sealed class MirType : IEquatable<MirType>
             return true;
         }
 
-        if (symbol is INamedTypeSymbol { IsValueType: true } named &&
+        // Array elements and aggregate fields must be scalar. Reject a nested
+        // aggregate before walking its fields, including back through an array.
+        if (allowAggregate && symbol is INamedTypeSymbol { IsValueType: true } named &&
             symbol.SpecialType == SpecialType.None &&
             named.OriginalDefinition.SpecialType != SpecialType.System_Nullable_T)
         {
@@ -256,7 +261,7 @@ internal sealed class MirType : IEquatable<MirType>
                 var fields = new MirType[named.TupleElements.Length];
                 for (int i = 0; i < named.TupleElements.Length; i++)
                 {
-                    if (!TryFromRoslyn(named.TupleElements[i].Type, out MirType elemType) || !elemType.IsScalar)
+                    if (!TryFromRoslyn(named.TupleElements[i].Type, allowAggregate: false, out MirType elemType) || !elemType.IsScalar)
                         return false;
                     fields[i] = elemType;
                 }
@@ -272,7 +277,7 @@ internal sealed class MirType : IEquatable<MirType>
                 var fields = new MirType[instanceFields.Length];
                 for (int i = 0; i < instanceFields.Length; i++)
                 {
-                    if (!TryFromRoslyn(instanceFields[i].Type, out MirType fieldType) || !fieldType.IsScalar)
+                    if (!TryFromRoslyn(instanceFields[i].Type, allowAggregate: false, out MirType fieldType) || !fieldType.IsScalar)
                         return false;
                     fields[i] = fieldType;
                 }

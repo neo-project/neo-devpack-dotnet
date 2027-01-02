@@ -816,6 +816,58 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
+    public void TestRejectNestedAggregatesWithoutRejectingScalarArrays()
+    {
+        const string src = """
+            public struct Node { public Node[] Children; }
+            public enum Code : byte { A }
+            public struct Scalar { public Code X; public int[][] Values; public System.Numerics.BigInteger Y; }
+            public struct Nested { public Scalar Value; }
+            """;
+        var comp = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+            "test",
+            [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(src)],
+            TestHelper.CompilerReferences.Value.All);
+        var node = comp.GetTypeByMetadataName("Node");
+        var scalar = comp.GetTypeByMetadataName("Scalar");
+        Assert.IsNotNull(node);
+        Assert.IsNotNull(scalar);
+        Assert.IsFalse(MirType.TryFromRoslyn(node, out _));
+        Assert.IsFalse(MirType.TryFromRoslyn(comp.CreateArrayTypeSymbol(scalar), out _));
+        var nested = comp.GetTypeByMetadataName("Nested");
+        Assert.IsNotNull(nested);
+        Assert.IsFalse(MirType.TryFromRoslyn(nested, out _));
+        Assert.IsTrue(MirType.TryFromRoslyn(scalar, out MirType scalarType));
+        Assert.IsTrue(scalarType.IsAggregate);
+        Assert.AreEqual(MirType.Byte, scalarType.Fields[0]);
+        Assert.AreEqual(MirType.ArrayOf(MirType.ArrayOf(MirType.Int32)), scalarType.Fields[1]);
+        Assert.AreEqual(MirType.BigInt, scalarType.Fields[2]);
+    }
+
+    [TestMethod]
+    public void TestPrunePhiInputFromRemovedEdge()
+    {
+        MirFunction fn = new("Pick", MirType.Int32, [MirType.Int32], ["arg"]);
+        var entry = fn.NewBlock();
+        var mid = fn.NewBlock();
+        var join = fn.NewBlock();
+        int input = fn.NewValue(), kept = fn.NewValue(), phi = fn.NewValue();
+        entry.Insts.Add(new MirInst { Op = MirOp.Param, Result = input, Type = MirType.Int32, ParamIndex = 0 });
+        entry.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = mid.Id });
+        mid.Insts.Add(new MirInst { Op = MirOp.Const, Result = kept, Type = MirType.Int32, ConstValue = MirConst.FromInt(1, MirIntWidth.Int32) });
+        mid.Insts.Add(new MirInst { Op = MirOp.Br, TrueBlock = join.Id });
+        join.Insts.Add(new MirInst { Op = MirOp.Phi, Result = phi, Type = MirType.Int32, Args = { input, kept }, PhiBlocks = { entry.Id, mid.Id } });
+        join.Insts.Add(new MirInst { Op = MirOp.Ret, Args = { phi } });
+        MirSsaBuilder.PruneUnreachableBlocks(fn);
+        Assert.HasCount(3, fn.Blocks);
+        Assert.AreEqual(kept, join.Insts[0].Args.Single());
+        Assert.AreEqual(mid.Id, join.Insts[0].PhiBlocks.Single());
+        MirSsaBuilder.RemoveTrivialPhis(fn);
+        Assert.AreEqual(MirOp.Ret, join.Insts.Single().Op);
+        Assert.AreEqual(kept, join.Insts.Single().Args.Single());
+    }
+
+    [TestMethod]
     public void TestRemoveUnreachablePhiInputs()
     {
         MirFunction fn = new("Pick", MirType.Int32, [MirType.Int32], ["arg"]);
