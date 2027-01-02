@@ -21,6 +21,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -128,15 +129,25 @@ namespace Neo.Optimizer
             Instruction instruction;
             for (; address < script.Length; address += instruction.Size)
             {
-                instruction = script.GetInstruction(address);
+                instruction = script.GetOptimizerInstruction(address);
                 opcode = instruction.OpCode;
                 if (print)
                     Console.WriteLine(WriteInstruction(address, instruction, "0000", []));
                 yield return (address, instruction);
             }
             if (opcode != OpCode.RET)
-                yield return (address, Instruction.RET);
+                yield return (address, (Instruction)Clone(Instruction.RET));
         }
+
+        internal static Instruction GetOptimizerInstruction(this Script script, int address)
+        {
+            // The VM shares operandless instructions, but graph keys identify individual positions.
+            var instruction = script.GetInstruction(address);
+            return instruction.Size == 1 ? (Instruction)Clone(instruction) : instruction;
+        }
+
+        [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "MemberwiseClone")]
+        private static extern object Clone(object instance);
 
         public static string GetOperandString(this Instruction instruction) => BitConverter.ToString(instruction.Operand.Span.ToArray());
 

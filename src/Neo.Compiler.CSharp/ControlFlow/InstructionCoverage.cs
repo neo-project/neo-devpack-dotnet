@@ -70,7 +70,6 @@ namespace Neo.Compiler.ControlFlow
     {
         internal const int MaxControlFlowAnalysisDepth = 1024;
 
-        Script script;
         // Starting from the address, whether the call will surely throw or surely abort, or may be OK
         public Dictionary<int, BranchType> coveredMap { get; protected set; }
 
@@ -100,7 +99,7 @@ namespace Neo.Compiler.ControlFlow
 
         public InstructionCoverage(NefFile nef, ContractManifest manifest)
         {
-            this.script = nef.Script;
+            Script script = nef.Script;
             coveredMap = new();
             basicBlocksInDict = new();
             addressAndInstructions = script.EnumerateInstructions().ToList();
@@ -738,7 +737,7 @@ namespace Neo.Compiler.ControlFlow
                 throw new BadScriptException("No try stack on ENDTRY");
 
             tryStack.Pop();
-            int endPointer = ComputeJumpTarget(frame.PendingInstrAddr, script.GetInstruction(frame.PendingInstrAddr));
+            int endPointer = ComputeJumpTarget(frame.PendingInstrAddr, addressToInstructions[frame.PendingInstrAddr]);
             if (finallyAddr != -1)
             {
                 // Analyze the finally body with an isolated stack so its cached BranchType reflects
@@ -976,7 +975,7 @@ namespace Neo.Compiler.ControlFlow
                 else if (pending == PendingKind.TryHandlers)
                 {
                     // The catch block runs last, so its result is the one received here
-                    (int catchTarget, _) = ComputeTryTarget(frame.PendingInstrAddr, script.GetInstruction(frame.PendingInstrAddr));
+                    (int catchTarget, _) = ComputeTryTarget(frame.PendingInstrAddr, addressToInstructions[frame.PendingInstrAddr]);
                     if (catchTarget != -1)
                         frame.PendingCatchResult = result;
                     frame.Pending = PendingKind.TryBody;
@@ -1007,7 +1006,7 @@ namespace Neo.Compiler.ControlFlow
                     frame.Pending = PendingKind.ConditionalJump;
                     frames.Push(new Frame
                     {
-                        Addr = ComputeJumpTarget(frame.PendingInstrAddr, script.GetInstruction(frame.PendingInstrAddr)),
+                        Addr = ComputeJumpTarget(frame.PendingInstrAddr, addressToInstructions[frame.PendingInstrAddr]),
                         TryStackParam = frame.TryStack,
                         JumpFrom = frame.EntranceAddr,
                         AnalysisDepth = frame.AnalysisDepth + 1,
@@ -1117,7 +1116,7 @@ namespace Neo.Compiler.ControlFlow
                     // Here we have the exception not catched
                     if (!coveredMap.TryGetValue(addr, out BranchType value))
                         throw new BadScriptException($"wrong address {addr}");
-                    VmInstruction instruction = script.GetInstruction(addr);
+                    VmInstruction instruction = addressToInstructions[addr];
                     if (jumpTargetToSources.ContainsKey(instruction) && addr != entranceAddr)
                     {
                         // on target of jump, start a new iteration to split basic blocks
