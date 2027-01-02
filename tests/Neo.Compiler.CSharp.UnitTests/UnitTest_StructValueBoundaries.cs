@@ -121,6 +121,9 @@ public class UnitTest_StructValueBoundaries
     [DataRow("var h = new Holder(); var t = (new Point { X = 3 }, 0); var r = ((h.Target, _) = t); return r.Item1.X * 10 + t.Item1.X;", 33)]
     [DataRow("var h = new Holder(); var r = ((h.Target, _) = (new Point { X = 3 }, 0)); return r.Item1.X;", 3)]
     [DataRow("var r = ((Target, _) = (new Point { X = 3 }, 0)); return r.Item1.X;", 3)]
+    [DataRow("var w = new Nest(); (w.Reset, w.P.X) = (2, 9); return w.P.X;", 9)]
+    [DataRow("var o = new Nest(); (o.Target, o.P.X) = (new Point { X = 2 }, 9); return o.P.X;", 9)]
+    [DataRow("var w = new Nest(); (w.P.X, w.Reset) = (9, 2); return w.P.X;", 2)]
     public void StructCopiesRemainIndependentAcrossBoundaries(string body, int expected)
     {
         foreach (var optimization in new[] { CompilationOptions.OptimizationType.None, CompilationOptions.OptimizationType.Basic, CompilationOptions.OptimizationType.All })
@@ -147,6 +150,7 @@ public class UnitTest_StructValueBoundaries
                     public struct Pair { public int First; public int Second; }
                     public class Box { public int X; }
                     public class Holder { public Point P; public Point Target { set { value.X = 99; } } }
+                    public struct Nest { public Point P; public int Reset { set { P = new Point { X = value }; } } public Point Target { set { P = value; } } }
                     private static Point Target { set { value.X = 99; } }
                     private static Holder Next(Holder h, ref int count) { count++; return h; }
                     private static int AssignPair(Pair p) { p.First = (p = new Pair { First = 4, Second = 7 }).Second; return p.First * 10 + p.Second; }

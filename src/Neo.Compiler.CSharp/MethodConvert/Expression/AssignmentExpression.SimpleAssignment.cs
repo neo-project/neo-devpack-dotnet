@@ -419,8 +419,10 @@ internal partial class MethodConvert
             if (expression is not MemberAccessExpressionSyntax other) continue;
             if (GetValueTypeSlot(model, other.Expression) is { } otherSlot)
             {
+                // An earlier field or property store on the same struct can replace a nested receiver.
                 if (other.SpanStart < member.SpanStart && SymbolEqualityComparer.Default.Equals(otherSlot, slot) &&
-                    IsReceiverField(model, member.Expression, other))
+                    (model.GetSymbolInfo(other.Name).Symbol is IPropertySymbol ||
+                     IsReceiverField(model, member.Expression, other)))
                     return true;
             }
             else if (MayReplaceSlot(model, slot, other.Expression))
