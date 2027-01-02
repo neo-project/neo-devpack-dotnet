@@ -1,4 +1,4 @@
-// Copyright (C) 2015-2026 The Neo Project.
+// Copyright (C) 2015-2027 The Neo Project.
 //
 // UnitTest_DiagnosticHelpLinks.cs file belongs to the neo project and is free
 // software: you can redistribute it and/or modify it under the terms of the

@@ -1,4 +1,4 @@
-// Copyright (C) 2015-2026 The Neo Project.
+// Copyright (C) 2015-2027 The Neo Project.
 // Distributed under the MIT software license; see LICENSE in the repository root.
 
 using Microsoft.VisualStudio.TestTools.UnitTesting;
