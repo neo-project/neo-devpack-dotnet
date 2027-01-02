@@ -23,6 +23,9 @@ namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
+    // Expanding a dimension duplicates the complete nested allocation, so cap the number of generated leaf arrays.
+    private const int MaxUnrolledMultiDimensionalArrayLeaves = 10;
+
     /// <summary>
     /// Converts the code for constructing arrays and initializing arrays into OpCodes.
     /// This method includes analyzing the array length, array type, array dimension and initial data.
@@ -141,14 +144,17 @@ internal partial class MethodConvert
             throw new CompilationException(specifier, DiagnosticId.MultidimensionalArray, "Explicit sizes are required when no initializer is provided for a multi-dimensional array.");
 
         var lengthSlots = new byte[specifier.Sizes.Count];
+        var constantLengths = new BigInteger?[specifier.Sizes.Count];
         for (int i = 0; i < specifier.Sizes.Count; i++)
         {
+            if (TryGetIntegerConstant(model, specifier.Sizes[i], out var constant))
+                constantLengths[i] = constant;
             ConvertExpression(model, specifier.Sizes[i]);
             lengthSlots[i] = AddAnonymousVariable();
             AccessSlot(OpCode.STLOC, lengthSlots[i]);
         }
 
-        EmitCreateMultiDimensionalArray(type.ElementType, lengthSlots, 0);
+        EmitCreateMultiDimensionalArray(type.ElementType, lengthSlots, constantLengths, 0);
 
         for (int i = lengthSlots.Length - 1; i >= 0; i--)
             RemoveAnonymousVariable(lengthSlots[i]);
@@ -249,7 +255,7 @@ internal partial class MethodConvert
             expression => CanDeferExpressionEmission(model, expression));
     }
 
-    private void EmitCreateMultiDimensionalArray(ITypeSymbol elementType, byte[] lengthSlots, int dimension)
+    private void EmitCreateMultiDimensionalArray(ITypeSymbol elementType, byte[] lengthSlots, BigInteger?[] constantLengths, int dimension)
     {
         var lenSlot = lengthSlots[dimension];
         if (dimension == lengthSlots.Length - 1)
@@ -270,6 +276,24 @@ internal partial class MethodConvert
             return;
         }
 
+        if (constantLengths[dimension] is BigInteger constantLength && constantLength >= 0 && constantLength <= int.MaxValue)
+        {
+            int length = (int)constantLength;
+            if (length == 0)
+            {
+                NewArray0();
+                return;
+            }
+
+            if (length == 1 || CanUnrollMultiDimensionalArray(constantLengths, dimension))
+            {
+                for (int i = 0; i < length; i++)
+                    EmitCreateMultiDimensionalArray(elementType, lengthSlots, constantLengths, dimension + 1);
+                Pack(length);
+                return;
+            }
+        }
+
         byte arraySlot = AddAnonymousVariable();
         byte counterSlot = AddAnonymousVariable();
         JumpTarget conditionTarget = new();
@@ -283,7 +307,7 @@ internal partial class MethodConvert
         Jump(OpCode.JMP_L, conditionTarget);
 
         bodyTarget.Instruction = AddInstruction(OpCode.NOP);
-        EmitCreateMultiDimensionalArray(elementType, lengthSlots, dimension + 1);
+        EmitCreateMultiDimensionalArray(elementType, lengthSlots, constantLengths, dimension + 1);
         AccessSlot(OpCode.LDLOC, counterSlot);
         AccessSlot(OpCode.LDLOC, arraySlot);
         AddInstruction(OpCode.REVERSE3);
@@ -300,5 +324,23 @@ internal partial class MethodConvert
         AccessSlot(OpCode.LDLOC, arraySlot);
         RemoveAnonymousVariable(counterSlot);
         RemoveAnonymousVariable(arraySlot);
+    }
+
+    private static bool CanUnrollMultiDimensionalArray(BigInteger?[] constantLengths, int dimension)
+    {
+        BigInteger leaves = 1;
+        for (int i = dimension; i < constantLengths.Length - 1; i++)
+        {
+            // Do not duplicate a nested runtime loop. A zero-length dimension terminates the nesting immediately.
+            if (constantLengths[i] is not BigInteger length || length < 0 || length > int.MaxValue)
+                return false;
+
+            if (length == 0) return true;
+
+            if (length > MaxUnrolledMultiDimensionalArrayLeaves || leaves > MaxUnrolledMultiDimensionalArrayLeaves / length)
+                return false;
+            leaves *= length;
+        }
+        return true;
     }
 }
