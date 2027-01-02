@@ -12,7 +12,6 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Neo.Compiler.ControlFlow;
 using Neo.Optimizer;
-using Neo.SmartContract.Testing;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -30,7 +29,8 @@ namespace Neo.Compiler.CSharp.UnitTests.Optimizer
             //    if (a >= 2) return a * Factorial(a - 1);
             //    return 1;
             //}
-            ContractInBasicBlocks contract = new(Contract_Recursion.Nef, Contract_Recursion.Manifest);
+            var (nef, manifest, _) = TestHelper.CompileClassicFixture("Contract_Recursion.cs").CreateResults();
+            ContractInBasicBlocks contract = new(nef, manifest);
             List<BasicBlock> blocks = contract.sortedBasicBlocks;
             Assert.AreEqual(blocks[0].nextBlock, blocks[1]);
             Assert.AreEqual(1, blocks[0].jumpTargetBlocks.Count);

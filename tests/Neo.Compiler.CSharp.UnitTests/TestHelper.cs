@@ -32,6 +32,20 @@ public static class TestHelper
         };
     }
 
+    // Tests that assert a deployment hash, instruction offsets or a specific block layout
+    // need the same frontend regardless of the process-wide MIR setting.
+    internal static CompilationContext CompileClassicFixture(string relativePath)
+    {
+        var file = Path.Combine(SyntaxProbeLoader.GetRepositoryRoot(), "tests", "Neo.Compiler.CSharp.TestContracts", relativePath);
+        var options = CreateDefaultOptions();
+        options.UseMir = false;
+        options.CompilerVersion = "TestingEngine";
+        options.Debug = CompilationOptions.DebugType.Extended;
+        var context = CompileSingleContract(File.ReadAllText(file), options);
+        Assert.IsTrue(context.Success, string.Join(Environment.NewLine, context.Diagnostics));
+        return context;
+    }
+
     public static CompilationContext CompileSingleContract(
         string sourceCode,
         CompilationOptions? options = null,

@@ -43,7 +43,8 @@ namespace Neo.Compiler.CSharp.UnitTests.SecurityAnalyzer
         [TestMethod]
         public void Test_AnalyzeWithPrint_IncludesUnboundedOperationWarnings()
         {
-            string output = CaptureAnalyzeWithPrintOutput(Contract_UnboundedOperation.Nef, Contract_UnboundedOperation.Manifest);
+            var (nef, manifest, _) = TestHelper.CompileClassicFixture("Contract_SecurityAnalyzer/Contract_UnboundedOperation.cs").CreateResults();
+            string output = CaptureAnalyzeWithPrintOutput(nef, manifest);
             Assert.IsTrue(output.Contains("[SECURITY]"));
             Assert.IsTrue(output.Contains("Potential unbounded operations"));
             Assert.IsTrue(output.Contains("Backward jumps at instruction addresses:"));
