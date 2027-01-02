@@ -691,10 +691,11 @@ internal partial class MethodConvert
 
     private SpreadElementConversionPlan PlanSpreadElementConversion(
         SemanticModel model,
-        SpreadElementSyntax spreadElement,
+        SyntaxNode spreadElement,
         ITypeSymbol sourceType,
         ITypeSymbol targetType,
-        bool allowUserDefined = true)
+        bool allowUserDefined = true,
+        Conversion? boundConversion = null)
     {
         sourceType = ResolveTypeParameters(model, sourceType);
         targetType = ResolveTypeParameters(model, targetType);
@@ -703,7 +704,8 @@ internal partial class MethodConvert
             return SpreadElementConversionPlan.Identity.Instance;
 
         SemanticModel spreadModel = model.GetModelForNode(spreadElement);
-        Conversion conversion = spreadModel.Compilation.ClassifyConversion(sourceType, targetType);
+        Conversion conversion = boundConversion ?? spreadModel.Compilation.ClassifyConversion(sourceType, targetType);
+        string elementKind = spreadElement is SpreadElementSyntax ? "Collection spread element" : "Tuple element";
         if (conversion.Exists && conversion.IsImplicit)
         {
             if (conversion.IsIdentity)
@@ -727,7 +729,7 @@ internal partial class MethodConvert
                 {
                     throw CompilationException.UnsupportedSyntax(
                         spreadElement,
-                        $"Collection spread element conversion '{method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' is not supported.");
+                        $"{elementKind} conversion '{method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' is not supported.");
                 }
 
                 ITypeSymbol parameterType = ResolveTypeParameters(model, method.Parameters[0].Type);
@@ -792,7 +794,7 @@ internal partial class MethodConvert
 
         throw CompilationException.UnsupportedSyntax(
             spreadElement,
-            $"Collection spread element conversion from '{sourceType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' to '{targetType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' is not supported.");
+            $"{elementKind} conversion from '{sourceType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' to '{targetType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)}' is not supported.");
     }
 
     private static bool IsBuiltInNoOpSpreadConversion(IMethodSymbol method)

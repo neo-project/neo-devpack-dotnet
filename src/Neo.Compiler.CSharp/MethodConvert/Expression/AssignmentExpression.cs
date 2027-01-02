@@ -13,33 +13,74 @@ extern alias scfx;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Neo.VM;
+using System;
 using System.Linq;
 
 namespace Neo.Compiler;
 
 internal partial class MethodConvert
 {
-    // Follow only value-type fields rooted in an ordinary local or parameter.
-    // Reloading a property, reference receiver or ref alias could change the target.
+    // A struct variable denotes a location. Capture any object or index expression
+    // once, then load the current value from that location when emitting the store.
+    private Action? CaptureValueReceiver(SemanticModel model, MemberAccessExpressionSyntax left,
+        ExpressionSyntax right, TupleExpressionSyntax? tuple = null)
+    {
+        ExpressionSyntax receiver = left.Expression;
+        if (model.GetTypeInfo(receiver).Type?.IsValueType != true)
+            return null;
+
+        var root = UnwrapValueTypeFieldRoot(model, receiver, out bool nested);
+        if (GetValueTypeSlot(model, root) is { } slot)
+        {
+            if (MayReplaceSlot(model, slot, right) ||
+                (tuple is not null && TupleMayReplaceReceiver(model, tuple, left, slot)))
+                return () => ConvertExpression(model, receiver);
+            return null;
+        }
+
+        // Constants, including no-op conversions to BigInteger, cannot replace the receiver.
+        if (tuple is null && model.GetConstantValue(right).HasValue && !HasObservableEvaluationOrder(model, right))
+            return null;
+
+        bool addressable = root switch
+        {
+            IdentifierNameSyntax => model.GetSymbolInfo(root).Symbol is IFieldSymbol or ILocalSymbol or IParameterSymbol,
+            MemberAccessExpressionSyntax => model.GetSymbolInfo(root).Symbol is IFieldSymbol,
+            ElementAccessExpressionSyntax element => IsAddressableArrayElement(model, element),
+            ThisExpressionSyntax or BaseExpressionSyntax => nested,
+            _ => false,
+        };
+        if (!addressable)
+            return null;
+
+        RefBinding location = CreateRefBinding(model, receiver);
+        if (location.Kind == RefBindingKind.InstanceField)
+        {
+            // Dereferencing a null object must fail before the RHS runs.
+            AccessSlot(OpCode.LDLOC, location.InstanceSlot);
+            EmitIf(() => AddInstruction(OpCode.ISNULL), () =>
+            {
+                Push("Object reference not set to an instance of an object.");
+                AddInstruction(OpCode.THROW);
+            });
+        }
+        else if (location.Kind == RefBindingKind.ArrayElement)
+        {
+            LoadRefBindingRoot(location);
+            Drop();
+        }
+        return () => LoadRefBinding(location);
+    }
+
     private static ISymbol? GetValueTypeSlot(SemanticModel model, ExpressionSyntax receiver)
     {
-        receiver = UnwrapIdentityReceiver(model, receiver);
-        while (receiver is MemberAccessExpressionSyntax member)
-        {
-            if (model.GetSymbolInfo(member.Name).Symbol is not IFieldSymbol
-                { IsStatic: false, RefKind: RefKind.None, Type.IsValueType: true, ContainingType.IsValueType: true })
-                return null;
-            receiver = UnwrapIdentityReceiver(model, member.Expression);
-        }
-        if (receiver is not IdentifierNameSyntax name)
+        if (UnwrapValueTypeFieldRoot(model, receiver, out _) is not IdentifierNameSyntax name)
             return null;
         ISymbol? slot = model.GetSymbolInfo(name).Symbol;
         return slot is ILocalSymbol { Type.IsValueType: true, RefKind: RefKind.None }
             or IParameterSymbol { Type.IsValueType: true, RefKind: RefKind.None } ? slot : null;
     }
-
-    private bool ShouldReloadFieldReceiver(SemanticModel model, ExpressionSyntax receiver, ExpressionSyntax right) =>
-        GetValueTypeSlot(model, receiver) is { } slot && MayReplaceSlot(model, slot, right);
 
     private bool MayReplaceSlot(SemanticModel model, ISymbol slot, ExpressionSyntax expression)
     {
@@ -53,10 +94,10 @@ internal partial class MethodConvert
             _refLocalBindings.Values.Any(binding => comparer.Equals(binding.LocalSymbol, slot) || comparer.Equals(binding.ParameterSymbol, slot));
     }
 
-    private void StoreFieldOnCurrentReceiver(SemanticModel model, ExpressionSyntax receiver, int index, bool leaveResultOnStack)
+    private void StoreFieldOnCurrentReceiver(Action loadReceiver, int index, bool leaveResultOnStack)
     {
         if (leaveResultOnStack) Dup();
-        ConvertExpression(model, receiver);
+        loadReceiver();
         Push(index);
         Rot();
         SetItem();

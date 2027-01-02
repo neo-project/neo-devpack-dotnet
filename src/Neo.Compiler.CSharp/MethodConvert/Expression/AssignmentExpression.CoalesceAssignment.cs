@@ -349,6 +349,7 @@ internal partial class MethodConvert
 
     private void ConvertFieldMemberAccessCoalesceAssignment(SemanticModel model, MemberAccessExpressionSyntax left, ExpressionSyntax right, IFieldSymbol field, bool leaveResultOnStack)
     {
+        using var scope = PreserveAnonymousVariables();
         JumpTarget assignmentTarget = new();
         JumpTarget endTarget = new();
         if (field.IsStatic)
@@ -363,10 +364,10 @@ internal partial class MethodConvert
             if (leaveResultOnStack) Dup();
             StoreStaticField(field, model.Compilation);
         }
-        else if (ShouldReloadFieldReceiver(model, left.Expression, right))
+        else if (CaptureValueReceiver(model, left, right) is { } reload)
         {
             int index = GetInstanceFieldIndex(field);
-            ConvertExpression(model, left.Expression);
+            reload();
             Push(index);
             PickItem();
             if (leaveResultOnStack) Dup();
@@ -374,7 +375,7 @@ internal partial class MethodConvert
             Jump(OpCode.JMPIFNOT_L, endTarget);
             if (leaveResultOnStack) Drop();
             ConvertExpression(model, right);
-            StoreFieldOnCurrentReceiver(model, left.Expression, index, leaveResultOnStack);
+            StoreFieldOnCurrentReceiver(reload, index, leaveResultOnStack);
         }
         else
         {
