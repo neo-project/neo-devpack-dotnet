@@ -48,6 +48,8 @@ public class DeadStoreTests
         (int Size, long Fee, int Stores) Measure(CompilationOptions.OptimizationType mode, bool useNeoIr = false)
         {
             var options = TestHelper.CreateDefaultOptions();
+            // Preserve the stores until the pass being measured runs.
+            options.UseMir = false;
             options.Optimize = mode;
             options.UseNeoIr = useNeoIr;
             var context = TestHelper.CompileSingleContract(source, options);
