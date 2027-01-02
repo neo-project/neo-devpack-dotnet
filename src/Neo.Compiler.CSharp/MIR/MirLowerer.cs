@@ -1554,7 +1554,7 @@ internal static class MirLowerer
                 method.EmitMirPushInt(bi, loc);
                 break;
             case string s:
-                method.EmitMirPushString(s, loc);
+                method.EmitMirPushString(s, loc, asByteString: cst.Type.Kind == MirTypeKind.ByteString);
                 break;
         }
     }

@@ -337,6 +337,7 @@ internal readonly record struct MirConst(MirType Type, object? Value)
     public static MirConst FromBool(bool value) => new(MirType.Bool, value);
     public static MirConst FromInt(BigInteger value, MirIntWidth width) => new(MirType.FromIntWidth(width), value);
     public static MirConst FromString(string value) => new(MirType.String, value);
+    public static MirConst FromByteString(string value) => new(MirType.ByteString, value);
 
     public static MirConst DefaultFor(MirType type) => type.Kind switch
     {

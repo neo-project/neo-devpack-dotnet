@@ -559,6 +559,44 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
+    [DoNotParallelize]
+    public void TestNeoIrComparisonUsesSelectedFrontend()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public static int Calc(int a, int b)
+                {
+                    int x = 2, y = x + 3;
+                    return y > 4 ? y * 10 : a / b;
+                }
+            }
+            """;
+        string? previous = Environment.GetEnvironmentVariable(CompilationOptions.UseMirEnvironmentVariable);
+        try
+        {
+            foreach (bool useMir in new[] { false, true })
+            {
+                Environment.SetEnvironmentVariable(CompilationOptions.UseMirEnvironmentVariable, useMir ? "0" : "1");
+                var options = TestHelper.CreateDefaultOptions();
+                options.Optimize = CompilationOptions.OptimizationType.Basic;
+                options.UseNeoIr = false;
+                options.UseMir = useMir;
+                options.EmitMirDump = true;
+                var ctx = TestHelper.CompileSingleContract(source, options);
+                Assert.IsTrue(ctx.Success, string.Join(Environment.NewLine, ctx.Diagnostics));
+                Assert.AreEqual(useMir, ctx.DumpMir().Contains("fn Calc(", StringComparison.Ordinal));
+                Assert.AreEqual(ctx.CreateExecutable().Script.Length, ctx.CompareWithNeoIr().BasicBytes);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(CompilationOptions.UseMirEnvironmentVariable, previous);
+        }
+    }
+
+    [TestMethod]
     [DataRow("sbyte", -128)]
     [DataRow("short", -32768)]
     public void TestSignedCompoundDivision(string type, int min)
@@ -731,6 +769,82 @@ public class UnitTest_Mir
         Assert.IsFalse(res.ctx.DumpMir().Contains("fn Calc(", StringComparison.Ordinal));
         var contract = new TestEngine(true).Deploy<MathContract>(res.nef, res.manifest);
         Assert.AreEqual(new BigInteger(expected), contract.Calc(2, 1));
+    }
+
+    [TestMethod]
+    [DataRow("""ByteString x = "\xFF"; return x.Length * 1000 + x[0];""", 1255)]
+    [DataRow("""ByteString x = "\x00\x80\xFF"; return x.Length << 24 | x[0] << 16 | x[1] << 8 | x[2];""", 0x030080FF)]
+    [DataRow("""ByteString x = "\x00" + "\xFF"; return x.Length * 1000 + x[1];""", 2255)]
+    [DataRow("""const string s = "\xFF"; ByteString x = (ByteString)s; return x[0];""", 255)]
+    [DataRow("""ByteString x = "\x41"; return x.Length * 1000 + x[0];""", 1065)]
+    [DataRow("""ByteString x = "\xFF\u0100"; return x.Length * 1000 + x[0];""", 4195)]
+    [DataRow("""string s = "\xFF"; ByteString x = s; return x.Length * 1000 + x[0];""", 2195)]
+    [DataRow("""string s = "\xFF"; ByteString x = "\xFF"; return s.Length * 10 + x.Length;""", 21)]
+    [DataRow("return -2147483648 % -1;", 0)]
+    [DataRow("return unchecked(-2147483648 / -1);", int.MinValue)]
+    [DataRow("const int x = int.MinValue, y = -1; return x % y;", 0)]
+    [DataRow("const int x = int.MinValue, y = -1; return unchecked(x / y);", int.MinValue)]
+    [DataRow("return sizeof(long) + (1 << 32);", 9)]
+    [DataRow("""string s = "\uD83D" + "\uDE00"; return s == "\U0001F600" ? 1 : 0;""", 1)]
+    public void TestMirConstantExpressions(string body, int expected)
+    {
+        string source = $$"""
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public static int Calc(int a, int b) { {{body}} }
+            }
+            """;
+        foreach (var contract in CompileBoth(source))
+            Assert.AreEqual(new BigInteger(expected), contract.Calc(0, 0));
+    }
+
+    [TestMethod]
+    public void TestMirConstantPreservesUnsupportedDefaultDiagnostic()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public static int Calc() => (int)default(double) + 1;
+            }
+            """;
+        var options = TestHelper.CreateDefaultOptions();
+        options.UseMir = true;
+        var ctx = TestHelper.CompileSingleContract(source, options);
+        Assert.IsFalse(ctx.Success);
+        Assert.IsTrue(ctx.Diagnostics.Any(d => d.Id == DiagnosticId.FloatingPointNumber));
+    }
+
+    [TestMethod]
+    public void TestCompoundAssignmentWithUserDefinedConversionsFallsBack()
+    {
+        const string source = """
+            using Neo.SmartContract.Framework;
+            public class Sample : SmartContract
+            {
+                public struct Meter
+                {
+                    public int Value;
+                    public static implicit operator int(Meter m) => m.Value;
+                    public static implicit operator Meter(int value) => new Meter { Value = value };
+                }
+                public static int Calc(int a, int b)
+                {
+                    Meter m = new Meter { Value = 5 };
+                    m -= 1;
+                    return m.Value;
+                }
+            }
+            """;
+        foreach (bool useMir in new[] { false, true })
+        {
+            var options = TestHelper.CreateDefaultOptions();
+            options.UseMir = useMir;
+            var ctx = TestHelper.CompileSingleContract(source, options);
+            Assert.IsFalse(ctx.Success);
+            Assert.IsTrue(ctx.Diagnostics.Any(d => d.Id == DiagnosticId.SyntaxNotSupported && d.GetMessage().Contains("Meter")));
+        }
     }
 
     [TestMethod]
@@ -1213,16 +1327,18 @@ public class UnitTest_Mir
     }
 
     [TestMethod]
-    [DataRow("s == null", "Eq")]
-    [DataRow("\"x\" != s", "Ne")]
-    public void TestMirOversizedLiteralComparison(string comparison, string op)
+    [DataRow("string", "s == null", "Eq")]
+    [DataRow("string", "\"x\" != s", "Ne")]
+    [DataRow("ByteString", "s == null", "Eq")]
+    public void TestMirOversizedLiteralComparison(string type, string comparison, string op)
     {
-        string literal = new string('\u00e9', (int)ExecutionEngineLimits.Default.MaxComparableSize / 2) + "x";
+        int byteWidth = type == "string" ? 2 : 1;
+        string literal = new string('\u00e9', (int)ExecutionEngineLimits.Default.MaxComparableSize / byteWidth) + "x";
         string source = $$"""
             using Neo.SmartContract.Framework;
             public class Compare : SmartContract
             {
-                public static bool Check(int a, int b) { string s = "{{literal}}"; return {{comparison}}; }
+                public static bool Check(int a, int b) { {{type}} s = "{{literal}}"; return {{comparison}}; }
             }
             """;
         var res = Compile(source, useMir: true, emitDump: true);

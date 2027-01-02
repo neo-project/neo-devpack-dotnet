@@ -225,6 +225,7 @@ namespace Neo.Compiler
                 CompilerVersion = Options.CompilerVersion,
                 SkipRestoreIfAssetsPresent = true,
                 RunAnalyzers = false,
+                UseMir = Options.UseMir,
                 UseNeoIr = false,
                 OptimizeIr = false,
                 VerifyIr = false,

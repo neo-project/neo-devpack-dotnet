@@ -110,7 +110,11 @@ internal static class MirSccp
             }
 
             if (ins.Op == MirOp.Const && ins.ConstValue is { } cst)
-                return LatticeVal.Constant(cst);
+            {
+                // String folding assumes UTF-8 for Length and MaxComparableSize checks.
+                // ByteString literals get their target-specific encoding during lowering.
+                return cst.Type.Kind == MirTypeKind.ByteString ? LatticeVal.Bottom : LatticeVal.Constant(cst);
+            }
 
             if (ins.Op is MirOp.Param or MirOp.LoadLocal or MirOp.CallDirect or MirOp.CallExtern or MirOp.ElemGet or MirOp.ElemSet or MirOp.FieldGet or MirOp.AllocAggregate or MirOp.CopyAggregate)
                 return LatticeVal.Bottom;

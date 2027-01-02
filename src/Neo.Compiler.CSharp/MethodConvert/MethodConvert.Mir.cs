@@ -86,9 +86,9 @@ internal partial class MethodConvert
         return ins;
     }
 
-    internal Instruction EmitMirPushString(string value, LocationInformation? loc)
+    internal Instruction EmitMirPushString(string value, LocationInformation? loc, bool asByteString = false)
     {
-        Instruction ins = Push(value);
+        Instruction ins = asByteString ? PushByteString(value) : Push(value);
         ins.Location = loc;
         return ins;
     }

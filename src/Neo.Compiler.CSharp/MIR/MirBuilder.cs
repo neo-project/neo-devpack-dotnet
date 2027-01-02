@@ -934,6 +934,14 @@ internal sealed class MirBuilder
         if (!MirType.TryFromRoslyn(bin.Type, out MirType resType))
             return false;
 
+        // A C# constant is evaluated before VM overflow checks and string encoding.
+        // Values discovered later by SCCP must still obey the runtime rules.
+        if (TryExtractConst(bin, resType, out MirConst constant))
+        {
+            result = EmitConst(constant, bin.Syntax);
+            return true;
+        }
+
         MirOp? op = bin.OperatorKind switch
         {
             BinaryOperatorKind.Add => MirOp.Add,
@@ -1143,6 +1151,14 @@ internal sealed class MirBuilder
         {
             if (conv.OperatorMethod is { } opMethod && HasDeclarativeExtern(opMethod))
             {
+                // ByteString's string conversion is a NOP at runtime. Only constants
+                // converted directly to ByteString use the framework's literal encoding.
+                if (targetType.Kind == MirTypeKind.ByteString && conv.Type?.Name == "ByteString" &&
+                    TryExtractConst(conv.Operand, MirType.String, out MirConst literal) && literal.Value is string text)
+                {
+                    result = EmitConst(MirConst.FromByteString(text), conv.Syntax);
+                    return true;
+                }
                 if (!TryVisitArgument(conv.Operand, opMethod.Parameters[0], out int opSrc))
                     return false;
                 _externCallees.Add(opMethod);
@@ -1383,7 +1399,9 @@ internal sealed class MirBuilder
     private bool TryVisitCompoundAssignment(ICompoundAssignmentOperation compound, out int result)
     {
         result = -1;
-        if (!IsBuiltinOrBigIntegerOp(compound.OperatorMethod))
+        // The operator itself can be built in while either conversion calls user code.
+        if (!IsBuiltinOrBigIntegerOp(compound.OperatorMethod) ||
+            compound.InConversion.IsUserDefined || compound.OutConversion.IsUserDefined)
             return false;
         if (!MirType.TryFromRoslyn(compound.Type, out MirType resType))
             return false;
@@ -1915,7 +1933,9 @@ internal sealed class MirBuilder
     private static bool TryExtractConst(IOperation op, MirType targetType, out MirConst cst)
     {
         cst = default;
-        if (!op.ConstantValue.HasValue)
+        // Folding must not hide diagnostics for unsupported defaults such as default(double).
+        if (!op.ConstantValue.HasValue || op.DescendantsAndSelf().Any(static part =>
+            part is IDefaultValueOperation && !MirType.TryFromRoslyn(part.Type, out _)))
             return false;
         return TryConvertConstValue(op.ConstantValue.Value, targetType, out cst);
     }
